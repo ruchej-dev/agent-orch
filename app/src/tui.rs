@@ -44,7 +44,6 @@ const COLOR_CYAN: Color = Color::Rgb(90, 205, 255);
 const COLOR_MODEL: Color = Color::Rgb(110, 200, 255);
 const COLOR_YELLOW: Color = Color::Rgb(255, 210, 65);
 const COLOR_RED: Color = Color::Rgb(255, 85, 95);
-const COLOR_MAGENTA: Color = Color::Rgb(235, 110, 255);
 const COLOR_EXITED: Color = Color::Rgb(235, 110, 255);
 const COLOR_AGENT: Color = Color::Rgb(105, 235, 145);
 const COLOR_TOOL_CALL: Color = Color::Rgb(85, 200, 255);
@@ -866,7 +865,7 @@ impl TuiApp {
                             Span::styled("model ", Style::default().fg(COLOR_MUTED)),
                             Span::styled(
                                 format_model(&view.model),
-                                Style::default().fg(COLOR_CYAN).add_modifier(Modifier::BOLD),
+                                Style::default().fg(COLOR_MODEL).add_modifier(Modifier::BOLD),
                             ),
                             Span::styled(" · ".to_owned(), Style::default().fg(COLOR_MUTED)),
                             Span::styled(view.workdir.display().to_string(), Style::default().fg(COLOR_DIM)),
