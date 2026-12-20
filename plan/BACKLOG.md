@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X13** Let non-chief streams sleep lazily, wake on demand and stop when idle
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X13** Let non-chief streams sleep lazily, wake on demand and stop when idle
   Why: The supervisor starts a pi process for every configured stream at serve start and keeps
    every idle process alive, so unused streams waste memory and there is no way to stop or
    start a stream process deliberately.
@@ -36,13 +41,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    streams stop after the timeout, resume tokens are preserved, serve logs sleeping/status
    changes, tests cover sleeping/waking/manual/timeout/chief-always-up and docs/CHANGELOG
    describe it.
-  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/fake.rs,crates/orch-supervisor/src,crates/orch-mcp/src/lib.rs,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1`
+  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/fake.rs,crates/orch-supervisor/src,crates/orch-mcp/src/lib.rs,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1` — `3016063`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **X12** Add search filtering to the TUI model picker
   Why: The model picker only scrolls a long catalog; with many models and providers the owner
    has to step through every row instead of typing to find a model.
