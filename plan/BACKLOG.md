@@ -15,7 +15,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `A` — the supervisor, its stream state and its socket API
 `B` — the terminal console
 `C` — agent backends and model profiles
-`D` — the chief agent and project adapters
+`D` — the chief agent and restart recovery
 `X` — a defect in behaviour that already shipped
 
 ## Now
@@ -78,22 +78,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    only its stream and appends one journal record; a cancelled request is refused as stale;
    cargo test and cargo xtask plan are green.
   `files: crates,app/src/main.rs`
-- `[ ]` **B1** orch tui is the terminal console: streams on one side, the selected stream's log and chat, the permission inbox and the model switch
-  Why: The owner's window: one place to watch every agent, talk to each and answer every
-   request instead of switching terminals.
-  Shape: ratatui and crossterm over the socket client: a stream list with key, status, task
-   (when a project adapter exists), model and last activity; the selected stream's transcript
-   with tool calls and results; an input line for prompt/steer and abort; a permission inbox
-   listing open requests across streams with allow-once/allow-for-stream/deny answered in one
-   keypress; a model picker calling set_model; reconnect banner when the supervisor is absent;
-   j/k navigation and scrolling the log.
-  Done: With orch serve running, orch tui lists streams and updates their status live;
-   selecting a stream shows its events and sends a prompt; a permission request appears in the
-   inbox and answering unblocks the stream; switching the model shows on the card; closing and
-   reopening orch tui loses nothing; the interface builds with cargo build and is verified by a
-   driven terminal snapshot or a live run noted in the note; cargo test and cargo xtask plan
-   are green.
-  `files: app/src,crates,app,Cargo.toml`
 - `[ ]` **C1** A stream's model and provider are its config profile: any backend model can be chosen per stream, switched at run time
   Why: The owner has one provider today and wants any model or provider later without code
    changes.
@@ -120,18 +104,36 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    without confirmation and pass with it, with one journal record; the chief agent uses no path
    except the socket API; cargo test and cargo xtask plan are green.
   `files: crates,app/src/main.rs,PROJECT.md`
-- `[ ]` **D2** The console shows each stream's task and progress from its project's own plan, read in the stream's worktree
-  Why: The stream list must answer what each agent works on (the owner's tasks are in Z3L
-   plan/STATUS.md and BACKLOG.md), without the orchestrator becoming a second source of truth
-   for the plan.
-  Shape: A project adapter trait: given a worktree path, return the current task id, lead and
-   state by running the project's own command (Z3L cargo xtask status in the worktree, and
-   cargo xtask status --json once Z3L offers it); the supervisor refreshes it on demand or on a
-   slow timer; a missing tool or a broken plan shows a sentence, not a wrong task.
-  Done: With a Z3L worktree as a stream, the card shows the task id, its lead and idle/doing
-   from that worktree; a worktree with no plan shows a clear message and the rest of the
-   console still works; a refresh never blocks the event loop; cargo test and cargo xtask plan
+- `[ ]` **B1** orch tui is the terminal console: streams on one side, the selected stream's log and chat, the permission inbox and the model switch
+  Why: The owner's window: one place to watch every agent, talk to each and answer every
+   request instead of switching terminals.
+  Shape: ratatui and crossterm over the socket client: a stream list with key, label, status,
+   model and last activity; the selected stream's transcript with tool calls and results; an
+   input line for prompt/steer and abort; a permission inbox listing open requests across
+   streams with allow-once/allow-for-stream/deny answered in one keypress; a model picker
+   calling set_model; reconnect banner when the supervisor is absent; j/k navigation and
+   scrolling the log.
+  Done: With orch serve running, orch tui lists streams and updates their status live;
+   selecting a stream shows its events and sends a prompt; a permission request appears in the
+   inbox and answering unblocks the stream; switching the model shows on the card; closing and
+   reopening orch tui loses nothing; the interface builds with cargo build and is verified by a
+   driven terminal snapshot or a live run noted in the note; cargo test and cargo xtask plan
    are green.
+  `files: app/src,crates,app,Cargo.toml`
+- `[ ]` **D2** A stream survives a supervisor restart: its record and log are on disk, and the stream reattaches or relaunches its agent
+  Why: Closing the console must not kill the agents, and restarting the supervisor (an update,
+   a crash) must not lose which streams existed, what they were doing or the permission
+   decisions already made (ADR 0001).
+  Shape: The supervisor writes each stream's config snapshot, last status and an append-only
+   event journal under .orch/; on start it rebuilds the list, marks streams whose agent process
+   is gone, and relaunches them through their backend with their model profile; the console
+   shows a stream as resuming until its first event; a stream whose workdir no longer exists is
+   reported as a named error and not dropped silently.
+  Done: After a supervisor restart, two streams are listed again with their labels, models and
+   logs; an agent that can resume resumes, one that cannot is relaunched, and the task note
+   records which pi mode does which; a decision from the permission journal survives the
+   restart; a missing workdir is a named error while the other streams work; cargo test and
+   cargo xtask plan are green.
   `files: crates,app/src/main.rs,PROJECT.md`
 
 ## Done
