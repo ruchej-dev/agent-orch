@@ -20,6 +20,17 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **B3** Show a permission request popup with the full question and options
+  Why: A waiting permission request is easy to miss in the inbox line and long
+   questions/options are clipped, so the owner did not see what was asked or what to press.
+  Shape: Render a prominent Permission Required popup over the console whenever a request is
+   waiting: stream, request id, full title and multiline detail, numbered options, and the
+   one-key answer footer; keep Esc/normal keys working.
+  Done: A waiting request shows a centered popup with the question, detail, numbered options
+   and key hints; the driven snapshot asserts the popup text appears for a request and
+   disappears after answering; cargo test and cargo xtask plan are green.
+  `files: app/src,README.md`
+
 ## Bugs
 
 ## Next

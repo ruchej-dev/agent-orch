@@ -32,7 +32,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - `orch man` shows the embedded `man/man1/orch.1` manual page through `man -l`, and `orch man
   --print` prints the roff text (C3).
 - `orch tui` color-codes stream statuses and cards, transcript events, the permission inbox and the
-  model picker, and shows a waiting-permission banner with one-key answer hints (B2).
+  model picker, and shows a waiting-permission banner with one-key answer hints (B2); a waiting
+  request opens a `Permission Required` popup with the full question, detail, numbered options and
+  key hints (B3).
 - `orch init` adds a chief stream (`.orch/chief`, `--no-chief` to skip), `orch serve` adds one for
   older configs, and the pi backend registers `orch mcp` in pi's `mcp.json` for the chief stream
   while ordinary streams exclude `mcp__orch__*` (C5).

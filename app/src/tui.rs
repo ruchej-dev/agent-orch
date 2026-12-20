@@ -29,7 +29,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus {
@@ -662,6 +662,8 @@ impl TuiApp {
         self.render_input(frame, input);
         if self.mode == Mode::ModelPicker {
             self.render_picker(frame, area);
+        } else if self.mode == Mode::Normal && !self.permissions.is_empty() {
+            self.render_permission_popup(frame, area);
         }
     }
 
@@ -822,6 +824,68 @@ impl TuiApp {
             }
         };
         frame.render_widget(Paragraph::new(Text::from(lines)), area);
+    }
+
+    fn render_permission_popup(&self, frame: &mut Frame, area: Rect) {
+        let Some(open) = self.permissions.get(self.permission_cursor).or_else(|| self.permissions.first()) else {
+            return;
+        };
+        let mut lines = vec![
+            Line::from(vec![
+                Span::styled(
+                    format!("Stream `{}`", open.stream),
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("  ·  request {}", open.request.id), Style::default().fg(Color::Cyan)),
+            ]),
+            Line::styled("Question", Style::default().fg(Color::Gray)),
+            Line::styled(open.request.title.clone(), Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+        ];
+        if !open.request.detail.trim().is_empty() {
+            lines.push(Line::styled("Detail", Style::default().fg(Color::Gray)));
+            for part in open.request.detail.lines() {
+                lines.push(Line::styled(format!("  {part}"), Style::default().fg(Color::White)));
+            }
+        }
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(
+            "Options (press the number, or a/f/d):",
+            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        ));
+        for (index, option) in open.request.options.iter().enumerate() {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  [{}] ", index.saturating_add(1)),
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(option.clone(), Style::default().fg(Color::White)),
+            ]));
+        }
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(
+            format!(
+                "Press 1..{} to answer · a allow once · f for session · d deny · Tab switches focus",
+                open.request.options.len()
+            ),
+            Style::default().fg(Color::Gray),
+        ));
+        let desired_height = u16::try_from(lines.len()).unwrap_or(u16::MAX).saturating_add(3);
+        let max_height = area.height.saturating_sub(2).max(6);
+        let height = desired_height.min(max_height).min(area.height);
+        let width = area.width.saturating_sub(6).clamp(40, 110).min(area.width);
+        let x = area.x.saturating_add(area.width.saturating_sub(width) / 2);
+        let y = area.y.saturating_add(area.height.saturating_sub(height) / 2);
+        let popup = Rect::new(x, y, width, height);
+        frame.render_widget(Clear, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))
+            .title(Line::styled(
+                " Permission Required ",
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ));
+        let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }).block(block);
+        frame.render_widget(paragraph, popup);
     }
 
     fn render_picker(&self, frame: &mut Frame, area: Rect) {
@@ -1360,6 +1424,15 @@ mod tests {
         assert!(
             inbox.contains("permission request(s) waiting") && inbox.contains("1..9 option"),
             "waiting permission shows the instruction banner: {inbox}"
+        );
+        assert!(
+            inbox.contains("Permission Required")
+                && inbox.contains("Run a command?")
+                && inbox.contains("cargo test")
+                && inbox.contains("[1] Allow once")
+                && inbox.contains("[2] Allow for stream")
+                && inbox.contains("[3] Deny"),
+            "the permission popup shows the full question, detail and numbered options: {inbox}"
         );
         let action = press(&mut app, KeyCode::Char('a')).ok_or("a key answers allow once")?;
         assert!(matches!(action, Action::Request { tag: RequestTag::Answer { .. }, .. }));
