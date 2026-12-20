@@ -1221,7 +1221,7 @@ mod tests {
 
     #[test]
     fn a_readme_may_describe_the_product_but_not_the_state() {
-        let clean = "# Z3L\n\nA native editor. Build it with `cargo run -p app`.\n\
+        let clean = "# Example\n\nAn example product. Build it with `cargo run -p app`.\n\
                      The state lives in `plan/STATUS.md`.\n";
         assert!(readme_violations(clean).is_empty(), "a product README is fine");
 

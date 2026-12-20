@@ -8,14 +8,19 @@ every permission request in one place, and lets a chief agent watch the whole bo
 
 The tool is not a model, not a provider SDK and not a task tracker. It is the **supervisor and the
 console** over agent programs that already exist: `pi` first, another program (or one of ours)
-later. The project that the agents work on (today Z3L) keeps its own plan and worktrees; the
-orchestrator reads that state and never rewrites it behind the project's tool.
+later.
+
+**Orch knows no project.** It works with any repository or directory and embeds none: no plan
+format, no task list, no project-specific command, path or convention, and it reads no project
+files. A stream is a config entry — a key, a working directory, a backend, a model and an optional
+free-text label — and everything else the console shows comes from the agent's own events. Whatever
+an agent works on, and whatever tooling its directory has, is that project's business.
 
 ## Domain vocabulary
 
 | Word | Meaning |
 |---|---|
-| **stream** | One line of work with a key (`dev`, `agent`, …), a git worktree, a task order and one agent process. |
+| **stream** | One line of work with a key (`dev`, `agent`, …), a working directory (a git worktree in the common case), an optional free-text label and one agent process. |
 | **backend** | The adapter to one agent program (today `pi --mode rpc`); it turns that program's wire into normalised events and commands. |
 | **session** | One run of one agent process for a stream, from launch to exit; it can be resumed after a crash or a reboot of the supervisor. |
 | **turn** | One prompt and everything the agent does until it is ready for the next prompt. |
@@ -28,8 +33,8 @@ orchestrator reads that state and never rewrites it behind the project's tool.
 
 Three parts, one boundary each:
 
-1. **Supervisor (`orch serve`)** — owns one agent process per stream, discovered from a small
-   configuration (`orch.json` in the workspace: stream key, worktree path, branch, backend, model
+1. **Supervisor (`orch serve`)** — owns one agent process per stream, discovered from a
+   configuration (`orch.json`: stream key, working directory, optional label, backend, model
    profile). It speaks the backends, holds every stream's state (`idle` / `working` / `waiting` /
    `crashed`), routes events, keeps one permission queue and one append-only journal of decisions,
    and serves a local JSONL API on a Unix socket (one JSON record per line, commands with an `id`,
@@ -39,9 +44,8 @@ Three parts, one boundary each:
    `PiRpc` is the first implementation: child process `pi --mode rpc` in the stream's worktree,
    JSONL records in and out, provider/model from the stream's profile. Nothing above the trait
    names pi, a provider or a wire record. A new agent program is a new backend crate.
-3. **Clients** — `orch tui` (ratatui/crossterm) draws streams, the selected stream's transcript and
-   its task from the project plan, the permission inbox and the model picker, and sends commands
-   back. The chief agent is another client: an agent whose tools are supervisor commands
+3. **Clients** — `orch tui` (ratatui/crossterm) draws streams, the selected stream's transcript,
+   the permission inbox and the model picker, and sends commands back. The chief agent is another client: an agent whose tools are supervisor commands
    (`list_streams`, `get_stream_status`, `send_prompt`, `answer_permission`) and which starts
    read-only.
 
@@ -53,9 +57,10 @@ Rules the architecture keeps:
   in the supervisor.
 - A permission answer names the stream and the request id; the supervisor checks them against the
   open request, records the answer, and only then unblocks the backend.
-- The worktree, branch and task list are the project's; the orchestrator reads them (a project
-  adapter, today `cargo xtask status` in the worktree) and shows them, it does not become a second
-  source of truth for the plan.
+- **No project coupling, in code or in data.** Nothing in `orch-core`, the supervisor, the console
+  or a backend names a repository, reads a project file or calls a project's tool: the only input
+  is the config and the agents. A test pins the config schema and the stream record to that shape,
+  so a project-specific field cannot slip in unnoticed.
 - No web server, no webview, no JS runtime. Everything local; the socket is a local Unix socket.
 
 ## Crate map
@@ -67,7 +72,7 @@ Rules the architecture keeps:
 | `crates/orch-supervisor` (planned, task A1) | L2 | agent processes, event bus, permission queue, journal, socket API |
 | `app` (`orch`) | L3 | binary: `orch serve`, `orch tui`, CLI |
 | `xtask` | tool | the project's checks; every plan command comes from `state-contract` |
-| `state-contract` | tool | the plan gate and plan verbs, copied from Z3L at bootstrap |
+| `state-contract` | tool | the repository's own plan gate and plan verbs for developing Orch (ADR 0004); not a dependency of `orch` |
 
 Layering is checked by hand now and will gain `cargo xtask layers` with the first crate that makes
 it matter; a crate may depend only on lower layers, and `orch-core` depends on nothing.
@@ -81,12 +86,14 @@ it matter; a crate may depend only on lower layers, and `orch-core` depends on n
   selected stream, chat input, permission inbox, model switch. Several streams at once.
 - **M3 — the chief agent.** Supervisor commands exposed as MCP tools to a chief agent: status of
   all streams, permission inbox, confirmed actions; model/provider profiles per stream.
-- **M4 — integration.** Read Z3L plan state per worktree (`cargo xtask status --json`), show each
-  stream's task and progress, add a merge action for a finished stream.
+- **M4 — resilience.** A stream survives a supervisor restart: its record and log are on disk and
+  the stream reattaches or relaunches its agent; labels and free-text stream notes are owned by the
+  orchestrator and never read from a project's files.
 
 ## Open questions
 
-- The long-term home of `state-contract`: it now lives in two checkouts (Z3L and here).
+- The long-term home of `state-contract`: the development plan gate now lives as a copy in this
+  repository and in the owner's other project.
 - Whether the supervisor is a separate binary from the CLI/TUI or one binary with subcommands
   (today: one binary, `serve` and `tui`).
 - Where the supervisor socket and journal live: workspace-local `.orch/` or the user's runtime dir.

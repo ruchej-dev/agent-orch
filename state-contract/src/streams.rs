@@ -2,8 +2,7 @@
 //!
 //! A project that runs one session at a time needs nothing from this module: a plan without a
 //! `STREAMS:` line has one stream, the primary, and every rule keeps the shape it always had. A
-//! project that splits its work across checkouts — Z3L runs five over one backlog —
-//! declares the others beside the `STATE:` line:
+//! project that splits its work across checkouts declares the others beside the `STATE:` line:
 //!
 //! ```text
 //! STATE: milestone=M7 phase=T task=P17 state=doing base=36a1cd4 updated=2026-11-19

@@ -50,12 +50,14 @@ what was measured, decided and ruled out; `cargo xtask task <ID>` prints it.
   agent answers through the same command and with the same validation as the person.
 - **Closing a client never kills an agent.** State that must outlive the console — stream status,
   transcripts, the permission queue, pending questions — lives in the supervisor and on disk.
-- **A project's plan is owned by the project.** The orchestrator reads a stream's task and progress
-  (through that project's own command, e.g. `cargo xtask status`) and shows them; it does not edit
-  the project's plan files.
-- **The chief agent is a client** (as in Z3L §4.11): it has no private mutation path. Its tools are
-  supervisor commands, its actions are visible in the journal, and destructive/irreversible ones
-  need confirmation.
+- **The application knows no project.** `orch` works with any repository or directory and embeds
+  none: it reads no project file, calls no project tool, and has no plan format, task list, path or
+  convention of a particular project. A stream is what its config says — key, working directory,
+  optional label, backend, model — plus the events the agent reports. A change that adds a
+  project-specific field, path or command is a design error, not a feature.
+- **The chief agent is a client**: it has no private mutation path. Its tools are supervisor
+  commands, its actions are visible in the journal, and destructive/irreversible ones need
+  confirmation.
 
 ## 4. The plan
 
