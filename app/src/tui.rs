@@ -17,8 +17,8 @@ use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
-    MouseEventKind,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode,
+    KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
@@ -61,6 +61,9 @@ const COLOR_FOCUS_BORDER: Color = Color::Rgb(255, 210, 65);
 const COLOR_UNFOCUSED_BORDER: Color = Color::Rgb(80, 92, 84);
 const COLOR_IMAGE: Color = Color::Rgb(255, 150, 230);
 const COLOR_STARTED: Color = Color::Rgb(120, 170, 225);
+
+const INPUT_CHAR_LIMIT: usize = 32_000;
+const INPUT_MAX_ROWS: usize = 8;
 
 #[derive(Clone, Debug)]
 struct Palette {
@@ -640,6 +643,37 @@ impl TuiApp {
         }
     }
 
+    fn push_input_char(&mut self, ch: char) {
+        if self.input_text.chars().count() < INPUT_CHAR_LIMIT {
+            self.input_text.push(ch);
+        }
+    }
+
+    /// Inserts pasted text into an open input box, keeping line breaks and the character cap.
+    pub fn apply_paste(&mut self, text: &str) {
+        if self.mode != Mode::Input {
+            return;
+        }
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let room = INPUT_CHAR_LIMIT.saturating_sub(self.input_text.chars().count());
+        if room == 0 {
+            return;
+        }
+        let clipped: String = normalized.chars().take(room).collect();
+        self.input_text.push_str(&clipped);
+    }
+
+    fn input_height(&self, width: u16, height: u16) -> u16 {
+        if self.mode != Mode::Input {
+            return 3;
+        }
+        let wrap_width = usize::from(width.saturating_sub(2)).max(1);
+        let rows = wrap_input_text(&self.input_text, wrap_width).len();
+        let cap = usize::from(height.saturating_sub(11)).clamp(3, INPUT_MAX_ROWS.saturating_add(1));
+        let height = rows.saturating_add(1).max(3).min(cap);
+        u16::try_from(height).unwrap_or(3)
+    }
+
     fn handle_input_key(&mut self, key: KeyEvent) -> Option<Action> {
         match key.code {
             KeyCode::Esc => {
@@ -648,6 +682,10 @@ impl TuiApp {
                 None
             }
             KeyCode::Enter => {
+                if key.modifiers.contains(KeyModifiers::SHIFT) || key.modifiers.contains(KeyModifiers::ALT) {
+                    self.push_input_char('\n');
+                    return None;
+                }
                 let text = self.input_text.trim().to_owned();
                 self.input_text.clear();
                 self.mode = Mode::Normal;
@@ -662,6 +700,10 @@ impl TuiApp {
                     ("text", Json::string(text)),
                 ]);
                 Some(Action::Request { tag: RequestTag::Prompt(key), command })
+            }
+            KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.push_input_char('\n');
+                None
             }
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 let text = self.input_text.trim().to_owned();
@@ -684,9 +726,7 @@ impl TuiApp {
                 None
             }
             KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if self.input_text.chars().count() < 4000 {
-                    self.input_text.push(ch);
-                }
+                self.push_input_char(ch);
                 None
             }
             _ => None,
@@ -919,9 +959,15 @@ impl TuiApp {
     pub fn render(&self, frame: &mut Frame) {
         self.image_hits.borrow_mut().clear();
         let area = frame.area();
+        let input_height = self.input_height(area.width, area.height);
         let chunks = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Min(5), Constraint::Length(5), Constraint::Length(3)])
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Min(5),
+                Constraint::Length(5),
+                Constraint::Length(input_height),
+            ])
             .split(area);
         let banner = chunks.first().copied().unwrap_or(area);
         let body = chunks.get(1).copied().unwrap_or(area);
@@ -1110,13 +1156,33 @@ impl TuiApp {
 
     fn render_input(&self, frame: &mut Frame, area: Rect) {
         let lines = match self.mode {
-            Mode::Input => vec![
-                Line::from(vec![
-                    Span::styled("> ", Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!("{}_", self.input_text), Style::default().fg(self.palette.text)),
-                ]),
-                Line::styled("Enter send · Ctrl+S steer · Esc cancel", Style::default().fg(self.palette.muted)),
-            ],
+            Mode::Input => {
+                let wrap_width = usize::from(area.width.saturating_sub(2)).max(1);
+                let rows = wrap_input_text(&self.input_text, wrap_width);
+                let visible = usize::from(area.height.saturating_sub(1)).max(1);
+                let start = rows.len().saturating_sub(visible);
+                let mut lines = Vec::with_capacity(visible.saturating_add(1));
+                for (offset, row) in rows.iter().skip(start).enumerate() {
+                    let index = start.saturating_add(offset);
+                    let prefix = if index == 0 { "> " } else { "  " };
+                    let mut text = row.clone();
+                    if index.saturating_add(1) == rows.len() {
+                        text.push('_');
+                    }
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            prefix.to_owned(),
+                            Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(text, Style::default().fg(self.palette.text)),
+                    ]));
+                }
+                lines.push(Line::styled(
+                    "Enter send · Shift+Enter/Ctrl+J newline · Ctrl+S steer · Esc cancel",
+                    Style::default().fg(self.palette.muted),
+                ));
+                lines
+            }
             Mode::ModelPicker => {
                 vec![
                     Line::styled(
@@ -1399,6 +1465,35 @@ impl Default for TuiApp {
     }
 }
 
+fn wrap_input_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    if text.is_empty() {
+        return vec![String::new()];
+    }
+    for logical in text.split('\n') {
+        if logical.is_empty() {
+            rows.push(String::new());
+            continue;
+        }
+        let mut row = String::new();
+        let mut cells = 0usize;
+        for ch in logical.chars() {
+            if cells >= width {
+                rows.push(std::mem::take(&mut row));
+                cells = 0;
+            }
+            row.push(ch);
+            cells = cells.saturating_add(1);
+        }
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        rows.push(String::new());
+    }
+    rows
+}
+
 fn format_model(model: &ModelChoice) -> String {
     match &model.provider {
         Some(provider) => format!("{provider}/{}", model.model),
@@ -1476,7 +1571,7 @@ pub fn run(socket: PathBuf, system_colors: bool) -> Result<(), String> {
     let result = run_inner(socket, system_colors);
     let _ = disable_raw_mode();
     let mut stdout = std::io::stdout();
-    let _ = execute!(stdout, DisableMouseCapture, LeaveAlternateScreen, crossterm::cursor::Show);
+    let _ = execute!(stdout, DisableMouseCapture, DisableBracketedPaste, LeaveAlternateScreen, crossterm::cursor::Show);
     let _ = stdout.flush();
     result
 }
@@ -1484,7 +1579,9 @@ pub fn run(socket: PathBuf, system_colors: bool) -> Result<(), String> {
 fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
     enable_raw_mode().map_err(|error| format!("cannot put the terminal in raw mode: {error}"))?;
     let mut stdout = std::io::stdout();
-    if let Err(error) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture, crossterm::cursor::Hide) {
+    if let Err(error) =
+        execute!(stdout, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, crossterm::cursor::Hide)
+    {
         let _ = disable_raw_mode();
         return Err(format!("cannot open the alternate screen: {error}"));
     }
@@ -1561,6 +1658,7 @@ fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
                         app.last_error = Some(error);
                     }
                 }
+                Event::Paste(text) => app.apply_paste(&text),
                 _ => {}
             }
         }
@@ -2177,6 +2275,50 @@ mod tests {
         assert!(divider_row.contains("────"), "a horizontal divider sits above chief: {snap}");
         Ok(())
     }
+    #[test]
+    fn multiline_input_wraps_grows_and_inserts_newlines() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams = vec![StreamView {
+            key: dev,
+            workdir: PathBuf::from("/tmp/dev"),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+        }];
+        assert!(press(&mut app, KeyCode::Char('i')).is_none());
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        assert_eq!(app.input_text, "\n\n\n", "Ctrl+J, Shift+Enter and Alt+Enter insert newlines without sending");
+        app.input_text.clear();
+        app.apply_paste("line one\r\nline two");
+        assert_eq!(app.input_text, "line one\nline two", "paste keeps line breaks and normalises CRLF");
+        app.input_text = format!("{}\nlast-visible-line", "x".repeat(120));
+        let height = app.input_height(40, 20);
+        assert!(height > 3 && height <= 9, "input box grows with wrapped rows up to a cap: {height}");
+        let snap = snapshot(&app, 40, 20)?;
+        assert!(snap.contains("> x"), "the wrapped input keeps its leading marker: {snap}");
+        assert!(snap.contains("last-visible-line_"), "the tail and cursor stay visible: {snap}");
+        assert!(snap.contains("Shift+Enter/Ctrl+J newline"), "the hint names the newline keys: {snap}");
+        let action = press(&mut app, KeyCode::Enter).ok_or("Enter still sends the prompt")?;
+        match action {
+            Action::Request { tag: RequestTag::Prompt(_), command } => {
+                let text = command.get("text").and_then(Json::as_str).unwrap_or_default();
+                assert!(text.ends_with("\nlast-visible-line"), "the sent prompt keeps its newlines: {text}");
+            }
+            other => return Err(format!("expected a prompt request, got {other:?}").into()),
+        }
+        assert_eq!(wrap_input_text("abcdef\nx", 3), vec!["abc", "def", "x"]);
+        assert_eq!(wrap_input_text("a\n", 5), vec!["a", ""]);
+        Ok(())
+    }
+
     #[test]
     fn select_mode_releases_mouse_capture_and_shows_a_hint() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = TuiApp::new();

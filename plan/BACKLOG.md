@@ -20,6 +20,18 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X2** TUI prompt input wraps and accepts multiple lines
+  Why: The prompt input is a single fixed 3-line field: long text is clipped horizontally and a
+   prompt cannot contain line breaks, so the owner cannot see or write a multi-line
+   instruction.
+  Shape: In input mode wrap the text across as many rows as the terminal allows, grow the input
+   area up to a cap, insert newlines with Shift+Enter, Alt+Enter, Ctrl+J or bracketed paste,
+   and keep the cursor tail visible while scrolling long text.
+  Done: Input mode wraps long lines, grows and scrolls its box, accepts multi-line text and
+   pasted newlines, Enter still sends and Ctrl+S still steers; tests cover wrapping, newlines
+   and the render; README and man page name the keys.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+
 ## Bugs
 
 ## Next

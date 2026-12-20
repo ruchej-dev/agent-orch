@@ -110,7 +110,8 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `Tab` — cycle focus: streams / log / permissions; the focused pane has a bright yellow bold
   border and a `* ` title marker (`* Streams`, `* Stream ... — transcript`, `* Permissions (N)`)
 - `j` / `k` — move in the focused list, or scroll the log
-- `i` or `Enter` — input line: `Enter` prompt, `Ctrl+S` steer, `Esc` cancel
+- `i` or `Enter` — prompt input: the box wraps and grows with multi-line text; `Enter` sends,
+  `Shift+Enter` / `Alt+Enter` / `Ctrl+J` inserts a newline, `Ctrl+S` steers, `Esc` cancels
 - `x` — abort the selected stream's turn
 - `m` — open model picker, `Enter` switch
 - `n` — start a fresh session for the selected stream (asks `y`/`Enter` to confirm): resets its

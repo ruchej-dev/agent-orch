@@ -19,6 +19,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - `orch tui` can start a fresh session for the selected stream with `n` (confirmed with `y` or
   Enter): it sends `new_session` like `orch new-session`, clearing the log, usage and context without
   leaving the console (B10).
+- The `orch tui` prompt input wraps long text, grows and scrolls its box, and accepts multi-line
+  prompts: `Shift+Enter`, `Alt+Enter`, `Ctrl+J` or a bracketed paste inserts line breaks while
+  `Enter` still sends and `Ctrl+S` still steers (X2).
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.
