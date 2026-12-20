@@ -19,18 +19,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **D5** Coalesce chief wake events while it is busy and stop it polling after send_prompt
-  Why: In the chief log after D3, a long chief turn that prompted two streams still polled
-   status/log 14 times with a bash sleep, and the two streams settling during that turn queued
-   two wake prompts that became two extra turns re-reading the same results.
-  Shape: Hold supervisor wake events for the chief while it is busy and deliver them as one
-   merged [supervisor] prompt when the chief settles idle; journal and send once. Tell the
-   chief in its system prompt to end its turn after send_prompt instead of polling for the
-   result.
-  Done: Wake events during a busy chief turn make no extra prompt calls and merge into one
-   prompt on settle; the prompt tells the chief to end after send_prompt; tests cover
-   coalescing, docs and ADR updated.
-  `files: crates,app/src/chief.rs,README.md,man/man1/orch.1,docs/decisions`
 
 ## Bugs
 
@@ -46,6 +34,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: app/src/tui.rs,README.md,man/man1/orch.1`
 
 ## Done
+- `[x]` **D5** Coalesce chief wake events while it is busy and stop it polling after send_prompt
+  Why: In the chief log after D3, a long chief turn that prompted two streams still polled
+   status/log 14 times with a bash sleep, and the two streams settling during that turn queued
+   two wake prompts that became two extra turns re-reading the same results.
+  Shape: Hold supervisor wake events for the chief while it is busy and deliver them as one
+   merged [supervisor] prompt when the chief settles idle; journal and send once. Tell the
+   chief in its system prompt to end its turn after send_prompt instead of polling for the
+   result.
+  Done: Wake events during a busy chief turn make no extra prompt calls and merge into one
+   prompt on settle; the prompt tells the chief to end after send_prompt; tests cover
+   coalescing, docs and ADR updated.
+  `files: crates,app/src/chief.rs,README.md,man/man1/orch.1,docs/decisions` — `8fb5591`
+
 - `[x]` **D4** Grant the chief stream its orch MCP tools without per-tool pi permission prompts
   Why: On a pi install with the permission-system extension every orch MCP tool call is an ask,
    so the owner has to approve list_streams, get_stream_log, send_prompt and the others for the

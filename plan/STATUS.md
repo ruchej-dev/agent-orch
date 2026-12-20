@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=D5 state=doing base=30dfb73 updated=2026-12-20
+STATE: milestone=M1 phase=A task=- state=idle base=8fb5591 updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,7 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-D5 is next: Coalesce chief wake events while it is busy and stop it polling after send_prompt
+Nothing is scheduled: 1 open task waits in `## Next`.
 
 ## Index
 
