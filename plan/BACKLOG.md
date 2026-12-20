@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **C3** orch ships a man page and orch man displays it
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **C3** orch ships a man page and orch man displays it
   Why: The help printed by orch help is a short usage line; people expect a manual page with
    flags, config, TUI keys and runtime files.
   Shape: Add man/man1/orch.1 roff manual and an orch man subcommand that displays it through
@@ -28,13 +33,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: orch man shows the manual page through man, orch man --print prints the embedded roff,
    man/man1/orch.1 is usable with MANPATH=./man man orch, help lists man, README explains both,
    tests and cargo xtask plan are green.
-  `files: app/src,README.md`
+  `files: app/src,README.md` — `3022454`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **C2** orch init builds orch.json from git worktrees or explicit workdirs
   Why: Setting up a workspace by hand means listing every worktree and repeating the same
    provider/model.

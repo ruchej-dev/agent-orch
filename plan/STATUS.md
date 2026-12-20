@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=C3 state=doing base=bdc7f9a updated=2026-12-20
+STATE: milestone=M1 phase=A task=- state=idle base=3022454 updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,7 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-C3 is next: orch ships a man page and orch man displays it
+Nothing is scheduled: the backlog holds no open task.
 
 ## Index
 
