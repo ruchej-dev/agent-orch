@@ -80,6 +80,11 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
         args: "[provider/model]",
         description: "Choose a model or switch the selected stream's model",
     },
+    SlashCommand {
+        name: "thinking",
+        args: "[level]",
+        description: "Choose or set the selected stream's thinking level",
+    },
     SlashCommand { name: "new", args: "", description: "Start a fresh session for the selected stream" },
     SlashCommand { name: "abort", args: "", description: "Abort the selected stream's running turn" },
     SlashCommand { name: "wake", args: "", description: "Start the selected sleeping stream's agent process" },
@@ -341,7 +346,10 @@ enum Mode {
     Normal,
     Input,
     ModelPicker,
+    ThinkingPicker,
 }
+
+const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PickerState {
@@ -350,6 +358,23 @@ struct PickerState {
     models: Vec<ModelChoice>,
     query: String,
     cursor: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ThinkingPickerState {
+    key: StreamKey,
+    levels: Vec<String>,
+    current: Option<String>,
+    query: String,
+    cursor: usize,
+}
+
+fn thinking_picker_filtered(picker: &ThinkingPickerState) -> Vec<&String> {
+    let tokens: Vec<String> = picker.query.split_whitespace().map(|token| token.to_lowercase()).collect();
+    if tokens.is_empty() {
+        return picker.levels.iter().collect();
+    }
+    picker.levels.iter().filter(|level| tokens.iter().all(|token| level.to_lowercase().contains(token))).collect()
 }
 
 fn picker_filtered(picker: &PickerState) -> Vec<&ModelChoice> {
@@ -764,6 +789,7 @@ pub enum RequestTag {
     StopStream(StreamKey),
     NewSession(StreamKey),
     SetModel,
+    SetThinkingLevel { key: StreamKey, level: String },
     Answer { stream: StreamKey, request_id: String },
 }
 
@@ -791,6 +817,7 @@ pub struct TuiApp {
     autocomplete_cursor: usize,
     autocomplete_hidden: bool,
     picker: Option<PickerState>,
+    thinking_picker: Option<ThinkingPickerState>,
     reconnect: bool,
     last_error: Option<String>,
     notice: Option<String>,
@@ -820,6 +847,7 @@ impl TuiApp {
             autocomplete_cursor: 0,
             autocomplete_hidden: false,
             picker: None,
+            thinking_picker: None,
             reconnect: false,
             last_error: None,
             notice: None,
@@ -936,6 +964,11 @@ impl TuiApp {
                     AgentEvent::Usage(usage) => {
                         if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
                             view.usage.apply(usage);
+                        }
+                    }
+                    AgentEvent::ThinkingLevelChanged { level } => {
+                        if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
+                            view.thinking_level = Some(level.clone());
                         }
                     }
                     AgentEvent::TurnEnded | AgentEvent::Exited { .. } => {
@@ -1163,6 +1196,14 @@ impl TuiApp {
                 self.mode = Mode::Normal;
                 self.last_error = None;
             }
+            RequestTag::SetThinkingLevel { key, level } => {
+                if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
+                    view.thinking_level = Some(level.clone());
+                }
+                self.thinking_picker = None;
+                self.mode = Mode::Normal;
+                self.last_error = None;
+            }
             RequestTag::Answer { stream, request_id } => {
                 self.remove_permission(&stream, &request_id);
                 self.last_error = None;
@@ -1189,6 +1230,7 @@ impl TuiApp {
         match self.mode {
             Mode::Input => self.handle_input_key(key),
             Mode::ModelPicker => self.handle_picker_key(normalize_shortcut_key(key)),
+            Mode::ThinkingPicker => self.handle_thinking_picker_key(normalize_shortcut_key(key)),
             Mode::Normal => self.handle_normal_key(normalize_shortcut_key(key)),
         }
     }
@@ -1297,6 +1339,154 @@ impl TuiApp {
         Some(Action::Request { tag: RequestTag::SetModel, command: Json::Object(fields) })
     }
 
+    fn slash_thinking(&mut self, args: &str) -> Option<Action> {
+        let key = match self.selected_key() {
+            Some(key) => key,
+            None => {
+                self.last_error = Some("no stream is selected".to_owned());
+                return None;
+            }
+        };
+        let level = args.trim();
+        if level.is_empty() {
+            self.open_thinking_picker();
+            return None;
+        }
+        if level.chars().any(char::is_whitespace) {
+            self.last_error = Some(format!("`/thinking` expects one level name, not `{level}`"));
+            return None;
+        }
+        let command = Json::object(vec![
+            ("command", Json::string("set_thinking_level")),
+            ("stream", Json::string(key.as_str())),
+            ("level", Json::string(level.to_owned())),
+        ]);
+        Some(Action::Request { tag: RequestTag::SetThinkingLevel { key, level: level.to_owned() }, command })
+    }
+
+    fn open_thinking_picker(&mut self) {
+        let Some(view) = self.streams.get(self.selected) else {
+            self.last_error = Some("no stream is selected".to_owned());
+            return;
+        };
+        let mut levels: Vec<String> = THINKING_LEVELS.iter().map(|level| (*level).to_owned()).collect();
+        if let Some(current) = &view.thinking_level
+            && !levels.contains(current)
+        {
+            levels.insert(0, current.clone());
+        }
+        let cursor = view
+            .thinking_level
+            .as_ref()
+            .and_then(|current| levels.iter().position(|level| level == current))
+            .unwrap_or(0);
+        self.thinking_picker = Some(ThinkingPickerState {
+            key: view.key.clone(),
+            levels,
+            current: view.thinking_level.clone(),
+            query: String::new(),
+            cursor,
+        });
+        self.mode = Mode::ThinkingPicker;
+        self.last_error = None;
+    }
+
+    fn move_thinking_picker_cursor(&mut self, forward: bool, step: usize) {
+        let Some(picker) = self.thinking_picker.as_ref() else {
+            return;
+        };
+        let total = thinking_picker_filtered(picker).len();
+        let Some(picker) = self.thinking_picker.as_mut() else {
+            return;
+        };
+        if total == 0 {
+            return;
+        }
+        let last = total.saturating_sub(1);
+        picker.cursor =
+            if forward { picker.cursor.saturating_add(step).min(last) } else { picker.cursor.saturating_sub(step) };
+    }
+
+    fn handle_thinking_picker_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Esc => {
+                self.thinking_picker = None;
+                self.mode = Mode::Normal;
+                None
+            }
+            KeyCode::Up => {
+                self.move_thinking_picker_cursor(false, 1);
+                None
+            }
+            KeyCode::Down => {
+                self.move_thinking_picker_cursor(true, 1);
+                None
+            }
+            KeyCode::PageDown => {
+                self.move_thinking_picker_cursor(true, 10);
+                None
+            }
+            KeyCode::PageUp => {
+                self.move_thinking_picker_cursor(false, 10);
+                None
+            }
+            KeyCode::Home => {
+                if let Some(picker) = self.thinking_picker.as_mut() {
+                    picker.cursor = 0;
+                }
+                None
+            }
+            KeyCode::End => {
+                let picker = self.thinking_picker.as_ref()?;
+                let last = thinking_picker_filtered(picker).len().saturating_sub(1);
+                if let Some(picker) = self.thinking_picker.as_mut() {
+                    picker.cursor = last;
+                }
+                None
+            }
+            KeyCode::Enter => {
+                let picker = self.thinking_picker.as_ref()?;
+                let filtered = thinking_picker_filtered(picker);
+                let level = filtered.get(picker.cursor).map(|level| (*level).clone())?;
+                let key = picker.key.clone();
+                self.thinking_picker = None;
+                self.mode = Mode::Normal;
+                let command = Json::object(vec![
+                    ("command", Json::string("set_thinking_level")),
+                    ("stream", Json::string(key.as_str())),
+                    ("level", Json::string(level.clone())),
+                ]);
+                Some(Action::Request { tag: RequestTag::SetThinkingLevel { key, level }, command })
+            }
+            KeyCode::Backspace => {
+                if let Some(picker) = self.thinking_picker.as_mut() {
+                    picker.query.pop();
+                    picker.cursor = 0;
+                }
+                None
+            }
+            KeyCode::Char('u') if ctrl => {
+                if let Some(picker) = self.thinking_picker.as_mut() {
+                    picker.query.clear();
+                    picker.cursor = 0;
+                }
+                None
+            }
+            KeyCode::Char(ch) if !ctrl && !alt => {
+                if let Some(picker) = self.thinking_picker.as_mut() {
+                    if picker.query.chars().count() < 128 {
+                        picker.query.push(ch);
+                    }
+                    picker.cursor = 0;
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     fn submit_prompt(&mut self) -> Option<Action> {
         let text = self.input.text().trim().to_owned();
         self.input.remember(&text);
@@ -1315,6 +1505,7 @@ impl TuiApp {
             }
             match command.name {
                 "model" => return self.slash_model(args),
+                "thinking" => return self.slash_thinking(args),
                 "new" => {
                     let _ = self.new_session_action();
                     return None;
@@ -1332,7 +1523,7 @@ impl TuiApp {
                 }
                 "help" => {
                     self.notice = Some(
-                        "/model [provider/model] · /new · /abort · /wake · /sleep · /select · /refresh · /help · /quit · !command runs in the stream workdir and stays out of the agent context"
+                        "/model [provider/model] · /thinking [level] · /new · /abort · /wake · /sleep · /select · /refresh · /help · /quit · !command runs in the stream workdir and stays out of the agent context"
                             .to_owned(),
                     );
                     return None;
@@ -1724,6 +1915,10 @@ impl TuiApp {
             KeyCode::Char('w') => self.start_stream_action(),
             KeyCode::Char('z') => self.stop_stream_action(),
             KeyCode::Char('m') => self.model_list_action(),
+            KeyCode::Char('t') => {
+                self.open_thinking_picker();
+                None
+            }
             KeyCode::Char('a') => self.answer_shortcut('a'),
             KeyCode::Char('f') => self.answer_shortcut('f'),
             KeyCode::Char('d') => self.answer_shortcut('d'),
@@ -1976,6 +2171,8 @@ impl TuiApp {
         self.render_input(frame, input);
         if self.mode == Mode::ModelPicker {
             self.render_picker(frame, area);
+        } else if self.mode == Mode::ThinkingPicker {
+            self.render_thinking_picker(frame, area);
         } else {
             if self.mode == Mode::Normal && !self.permissions.is_empty() {
                 self.render_permission_popup(frame, area);
@@ -2034,10 +2231,15 @@ impl TuiApp {
             Span::styled(" · ".to_owned(), base.fg(status_style)),
             Span::styled(view.status.word().to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
         ]);
-        let detail = Line::from(vec![
-            Span::styled("   ".to_owned(), base.fg(status_style)),
-            Span::styled(activity, base.fg(status_style)),
-        ]);
+        let mut detail_spans = vec![Span::styled("   ".to_owned(), base.fg(status_style))];
+        if let Some(level) = &view.thinking_level {
+            detail_spans.push(Span::styled(format!("thinking {level}"), base.fg(self.palette.model)));
+            if !activity.is_empty() {
+                detail_spans.push(Span::styled(" · ".to_owned(), base.fg(status_style)));
+            }
+        }
+        detail_spans.push(Span::styled(activity, base.fg(status_style)));
+        let detail = Line::from(detail_spans);
         vec![head, detail]
     }
 
@@ -2264,17 +2466,26 @@ impl TuiApp {
                     Line::styled("", Style::default()),
                 ]
             }
+            Mode::ThinkingPicker => {
+                vec![
+                    Line::styled(
+                        "thinking level picker: type to search · ↑/↓ choose · PgUp/PgDn scroll · Backspace edit · Enter set · Esc cancel",
+                        Style::default().fg(self.palette.cyan),
+                    ),
+                    Line::styled("", Style::default()),
+                ]
+            }
             Mode::Normal => {
                 let hint = if self.select_mode {
                     "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
                 } else {
-                    "Tab focus · j/k move/scroll · Space chief · i prompt · x abort · w wake · z sleep · m models · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
+                    "Tab focus · j/k move/scroll · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
                 };
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
                         let color = self.palette.status_color(view.status);
                         let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
-                        vec![
+                        let mut spans = vec![
                             Span::styled("stream ", Style::default().fg(self.palette.muted)),
                             Span::styled(view.key.to_string(), Style::default().fg(color).add_modifier(Modifier::BOLD)),
                             Span::styled(label, Style::default().fg(self.palette.dim)),
@@ -2289,9 +2500,20 @@ impl TuiApp {
                                 format_model(&view.model),
                                 Style::default().fg(self.palette.model).add_modifier(Modifier::BOLD),
                             ),
-                            Span::styled(" · ".to_owned(), Style::default().fg(self.palette.muted)),
-                            Span::styled(view.workdir.display().to_string(), Style::default().fg(self.palette.dim)),
-                        ]
+                        ];
+                        if let Some(level) = &view.thinking_level {
+                            spans.push(Span::styled(" · ".to_owned(), Style::default().fg(self.palette.muted)));
+                            spans.push(Span::styled(
+                                format!("thinking {level}"),
+                                Style::default().fg(self.palette.model).add_modifier(Modifier::BOLD),
+                            ));
+                        }
+                        spans.push(Span::styled(" · ".to_owned(), Style::default().fg(self.palette.muted)));
+                        spans.push(Span::styled(
+                            view.workdir.display().to_string(),
+                            Style::default().fg(self.palette.dim),
+                        ));
+                        spans
                     }
                     None => vec![Span::styled("no stream selected", Style::default().fg(self.palette.muted))],
                 };
@@ -2489,6 +2711,71 @@ impl TuiApp {
             .collect();
         let list = List::new(items);
         frame.render_widget(list, list_area);
+    }
+
+    fn render_thinking_picker(&self, frame: &mut Frame, area: Rect) {
+        let Some(picker) = &self.thinking_picker else {
+            return;
+        };
+        let width = area.width.saturating_sub(4).clamp(20, 64);
+        let height = area.height.saturating_sub(4).clamp(6, 14);
+        let x = area.x.saturating_add(area.width.saturating_sub(width) / 2);
+        let y = area.y.saturating_add(area.height.saturating_sub(height) / 2);
+        let popup = Rect::new(x, y, width, height);
+        frame.render_widget(Clear, popup);
+        let filtered = thinking_picker_filtered(picker);
+        let total = filtered.len();
+        let position = if total == 0 {
+            "0/0".to_owned()
+        } else {
+            format!("{}/{total}", picker.cursor.saturating_add(1).min(total))
+        };
+        let current = picker.current.as_deref().unwrap_or("unknown");
+        let search = if picker.query.is_empty() { String::new() } else { format!(" · search \"{}\"", picker.query) };
+        let title = format!("Thinking level for `{}`{search} · {position} · current: {current}", picker.key);
+        let block =
+            Block::default().borders(Borders::ALL).border_style(Style::default().fg(self.palette.cyan)).title(title);
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(0)])
+            .split(inner);
+        let search_area = chunks.first().copied().unwrap_or(inner);
+        let list_area = chunks.get(1).copied().unwrap_or(inner);
+        let search_line = Line::from(vec![
+            Span::styled("search: ".to_owned(), Style::default().fg(self.palette.dim)),
+            Span::styled(format!("{}_", picker.query), Style::default().fg(self.palette.text)),
+        ]);
+        frame.render_widget(Paragraph::new(search_line), search_area);
+        if total == 0 {
+            let paragraph = Paragraph::new(Line::styled(
+                format!("no thinking levels match `{}`", picker.query),
+                Style::default().fg(self.palette.dim),
+            ));
+            frame.render_widget(paragraph, list_area);
+            return;
+        }
+        let visible_rows = usize::from(list_area.height).max(1);
+        let (start, end) = picker_window(picker.cursor, total, visible_rows);
+        let items: Vec<ListItem> = filtered
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .map(|(index, level)| {
+                let selected = index == picker.cursor;
+                let marker = if selected { "> " } else { "  " };
+                let style = if selected {
+                    Style::default().bg(self.palette.selected_bg).fg(self.palette.text).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(self.palette.text)
+                };
+                let current = if picker.current.as_deref() == Some(level.as_str()) { " (current)" } else { "" };
+                ListItem::new(Line::styled(format!("{marker}{level}{current}"), style))
+            })
+            .collect();
+        frame.render_widget(List::new(items), list_area);
     }
 
     fn transcript_lines(&self, key: &StreamKey, width: usize) -> Vec<(Line<'static>, Option<String>)> {
@@ -3607,6 +3894,39 @@ mod tests {
         let switched = snapshot(&app, 100, 30)?;
         assert!(switched.contains("q/m2"), "the card shows the switched model: {switched}");
 
+        // Thinking level picker calls set_thinking_level and the card shows the level.
+        assert!(press(&mut app, KeyCode::Char('t')).is_none());
+        assert_eq!(app.mode, Mode::ThinkingPicker);
+        let level_picker = snapshot(&app, 100, 30)?;
+        assert!(
+            level_picker.contains("Thinking level for `dev`")
+                && level_picker.contains("off")
+                && level_picker.contains("high"),
+            "thinking picker shows levels: {level_picker}"
+        );
+        for _ in 0..4 {
+            let _ = press(&mut app, KeyCode::Down);
+        }
+        let action = press(&mut app, KeyCode::Enter).ok_or("Enter sets the thinking level")?;
+        assert!(matches!(
+            action,
+            Action::Request { tag: RequestTag::SetThinkingLevel { level: ref picked, .. }, .. } if picked == "high"
+        ));
+        let _ = dispatch_action(action, &mut app, &mut request_client, server.path());
+        assert_eq!(supervisor.stream(&dev)?.thinking_level.as_deref(), Some("high"));
+        assert_eq!(control.calls(&dev).last(), Some(&FakeCall::SetThinkingLevel("high".to_owned())));
+        assert!(control.emit(&dev, AgentEvent::ThinkingLevelChanged { level: "high".to_owned() }));
+        drain_until(&mut event_client, &mut app, |app| {
+            app.logs.get(&dev).is_some_and(|events| {
+                events.iter().any(
+                    |logged| matches!(&logged.event, AgentEvent::ThinkingLevelChanged { level } if level == "high"),
+                )
+            })
+        })?;
+        let leveled = snapshot(&app, 100, 30)?;
+        assert!(leveled.contains("thinking high"), "the card and info line show the level: {leveled}");
+        assert!(leveled.contains("thinking level: high"), "the transcript logs the thinking level change: {leveled}");
+
         // Tab moves focus and the focused pane border/title marker follows it.
         let _ = press(&mut app, KeyCode::Tab);
         assert_eq!(app.focus, Focus::Log);
@@ -3975,6 +4295,19 @@ mod tests {
                 assert_eq!(command.get("provider").and_then(Json::as_str), Some("p"));
             }
             other => return Err(format!("expected a set_model request, got {other:?}").into()),
+        }
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/thinking high");
+        let action = press(&mut app, KeyCode::Enter).ok_or("/thinking <level> sets the level")?;
+        match action {
+            Action::Request { tag: RequestTag::SetThinkingLevel { key, level }, command } => {
+                assert_eq!(key.as_str(), "dev");
+                assert_eq!(level, "high");
+                assert_eq!(command.get("command").and_then(Json::as_str), Some("set_thinking_level"));
+                assert_eq!(command.get("stream").and_then(Json::as_str), Some("dev"));
+                assert_eq!(command.get("level").and_then(Json::as_str), Some("high"));
+            }
+            other => return Err(format!("expected a set_thinking_level request, got {other:?}").into()),
         }
         let _ = press(&mut app, KeyCode::Char('i'));
         let _ = press(&mut app, KeyCode::Char('/'));
@@ -4534,6 +4867,10 @@ mod tests {
             matches!(action, Some(Action::Request { tag: RequestTag::ListModels(_), .. })),
             "Cyrillic ь asks for models like m"
         );
+        let _ = press(&mut app, KeyCode::Char('е'));
+        assert_eq!(app.mode, Mode::ThinkingPicker, "Cyrillic е opens the thinking picker like t");
+        let _ = press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
         app.picker = Some(PickerState {
             key: key("dev")?,
             providers: Vec::new(),

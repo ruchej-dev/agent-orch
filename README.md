@@ -201,20 +201,25 @@ session. Sleeping rows are dim gray in the TUI and show no CPU/RAM sample.
 ## CLI
 
 ```sh
-orch status                              # stream cards: key, status, model, label, workdir
+orch status                              # stream cards: key, status, model, thinking level, label, workdir
 orch prompt <stream> <text>              # send a prompt and print its events until turn end
 orch permissions                         # open permission requests across all streams
 orch answer <stream> <id> <choice>       # answer one request
 orch new-session <stream>                # start a fresh session (like pi /new): reset context/log/usage
 orch models <stream>                     # providers and models the backend reports
 orch model <stream> <model> [--provider <name>]  # switch a stream's model profile
+orch thinking <stream> <level>           # set a stream's thinking level (off/minimal/low/medium/high/xhigh/max)
 orch mcp [--socket <path>] [--actor <name>]      # MCP stdio server for the chief agent
 orch tui [--socket <path>]               # terminal console
 orch man [--print]                       # manual page via man -l, or raw roff with --print
 orch help
 ```
 
-Model switches are refused with the backend's reason and leave the old model in place.
+Model switches are refused with the backend's reason and leave the old model in place. Thinking
+level changes are sent to the stream's backend, which may clamp or refuse a level its model does
+not support; `set_thinking_level` errors are shown instead of silently changing the card. Orch does
+not edit pi settings, so a local model whose provider only exposes one level needs
+`modelThinkingLevels` in pi's settings if you want to pick among more.
 
 ## The console at a glance
 
@@ -230,14 +235,15 @@ Model switches are refused with the backend's reason and leave the old model in 
 ┌ Permissions (0)────────────────────────────────────────────────────────────────────────────┐
 │ no open permission requests                                                                │
 └────────────────────────────────────────────────────────────────────────────┘
-Tab focus · j/k move/scroll · Space chief · i prompt · x abort · w wake · z sleep · m models · …
-stream stream/core (stream/core) · working · model opencode-go-2/deepseek-v4.1-flash · /work/…
+Tab focus · j/k move/scroll · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · …
+stream stream/core (stream/core) · working · model opencode-go-2/deepseek-v4.1-flash · thinking high · /work/…
 ↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto) · CPU 12.5% · RAM 128M
 ```
 
 Sleeping streams are dim gray; working is bright yellow, waiting for permission bright red,
 crashed bright magenta, resuming bright cyan and idle bright green. Long transcript lines wrap;
-the input box grows with multi-line prompts and the model picker has a search field.
+the input box grows with multi-line prompts and the model and thinking-level pickers have a search
+field.
 
 ## TUI keys
 
@@ -263,8 +269,9 @@ the input box grows with multi-line prompts and the model picker has a search fi
 - `/` in the prompt input opens the command menu: type to filter, `Tab` completes the selected
   command with a space, `Up`/`Down` choose, `Enter` runs it, `Esc` closes the menu before leaving
   the input. Built-in commands: `/model [provider/model]` (open the picker or switch the selected
-  stream), `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/refresh`, `/help`, `/quit`; unknown
-  `/text` is sent to the agent as a prompt
+  stream), `/thinking [level]` (open the level picker or set the selected stream's level),
+  `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/refresh`, `/help`, `/quit`; unknown `/text`
+  is sent to the agent as a prompt
 - `x` — abort the selected stream's turn
 - `w` — wake/start the selected sleeping stream's agent process; `z` — stop an idle selected
   stream's process (the chief stream always runs and cannot be stopped; a busy stream must be
@@ -273,6 +280,10 @@ the input box grows with multi-line prompts and the model picker has a search fi
   `Backspace` edits the query and `Ctrl+U` clears it; `↑`/`↓`, `PgUp`/`PgDn` and
   `Home`/`End` move over the filtered list (the title shows the query and cursor position),
   `Enter` switches, `Esc` cancels
+- `t` — open the thinking-level picker beside the model picker with the same search and
+  navigation keys; it lists `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (plus an
+  unknown current level if the backend reported one), marks the current level, and `Enter` sends
+  `set_thinking_level` for the stream
 - `n` — start a fresh session for the selected stream (asks `y`/`Enter` to confirm): resets its
   context, usage and transcript and archives the old log, like `orch new-session <stream>`
 - `a` / `f` / `d` — answer selected request allow-once / allow-for-stream / deny
@@ -282,22 +293,24 @@ the input box grows with multi-line prompts and the model picker has a search fi
 - `s` — toggle select/copy mode: releases terminal mouse capture so dragging over the log selects
   text and your terminal's copy shortcut works; press `s` again to restore image-path clicks
 - `r` — refresh, `q` — quit
-- Letter shortcuts (`j`/`k`, `i`, `m`, `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers and the
-  picker/confirmation keys) accept both Latin and Russian ЙЦУКЕН keys on the same physical keys;
+- Letter shortcuts (`j`/`k`, `i`, `m`, `t`, `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers
+  and the picker/confirmation keys) accept both Latin and Russian ЙЦУКЕН keys on the same physical keys;
   the prompt editor still inserts Cyrillic text as typed
 
 The transcript wraps long agent messages, tool results, prompts and command output to the pane
 width, so nothing is cut off at the right edge; scrolling counts the wrapped rows. Prompts and
 steering messages sent to a stream are logged with the stream and survive a restart; the person's
 own lines are labeled `you:`, while prompts from the chief or the supervisor carry that sender's
-name.
+name. Thinking-level changes reported by the backend or made from the console are logged in the
+transcript as `— thinking level: <level> —`.
 
-Stream cards on the left show key, label, status and last activity without repeating the
-provider/model; the `chief` stream row is pinned at the bottom of the pane under a horizontal
-divider, while the other streams form a scrolling list above it that keeps the selected card in
-view (and `Space` jumps to the chief), and `started:` lines use their own blue color in the
-transcript; the selected stream's provider/model and workdir appear in the bottom info line,
-and the line below it shows its usage metrics like pi's footer:
+Stream cards on the left show key, label, status, thinking level (when the backend reports one) and
+last activity without repeating the provider/model; the `chief` stream row is pinned at the bottom
+of the pane under a horizontal divider, while the other streams form a scrolling list above it
+that keeps the selected card in view (and `Space` jumps to the chief), and `started:` lines use
+their own blue color in the transcript; the selected stream's provider/model, thinking level and
+workdir appear in the bottom info line, and the line below it shows its usage metrics like pi's
+footer:
 `↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto)` (input tokens, output tokens, cache read,
 cache write `W`, latest cache-hit rate, cost, context used/window and auto-compaction); when the
 backend reports its agent process id (pi does), the metrics line also shows the sampled process

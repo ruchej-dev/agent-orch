@@ -3,6 +3,15 @@
 What a person using Orch notices, newest first. One line per change with its task id. Groups per
 release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edits add no line.
 
+## Unreleased
+
+### Added
+
+- Streams track their agent's thinking level end to end: the pi backend reports and sets it,
+  the supervisor and protocol carry it, `orch thinking <stream> <level>` sets it from the CLI,
+  and `orch tui` shows it on stream cards and the info line, opens a searchable level picker with
+  `t` or `/thinking [level]`, and logs level changes in the transcript (C11, B13).
+
 ## 0.3.1 - 2026-12-20
 
 ### Fixed
