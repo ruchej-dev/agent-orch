@@ -32,6 +32,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   `Ctrl+C` clear-then-quit / `Ctrl+D` exit on an empty editor (X5).
 - The `orch tui` transcript wraps long agent messages, tool results and command output to the
   pane width instead of clipping them, and scrolling counts the wrapped rows (X6).
+- In the `orch tui` prompt input, `!command` runs a terminal command in the stream workdir through
+  its backend and includes the output in the next model context; `!!command` keeps it out of the
+  model context. Output streams into the transcript and the input hint marks bash mode (X7).
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.

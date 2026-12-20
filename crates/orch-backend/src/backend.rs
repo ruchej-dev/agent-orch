@@ -88,6 +88,11 @@ pub trait AgentSession: Send {
     }
     /// Answers an open permission request.
     fn answer_permission(&mut self, answer: PermissionAnswer) -> Result<(), BackendError>;
+    /// Runs a terminal command in the session's work directory; output and completion arrive as events.
+    fn run_command(&mut self, command: String, exclude_from_context: bool) -> Result<(), BackendError> {
+        let _ = (command, exclude_from_context);
+        Err(BackendError::new("this backend does not support running terminal commands"))
+    }
     /// The opaque session reference this session can be resumed with, when the backend has one.
     fn session_token(&self) -> Option<String> {
         None

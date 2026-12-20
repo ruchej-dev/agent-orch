@@ -238,6 +238,12 @@ pub enum AgentEvent {
     Usage(AgentUsage),
     /// The agent read or attached an image at `path` (raw bytes stay in the backend).
     Image { path: String },
+    /// The person ran a terminal command in the stream's work directory.
+    Command { command: String, exclude_from_context: bool },
+    /// Output of the person's terminal command.
+    CommandOutput { text: String },
+    /// The person's terminal command finished.
+    CommandFinished { exit_code: Option<i32>, cancelled: bool },
     /// The agent reported a failure.
     Failed { message: String },
     /// The agent process exited.

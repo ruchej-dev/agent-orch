@@ -93,6 +93,9 @@ fn next_agent_event(client: &mut SocketClient, want_kind: &str) -> Result<(Strin
             AgentEvent::TurnEnded => "turn_ended",
             AgentEvent::Usage(_) => "usage",
             AgentEvent::Image { .. } => "image",
+            AgentEvent::Command { .. } => "command",
+            AgentEvent::CommandOutput { .. } => "command_output",
+            AgentEvent::CommandFinished { .. } => "command_finished",
             AgentEvent::Failed { .. } => "failed",
             AgentEvent::Exited { .. } => "exited",
         };
@@ -187,6 +190,45 @@ fn a_client_lists_streams_and_runs_every_command() -> TestResult {
     let last = events.last().ok_or("missing last event")?;
     assert_eq!(last.get("seq").and_then(Json::as_i64), Some(3));
     assert!(last.get("event").is_some());
+    Ok(())
+}
+
+#[test]
+fn a_client_runs_a_terminal_command_through_the_backend() -> TestResult {
+    let temp = TempSocket::new("command")?;
+    let (supervisor, control, dev) = setup_with("dev")?;
+    wait_started(&supervisor, &dev)?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut client = SocketClient::connect(server.path())?;
+    client.subscribe()?;
+    let reply = client.request(Json::object(vec![
+        ("command", Json::string("run_command")),
+        ("stream", Json::string(dev.as_str())),
+        ("text", Json::string("ls -la")),
+        ("exclude_from_context", Json::Bool(true)),
+    ]))?;
+    assert_eq!(reply.get("outcome").and_then(Json::as_str), Some("started"));
+    assert_eq!(
+        control.calls(&dev).last(),
+        Some(&FakeCall::RunCommand { command: "ls -la".to_owned(), exclude_from_context: true })
+    );
+    let (stream, _, event) = next_agent_event(&mut client, "command")?;
+    assert_eq!(stream, "dev");
+    assert_eq!(event, AgentEvent::Command { command: "ls -la".to_owned(), exclude_from_context: true });
+    assert!(control.emit(&dev, AgentEvent::CommandOutput { text: "total 48".to_owned() }));
+    assert!(control.emit(&dev, AgentEvent::CommandFinished { exit_code: Some(0), cancelled: false }));
+    let (_, _, output) = next_agent_event(&mut client, "command_output")?;
+    assert_eq!(output, AgentEvent::CommandOutput { text: "total 48".to_owned() });
+    let (_, _, finished) = next_agent_event(&mut client, "command_finished")?;
+    assert_eq!(finished, AgentEvent::CommandFinished { exit_code: Some(0), cancelled: false });
+    let error = client
+        .request(Json::object(vec![
+            ("command", Json::string("run_command")),
+            ("stream", Json::string(dev.as_str())),
+            ("text", Json::string("   ")),
+        ]))
+        .err();
+    assert!(error.is_some(), "an empty terminal command is refused");
     Ok(())
 }
 

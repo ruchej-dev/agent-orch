@@ -313,6 +313,12 @@ move between lines and browse prompt history; Ctrl+C clears then quits and Ctrl+
 editor.  A prompt sent while the stream is busy is queued until the running turn ends and the
 banner says so; steer with Ctrl+S or abort with x to affect the current turn.
 .TP
+.B !command / !!command
+In the prompt input, a leading ! runs command in the selected stream's workdir through its
+agent backend, streams its output into the transcript and includes it in the next model
+context; !! runs it without adding the output to the model context.  The input hint switches
+to bash mode while the text starts with !.
+.TP
 .B x
 Abort the selected stream's turn.
 .TP

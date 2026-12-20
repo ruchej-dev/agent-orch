@@ -344,6 +344,23 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             supervisor.set_model(&key, choice.clone()).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(Json::object(vec![("model", model_to_json(&choice))])))
         }
+        "run_command" => {
+            let key = request_stream(request)?;
+            let command = request
+                .get("text")
+                .and_then(Json::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| "missing non-empty string `text`".to_owned())?;
+            let exclude_from_context = match request.get("exclude_from_context") {
+                None | Some(Json::Null) => false,
+                Some(Json::Bool(value)) => *value,
+                Some(other) => {
+                    return Err(format!("`exclude_from_context` must be a boolean, found {}", other.kind()));
+                }
+            };
+            supervisor.run_command(&key, command, exclude_from_context).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(Json::object(vec![("outcome", Json::string("started"))])))
+        }
         "new_session" => {
             let key = request_stream(request)?;
             let sent_by = match request.get("sent_by") {

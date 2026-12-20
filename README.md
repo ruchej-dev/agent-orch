@@ -118,6 +118,10 @@ Model switches are refused with the backend's reason and leave the old model in 
   history, `Ctrl+C` clears then quits, `Ctrl+D` exits an empty editor. When the selected stream is
   busy, `Enter` queues the prompt until the turn ends and the banner says so; `Ctrl+S` delivers a
   message to the running turn and `x` aborts it
+- `!command` in the prompt input runs a terminal command in the selected stream's workdir
+  through its agent backend, streams the output into the transcript and adds it to the model
+  context for the next prompt like pi; `!!command` runs it without putting the output in the
+  model context. Leading `!` switches the input hint into bash mode
 - `x` — abort the selected stream's turn
 - `m` — open model picker: `j`/`k` or `PgUp`/`PgDn` scroll the list (the title shows the
   cursor position), `Home`/`End` jump, `Enter` switches

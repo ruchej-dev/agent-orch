@@ -544,6 +544,20 @@ fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
             (usage.cost_micros % 1_000_000) / 1000
         ),
         AgentEvent::Image { path } => println!("{key}: image: {path}"),
+        AgentEvent::Command { command, exclude_from_context } => {
+            println!("{key}: command: {}{command}", if *exclude_from_context { "!! " } else { "" });
+        }
+        AgentEvent::CommandOutput { text } => println!("{key}: command output:\n{text}"),
+        AgentEvent::CommandFinished { exit_code, cancelled } => {
+            if *cancelled {
+                println!("{key}: command cancelled");
+            } else {
+                match exit_code {
+                    Some(code) => println!("{key}: command exited (code {code})"),
+                    None => println!("{key}: command finished"),
+                }
+            }
+        }
         AgentEvent::Failed { message } => println!("{key}: failed: {message}"),
         AgentEvent::Exited { code } => match code {
             Some(code) => println!("{key}: exited (code {code})"),

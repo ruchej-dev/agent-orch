@@ -417,6 +417,19 @@ pub fn agent_event_to_json(event: &AgentEvent) -> Json {
         AgentEvent::Image { path } => {
             Json::object(vec![("type", Json::string("image")), ("path", Json::string(path.clone()))])
         }
+        AgentEvent::Command { command, exclude_from_context } => Json::object(vec![
+            ("type", Json::string("command")),
+            ("command", Json::string(command.clone())),
+            ("exclude_from_context", Json::Bool(*exclude_from_context)),
+        ]),
+        AgentEvent::CommandOutput { text } => {
+            Json::object(vec![("type", Json::string("command_output")), ("text", Json::string(text.clone()))])
+        }
+        AgentEvent::CommandFinished { exit_code, cancelled } => Json::object(vec![
+            ("type", Json::string("command_finished")),
+            ("exit_code", exit_code.map(|code| Json::integer(i64::from(code))).unwrap_or(Json::Null)),
+            ("cancelled", Json::Bool(*cancelled)),
+        ]),
         AgentEvent::Failed { message } => {
             Json::object(vec![("type", Json::string("failed")), ("message", Json::string(message.clone()))])
         }
@@ -449,6 +462,33 @@ pub fn agent_event_from_json(json: &Json) -> Result<AgentEvent, ProtocolError> {
         "turn_ended" => Ok(AgentEvent::TurnEnded),
         "usage" => Ok(AgentEvent::Usage(agent_usage_from_json(json)?)),
         "image" => Ok(AgentEvent::Image { path: required_str(json, "path")?.to_owned() }),
+        "command" => Ok(AgentEvent::Command {
+            command: required_str(json, "command")?.to_owned(),
+            exclude_from_context: json
+                .get("exclude_from_context")
+                .and_then(Json::as_bool)
+                .ok_or_else(|| ProtocolError::new("`command` needs a boolean `exclude_from_context`"))?,
+        }),
+        "command_output" => Ok(AgentEvent::CommandOutput { text: required_str(json, "text")?.to_owned() }),
+        "command_finished" => {
+            let exit_code = match json.get("exit_code") {
+                Some(Json::Null) | None => None,
+                Some(value) => {
+                    let raw = value
+                        .as_i64()
+                        .ok_or_else(|| ProtocolError::new("`command_finished.exit_code` must be an integer or null"))?;
+                    Some(
+                        i32::try_from(raw)
+                            .map_err(|_| ProtocolError::new("`command_finished.exit_code` is out of range for i32"))?,
+                    )
+                }
+            };
+            let cancelled = json
+                .get("cancelled")
+                .and_then(Json::as_bool)
+                .ok_or_else(|| ProtocolError::new("`command_finished` needs a boolean `cancelled`"))?;
+            Ok(AgentEvent::CommandFinished { exit_code, cancelled })
+        }
         "failed" => Ok(AgentEvent::Failed { message: required_str(json, "message")?.to_owned() }),
         "exited" => {
             let code = match json.get("code") {

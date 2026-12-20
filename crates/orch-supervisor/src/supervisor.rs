@@ -171,6 +171,7 @@ enum Command {
     Answer { key: StreamKey, answered_by: String, answer: PermissionAnswer },
     Restart(StreamKey),
     NewSession { key: StreamKey, by: String },
+    Shell { key: StreamKey, command: String, exclude_from_context: bool },
     Notify { from: String, message: String },
     ListStreams,
     ListPermissions,
@@ -359,6 +360,21 @@ impl Supervisor {
         }
     }
 
+    /// Runs a terminal command in a stream's working directory through its backend.
+    pub fn run_command(
+        &self,
+        key: &StreamKey,
+        command: impl Into<String>,
+        exclude_from_context: bool,
+    ) -> Result<(), SupervisorError> {
+        let command = command.into();
+        if command.trim().is_empty() {
+            return Err(SupervisorError::new("a terminal command cannot be empty"));
+        }
+        let response = self.request(Command::Shell { key: key.clone(), command, exclude_from_context })?;
+        expect_unit(response, "run_command")
+    }
+
     /// Starts a fresh session for an idle stream as the person.
     pub fn new_session(&self, key: &StreamKey) -> Result<(), SupervisorError> {
         self.new_session_by(key, "person")
@@ -532,6 +548,9 @@ impl LoopState {
             }
             Command::Restart(key) => self.restart_stream(&key).map(|view| Response::Stream(Box::new(view))),
             Command::NewSession { key, by } => self.new_session_stream(&key, &by).map(|()| Response::Unit),
+            Command::Shell { key, command, exclude_from_context } => {
+                self.run_command_stream(&key, command, exclude_from_context).map(|()| Response::Unit)
+            }
             Command::Notify { from, message } => {
                 self.journal.record_notice(&from, &message)?;
                 broadcast(&mut self.subscribers, SupervisorEvent::Notice { from, message });
@@ -684,6 +703,62 @@ impl LoopState {
         self.persist_record(key);
         broadcast(&mut self.subscribers, SupervisorEvent::SessionReset { key: key.clone() });
         self.flush_pending_wakes();
+        Ok(())
+    }
+
+    fn run_command_stream(
+        &mut self,
+        key: &StreamKey,
+        command: String,
+        exclude_from_context: bool,
+    ) -> Result<(), SupervisorError> {
+        let command = command.trim().to_owned();
+        if command.is_empty() {
+            return Err(SupervisorError::new("a terminal command cannot be empty"));
+        }
+        let mut out = Vec::new();
+        let mut logged_for_disk = Vec::new();
+        let failure = {
+            let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
+            match runtime.status {
+                Status::Crashed => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is crashed; restart it before running a terminal command"
+                    )));
+                }
+                Status::Resuming => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is resuming; wait for its first event before running a terminal command"
+                    )));
+                }
+                _ => {}
+            }
+            let logged = runtime.record(AgentEvent::Command { command: command.clone(), exclude_from_context });
+            out.push(SupervisorEvent::Agent { key: key.clone(), seq: logged.seq, event: logged.event.clone() });
+            logged_for_disk.push(logged);
+            let Some(session) = runtime.session.as_mut() else {
+                return Err(no_session(key));
+            };
+            let failure = session.run_command(command, exclude_from_context).err();
+            if let Some(error) = &failure {
+                let failed = runtime.record(AgentEvent::Failed {
+                    message: format!("could not run terminal command on stream `{key}`: {}", error.0),
+                });
+                out.push(SupervisorEvent::Agent { key: key.clone(), seq: failed.seq, event: failed.event.clone() });
+                logged_for_disk.push(failed);
+            }
+            failure
+        };
+        for logged in &logged_for_disk {
+            self.persist_event(key, logged);
+        }
+        self.persist_record(key);
+        for event in out {
+            broadcast(&mut self.subscribers, event);
+        }
+        if let Some(error) = failure {
+            return Err(SupervisorError::new(format!("stream `{key}` refused the terminal command: {}", error.0)));
+        }
         Ok(())
     }
 
@@ -1079,6 +1154,9 @@ impl LoopState {
                 | AgentEvent::ToolCall { .. }
                 | AgentEvent::ToolResult { .. }
                 | AgentEvent::Image { .. }
+                | AgentEvent::Command { .. }
+                | AgentEvent::CommandOutput { .. }
+                | AgentEvent::CommandFinished { .. }
                 | AgentEvent::Failed { .. } => {}
             }
         }

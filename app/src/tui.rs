@@ -207,6 +207,40 @@ impl Palette {
                 ),
                 Span::styled(path.clone(), Style::default().fg(self.image).add_modifier(Modifier::UNDERLINED)),
             ])],
+            AgentEvent::Command { command, exclude_from_context } => {
+                let mut spans = vec![
+                    Span::styled(
+                        if *exclude_from_context { "!! " } else { "$ " }.to_owned(),
+                        Style::default().fg(self.yellow).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(command.clone(), Style::default().fg(self.text)),
+                ];
+                if *exclude_from_context {
+                    spans.push(Span::styled(" (not sent to model)".to_owned(), Style::default().fg(self.muted)));
+                }
+                vec![Line::from(spans)]
+            }
+            AgentEvent::CommandOutput { text } => {
+                if text.is_empty() {
+                    Vec::new()
+                } else {
+                    text.lines().map(|part| prefixed("  ".to_owned(), self.dim, part.to_owned(), self.text)).collect()
+                }
+            }
+            AgentEvent::CommandFinished { exit_code, cancelled } => {
+                if *cancelled {
+                    vec![Line::styled("— command cancelled —", Style::default().fg(self.muted))]
+                } else {
+                    match exit_code {
+                        Some(0) | None => {
+                            vec![Line::styled("— command finished —", Style::default().fg(self.muted))]
+                        }
+                        Some(code) => {
+                            vec![Line::styled(format!("— command exited {code} —"), Style::default().fg(self.failed))]
+                        }
+                    }
+                }
+            }
             AgentEvent::Failed { message } => {
                 vec![prefixed("failed: ".to_owned(), self.failed, message.clone(), self.text)]
             }
@@ -648,6 +682,7 @@ pub enum RequestTag {
     Prompt(StreamKey),
     Steer(StreamKey),
     Abort(StreamKey),
+    RunCommand(StreamKey),
     NewSession(StreamKey),
     SetModel,
     Answer { stream: StreamKey, request_id: String },
@@ -991,6 +1026,9 @@ impl TuiApp {
                 });
                 self.last_error = None;
             }
+            RequestTag::RunCommand(_) => {
+                self.last_error = None;
+            }
             RequestTag::NewSession(_) => {
                 self.last_error = None;
             }
@@ -1079,6 +1117,24 @@ impl TuiApp {
             return None;
         }
         let key = self.selected_key()?;
+        if text.starts_with('!') {
+            let (command, exclude) = match text.strip_prefix("!!") {
+                Some(rest) => (rest, true),
+                None => (text.strip_prefix('!').unwrap_or_default(), false),
+            };
+            let command = command.trim();
+            if command.is_empty() {
+                self.last_error = Some("a terminal command after `!` is empty".to_owned());
+                return None;
+            }
+            let shell = Json::object(vec![
+                ("command", Json::string("run_command")),
+                ("stream", Json::string(key.as_str())),
+                ("text", Json::string(command.to_owned())),
+                ("exclude_from_context", Json::Bool(exclude)),
+            ]);
+            return Some(Action::Request { tag: RequestTag::RunCommand(key), command: shell });
+        }
         let command = Json::object(vec![
             ("command", Json::string("prompt")),
             ("stream", Json::string(key.as_str())),
@@ -1715,16 +1771,24 @@ impl TuiApp {
                         Span::styled(row.clone(), Style::default().fg(self.palette.text)),
                     ]));
                 }
+                let bash_mode = self.input.text().trim_start().starts_with('!');
                 let busy = self
                     .streams
                     .get(self.selected)
                     .is_some_and(|view| matches!(view.status, Status::Working | Status::WaitingForPermission));
-                let hint = if busy {
+                let hint = if bash_mode {
+                    "terminal command · Enter runs it in the stream workdir · !! keeps output out of model context · Esc cancel"
+                } else if busy {
                     "stream busy · Enter queues prompt · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steers now · Esc cancel"
                 } else {
                     "Enter send · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steer · Esc cancel"
                 };
-                lines.push(Line::styled(hint, Style::default().fg(self.palette.muted)));
+                let hint_style = if bash_mode {
+                    Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(self.palette.muted)
+                };
+                lines.push(Line::styled(hint, hint_style));
                 lines
             }
             Mode::ModelPicker => {
@@ -2178,6 +2242,20 @@ fn event_summary(event: &AgentEvent) -> String {
         AgentEvent::TurnEnded => "turn ended".to_owned(),
         AgentEvent::Usage(_) => "usage updated".to_owned(),
         AgentEvent::Image { path } => format!("image: {path}"),
+        AgentEvent::Command { command, exclude_from_context } => {
+            format!("{}{command}", if *exclude_from_context { "!! " } else { "$ " })
+        }
+        AgentEvent::CommandOutput { text } => format!("command output: {text}"),
+        AgentEvent::CommandFinished { exit_code, cancelled } => {
+            if *cancelled {
+                "command cancelled".to_owned()
+            } else {
+                match exit_code {
+                    Some(code) => format!("command exited ({code})"),
+                    None => "command finished".to_owned(),
+                }
+            }
+        }
         AgentEvent::Failed { message } => format!("failed: {message}"),
         AgentEvent::Exited { code } => match code {
             Some(code) => format!("exited ({code})"),
@@ -2642,6 +2720,39 @@ mod tests {
         let third = snapshot(&app, 100, 30)?;
         assert!(third.contains("agent: hello from agent"), "transcript shows the message: {third}");
 
+        // ! runs a terminal command through the supervisor/backend and shows its output.
+        let _ = press(&mut app, KeyCode::Char('i'));
+        let action = type_text(&mut app, "!echo hi").ok_or("! submits a terminal command")?;
+        assert!(matches!(action, Action::Request { tag: RequestTag::RunCommand(_), .. }));
+        let _ = dispatch_action(action, &mut app, &mut request_client, server.path());
+        assert_eq!(
+            control.calls(&dev).last(),
+            Some(&FakeCall::RunCommand { command: "echo hi".to_owned(), exclude_from_context: false })
+        );
+        drain_until(&mut event_client, &mut app, |app| {
+            app.logs.get(&dev).is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|logged| matches!(&logged.event, AgentEvent::Command { command, .. } if command == "echo hi"))
+            })
+        })?;
+        assert!(control.emit(&dev, AgentEvent::CommandOutput { text: "hi".to_owned() }));
+        assert!(control.emit(&dev, AgentEvent::CommandFinished { exit_code: Some(0), cancelled: false }));
+        drain_until(&mut event_client, &mut app, |app| {
+            app.logs.get(&dev).is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|logged| logged.event == AgentEvent::CommandFinished { exit_code: Some(0), cancelled: false })
+            })
+        })?;
+        let command_snap = snapshot(&app, 100, 30)?;
+        assert!(
+            command_snap.contains("$ echo hi")
+                && command_snap.contains("  hi")
+                && command_snap.contains("— command finished —"),
+            "transcript shows the terminal command, output and finish: {command_snap}"
+        );
+
         // Usage updates the metrics line live (pi-style footer numbers).
         assert!(control.emit(
             &dev,
@@ -2928,6 +3039,52 @@ mod tests {
         assert!(divider_row.contains("────"), "a horizontal divider sits above chief: {snap}");
         Ok(())
     }
+    #[test]
+    fn exclamation_routes_terminal_commands_and_marks_bash_mode() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams = vec![StreamView {
+            key: dev,
+            workdir: PathBuf::from("/tmp/dev"),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+        }];
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("!ls -la");
+        let bash_mode = snapshot(&app, 120, 20)?;
+        assert!(bash_mode.contains("terminal command"), "leading ! names bash mode: {bash_mode}");
+        assert!(bash_mode.contains("!! keeps output out of model context"), "bash hint names !!: {bash_mode}");
+        let action = press(&mut app, KeyCode::Enter).ok_or("! sends run_command")?;
+        match action {
+            Action::Request { tag: RequestTag::RunCommand(_), command } => {
+                assert_eq!(command.get("command").and_then(Json::as_str), Some("run_command"));
+                assert_eq!(command.get("stream").and_then(Json::as_str), Some("dev"));
+                assert_eq!(command.get("text").and_then(Json::as_str), Some("ls -la"));
+                assert_eq!(command.get("exclude_from_context").and_then(Json::as_bool), Some(false));
+            }
+            other => return Err(format!("expected a run_command request, got {other:?}").into()),
+        }
+        let _ = press(&mut app, KeyCode::Char('i'));
+        let action = type_text(&mut app, "!!pwd").ok_or("!! sends run_command")?;
+        match action {
+            Action::Request { tag: RequestTag::RunCommand(_), command } => {
+                assert_eq!(command.get("text").and_then(Json::as_str), Some("pwd"));
+                assert_eq!(command.get("exclude_from_context").and_then(Json::as_bool), Some(true));
+            }
+            other => return Err(format!("expected a run_command request, got {other:?}").into()),
+        }
+        let _ = press(&mut app, KeyCode::Char('i'));
+        assert!(type_text(&mut app, "!").is_none(), "an empty terminal command is not sent");
+        assert!(app.last_error.as_deref().is_some_and(|error| error.contains("terminal command after `!` is empty")));
+        Ok(())
+    }
+
     #[test]
     fn multiline_input_wraps_grows_and_inserts_newlines() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = TuiApp::new();

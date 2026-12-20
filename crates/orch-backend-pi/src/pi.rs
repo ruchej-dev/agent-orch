@@ -5,7 +5,7 @@
 //! Extension UI dialogs become [`orch_core::PermissionRequest`] values and answers become
 //! `extension_ui_response` records.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -163,6 +163,7 @@ struct PiThreadState {
     context_window: Arc<Mutex<Option<u64>>>,
     auto_compact: Arc<Mutex<Option<bool>>>,
     tool_paths: Arc<Mutex<HashMap<String, String>>>,
+    bash_updates: Arc<Mutex<HashSet<String>>>,
     workdir: PathBuf,
 }
 
@@ -197,6 +198,7 @@ impl PiSession {
             context_window: Arc::new(Mutex::new(None)),
             auto_compact: Arc::new(Mutex::new(None)),
             tool_paths: Arc::new(Mutex::new(HashMap::new())),
+            bash_updates: Arc::new(Mutex::new(HashSet::new())),
             workdir,
         };
         let next_id = Arc::new(AtomicU64::new(0));
@@ -385,6 +387,16 @@ impl AgentSession for PiSession {
         self.write_record(&response)?;
         lock(&self.dialogs).remove(&answer.request_id);
         Ok(())
+    }
+
+    fn run_command(&mut self, command: String, exclude_from_context: bool) -> Result<(), BackendError> {
+        let record = Json::object(vec![
+            ("id", Json::string(self.command_id())),
+            ("type", Json::string("bash")),
+            ("command", Json::string(command)),
+            ("excludeFromContext", Json::Bool(exclude_from_context)),
+        ]);
+        self.write_record(&record)
     }
 
     fn session_token(&self) -> Option<String> {
@@ -716,9 +728,17 @@ fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs, state: &PiThrea
                 let command = record.get("command").and_then(Json::as_str).unwrap_or("unknown");
                 let reason = record.get("error").and_then(Json::as_str).unwrap_or("no reason given");
                 vec![AgentEvent::Failed { message: format!("pi command `{command}` failed: {reason}") }]
+            } else if record.get("command").and_then(Json::as_str) == Some("bash") {
+                handle_bash_response(&record, state)
             } else {
                 Vec::new()
             }
+        }
+        "bash_execution_update" => {
+            let delta = record.get("delta").and_then(Json::as_str).unwrap_or("");
+            let id = record.get("id").and_then(Json::as_str).unwrap_or("");
+            lock(&state.bash_updates).insert(id.to_owned());
+            if delta.is_empty() { Vec::new() } else { vec![AgentEvent::CommandOutput { text: delta.to_owned() }] }
         }
         "message_end" => {
             let context = *lock(&state.context_window);
@@ -772,10 +792,35 @@ fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs, state: &PiThrea
         | "summarization_retry_scheduled"
         | "summarization_retry_attempt_start"
         | "summarization_retry_finished"
-        | "bash_execution_update"
         | "session" => Vec::new(),
         _ => Vec::new(),
     }
+}
+
+fn handle_bash_response(record: &Json, state: &PiThreadState) -> Vec<AgentEvent> {
+    let data = record.get("data");
+    let id = record.get("id").and_then(Json::as_str).unwrap_or("");
+    let saw_updates = lock(&state.bash_updates).remove(id);
+    let mut events = Vec::new();
+    if !saw_updates
+        && let Some(output) = data.and_then(|data| data.get("output")).and_then(Json::as_str)
+        && !output.is_empty()
+    {
+        events.push(AgentEvent::CommandOutput { text: output.to_owned() });
+    }
+    let truncated = data.and_then(|data| data.get("truncated")).and_then(Json::as_bool).unwrap_or(false);
+    if truncated {
+        let text = match data.and_then(|data| data.get("fullOutputPath")).and_then(Json::as_str) {
+            Some(path) => format!("output truncated; full output: {path}"),
+            None => "output truncated".to_owned(),
+        };
+        events.push(AgentEvent::CommandOutput { text });
+    }
+    let exit_code =
+        data.and_then(|data| data.get("exitCode")).and_then(Json::as_i64).and_then(|code| i32::try_from(code).ok());
+    let cancelled = data.and_then(|data| data.get("cancelled")).and_then(Json::as_bool).unwrap_or(false);
+    events.push(AgentEvent::CommandFinished { exit_code, cancelled });
+    events
 }
 
 fn handle_message_end(record: &Json, context_window: Option<u64>, auto_compact: Option<bool>) -> Vec<AgentEvent> {
@@ -1283,6 +1328,68 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), 4, "every command has its own id");
+    }
+
+    #[test]
+    fn run_command_writes_bash_rpc_and_maps_updates_and_final_result() {
+        let mut harness = Harness::start_with_responder(false);
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        harness.session.run_command("ls -la".to_owned(), true).expect("bash command writes");
+        let lines = written_lines(&harness.written);
+        assert_eq!(lines.len(), 1);
+        let record = lines.first().expect("bash record");
+        assert_eq!(record.get("type").and_then(Json::as_str), Some("bash"));
+        assert_eq!(record.get("command").and_then(Json::as_str), Some("ls -la"));
+        assert_eq!(record.get("excludeFromContext").and_then(Json::as_bool), Some(true));
+        let id = record.get("id").and_then(Json::as_str).expect("bash id").to_owned();
+        let update = Json::object(vec![
+            ("type", Json::string("bash_execution_update")),
+            ("id", Json::string(id.clone())),
+            ("delta", Json::string("hello ")),
+        ]);
+        harness.feed(&format!("{}\n", update.to_json_string()));
+        assert_eq!(harness.next_event(), AgentEvent::CommandOutput { text: "hello ".to_owned() });
+        let response = Json::object(vec![
+            ("id", Json::string(id)),
+            ("type", Json::string("response")),
+            ("command", Json::string("bash")),
+            ("success", Json::Bool(true)),
+            (
+                "data",
+                Json::object(vec![
+                    ("output", Json::string("hello world")),
+                    ("exitCode", Json::integer(0)),
+                    ("cancelled", Json::Bool(false)),
+                    ("truncated", Json::Bool(false)),
+                ]),
+            ),
+        ]);
+        harness.feed(&format!("{}\n", response.to_json_string()));
+        assert_eq!(harness.next_event(), AgentEvent::CommandFinished { exit_code: Some(0), cancelled: false });
+
+        harness.session.run_command("pwd".to_owned(), false).expect("second bash command writes");
+        let lines = written_lines(&harness.written);
+        let second = lines.get(1).expect("second bash record");
+        assert_eq!(second.get("excludeFromContext").and_then(Json::as_bool), Some(false));
+        let id = second.get("id").and_then(Json::as_str).expect("second bash id").to_owned();
+        let response = Json::object(vec![
+            ("id", Json::string(id)),
+            ("type", Json::string("response")),
+            ("command", Json::string("bash")),
+            ("success", Json::Bool(true)),
+            (
+                "data",
+                Json::object(vec![
+                    ("output", Json::string("/tmp")),
+                    ("exitCode", Json::integer(2)),
+                    ("cancelled", Json::Bool(false)),
+                    ("truncated", Json::Bool(false)),
+                ]),
+            ),
+        ]);
+        harness.feed(&format!("{}\n", response.to_json_string()));
+        assert_eq!(harness.next_event(), AgentEvent::CommandOutput { text: "/tmp".to_owned() });
+        assert_eq!(harness.next_event(), AgentEvent::CommandFinished { exit_code: Some(2), cancelled: false });
     }
 
     #[test]

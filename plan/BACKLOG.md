@@ -20,6 +20,22 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X7** Run terminal ! and !! commands from the TUI through the backend
+  Why: The TUI prompt input has no way to run a terminal command in the stream's work
+   directory: pi lets the person type !command (and !!command without sending output to the
+   model), but orch cannot.
+  Shape: Add a supervisor run_command API and socket command delegating to the backend; the pi
+   backend sends pi RPC bash and maps streamed bash_execution_update and the final bash
+   response to command/output/finished events, fake records the call; the TUI routes ! and !!
+   submissions through it, styles the input as bash mode, shows command events wrapped in the
+   transcript, and reports errors.
+  Done: The pi backend writes the bash RPC record with excludeFromContext, maps streamed and
+   final output and exit/cancel events, the supervisor logs and broadcasts person command
+   events, the fake records RunCommand, the TUI submits !/!! commands and shows bash-mode
+   hint/transcript lines, tests cover backend, supervisor/socket and TUI, and docs/CHANGELOG
+   describe ! and !!.
+  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests/socket.rs,app/src/tui.rs,README.md,man/man1/orch.1`
+
 ## Bugs
 
 ## Next

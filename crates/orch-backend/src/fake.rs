@@ -25,6 +25,8 @@ pub enum FakeCall {
     SetModel(ModelChoice),
     /// `new_session` requested.
     NewSession,
+    /// `run_command` with the shell command and whether its output stays out of the model context.
+    RunCommand { command: String, exclude_from_context: bool },
     /// `answer_permission` with the validated answer.
     Answer(PermissionAnswer),
     /// `shutdown` when the supervisor stopped.
@@ -189,6 +191,11 @@ impl AgentSession for FakeSession {
 
     fn answer_permission(&mut self, answer: PermissionAnswer) -> Result<(), BackendError> {
         self.record(FakeCall::Answer(answer));
+        Ok(())
+    }
+
+    fn run_command(&mut self, command: String, exclude_from_context: bool) -> Result<(), BackendError> {
+        self.record(FakeCall::RunCommand { command, exclude_from_context });
         Ok(())
     }
 
