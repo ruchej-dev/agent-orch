@@ -733,6 +733,18 @@ impl TuiApp {
         }
     }
 
+    fn move_picker_cursor(&mut self, forward: bool, step: usize) {
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        if picker.models.is_empty() {
+            return;
+        }
+        let last = picker.models.len().saturating_sub(1);
+        picker.cursor =
+            if forward { picker.cursor.saturating_add(step).min(last) } else { picker.cursor.saturating_sub(step) };
+    }
+
     fn handle_picker_key(&mut self, key: KeyEvent) -> Option<Action> {
         match key.code {
             KeyCode::Esc => {
@@ -741,16 +753,30 @@ impl TuiApp {
                 None
             }
             KeyCode::Char('j') | KeyCode::Down => {
-                if let Some(picker) = self.picker.as_mut()
-                    && picker.cursor.saturating_add(1) < picker.models.len()
-                {
-                    picker.cursor = picker.cursor.saturating_add(1);
-                }
+                self.move_picker_cursor(true, 1);
                 None
             }
             KeyCode::Char('k') | KeyCode::Up => {
+                self.move_picker_cursor(false, 1);
+                None
+            }
+            KeyCode::PageDown => {
+                self.move_picker_cursor(true, 10);
+                None
+            }
+            KeyCode::PageUp => {
+                self.move_picker_cursor(false, 10);
+                None
+            }
+            KeyCode::Home => {
                 if let Some(picker) = self.picker.as_mut() {
-                    picker.cursor = picker.cursor.saturating_sub(1);
+                    picker.cursor = 0;
+                }
+                None
+            }
+            KeyCode::End => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.cursor = picker.models.len().saturating_sub(1);
                 }
                 None
             }
@@ -1186,7 +1212,7 @@ impl TuiApp {
             Mode::ModelPicker => {
                 vec![
                     Line::styled(
-                        "model picker: j/k choose · Enter switch · Esc cancel",
+                        "model picker: j/k choose · PgUp/PgDn scroll · Enter switch · Esc cancel",
                         Style::default().fg(self.palette.cyan),
                     ),
                     Line::styled("", Style::default()),
@@ -1340,6 +1366,9 @@ impl TuiApp {
         let y = area.y.saturating_add(area.height.saturating_sub(height) / 2);
         let popup = Rect::new(x, y, width, height);
         frame.render_widget(Clear, popup);
+        let visible_rows = usize::from(height.saturating_sub(2)).max(1);
+        let total = picker.models.len();
+        let (start, end) = picker_window(picker.cursor, total, visible_rows);
         let items: Vec<ListItem> = if picker.models.is_empty() {
             vec![ListItem::new(Line::styled(
                 "no models reported by the backend",
@@ -1350,6 +1379,8 @@ impl TuiApp {
                 .models
                 .iter()
                 .enumerate()
+                .skip(start)
+                .take(end.saturating_sub(start))
                 .map(|(index, model)| {
                     let selected = index == picker.cursor;
                     let marker = if selected { "> " } else { "  " };
@@ -1363,7 +1394,12 @@ impl TuiApp {
                 .collect()
         };
         let providers = if picker.providers.is_empty() { "none".to_owned() } else { picker.providers.join(", ") };
-        let title = format!("Models for `{}` · providers: {providers}", picker.key);
+        let position = if total == 0 {
+            "no models".to_owned()
+        } else {
+            format!("{}/{total}", picker.cursor.saturating_add(1).min(total))
+        };
+        let title = format!("Models for `{}` · {position} · providers: {providers}", picker.key);
         let block =
             Block::default().borders(Borders::ALL).border_style(Style::default().fg(self.palette.cyan)).title(title);
         let list = List::new(items).block(block);
@@ -1463,6 +1499,15 @@ impl Default for TuiApp {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn picker_window(cursor: usize, total: usize, visible: usize) -> (usize, usize) {
+    if total == 0 || visible == 0 {
+        return (0, 0);
+    }
+    let visible = visible.min(total);
+    let start = cursor.saturating_add(1).saturating_sub(visible).min(total.saturating_sub(visible));
+    (start, start.saturating_add(visible).min(total))
 }
 
 fn wrap_input_text(text: &str, width: usize) -> Vec<String> {
@@ -2316,6 +2361,48 @@ mod tests {
         }
         assert_eq!(wrap_input_text("abcdef\nx", 3), vec!["abc", "def", "x"]);
         assert_eq!(wrap_input_text("a\n", 5), vec!["a", ""]);
+        Ok(())
+    }
+
+    #[test]
+    fn model_picker_scrolls_to_keep_the_selection_visible() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(picker_window(0, 30, 10), (0, 10));
+        assert_eq!(picker_window(15, 30, 10), (6, 16));
+        assert_eq!(picker_window(29, 30, 10), (20, 30));
+        assert_eq!(picker_window(3, 4, 10), (0, 4));
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.picker = Some(PickerState {
+            key: dev,
+            providers: vec!["p".to_owned()],
+            models: (0..30)
+                .map(|index| ModelChoice { provider: Some("p".to_owned()), model: format!("m{index:02}") })
+                .collect(),
+            cursor: 0,
+        });
+        app.mode = Mode::ModelPicker;
+        let first = snapshot(&app, 80, 16)?;
+        assert!(first.contains("Models for `dev` · 1/30"), "picker names cursor and total: {first}");
+        assert!(first.contains("> p/m00") && !first.contains("p/m29"), "first page starts at the top: {first}");
+        for _ in 0..15 {
+            let _ = press(&mut app, KeyCode::Char('j'));
+        }
+        assert_eq!(app.picker.as_ref().map(|picker| picker.cursor), Some(15));
+        let scrolled = snapshot(&app, 80, 16)?;
+        assert!(scrolled.contains("16/30"), "title follows the cursor: {scrolled}");
+        assert!(scrolled.contains("> p/m15"), "selected row stays visible after scrolling: {scrolled}");
+        assert!(!scrolled.contains("p/m00"), "earlier rows scrolled out of the window: {scrolled}");
+        let _ = press(&mut app, KeyCode::End);
+        let end = snapshot(&app, 80, 16)?;
+        assert!(end.contains("30/30") && end.contains("> p/m29"), "End reaches the last model: {end}");
+        let _ = press(&mut app, KeyCode::PageUp);
+        assert_eq!(app.picker.as_ref().map(|picker| picker.cursor), Some(19));
+        let page = snapshot(&app, 80, 16)?;
+        assert!(page.contains("20/30") && page.contains("> p/m19"), "PageUp moves and scrolls: {page}");
+        let _ = press(&mut app, KeyCode::Home);
+        let home = snapshot(&app, 80, 16)?;
+        assert!(home.contains("1/30") && home.contains("> p/m00"), "Home returns to the first row: {home}");
+        assert!(!home.contains("p/m29"), "the window scrolls back up: {home}");
         Ok(())
     }
 

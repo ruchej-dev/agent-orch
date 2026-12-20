@@ -113,7 +113,8 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `i` or `Enter` — prompt input: the box wraps and grows with multi-line text; `Enter` sends,
   `Shift+Enter` / `Alt+Enter` / `Ctrl+J` inserts a newline, `Ctrl+S` steers, `Esc` cancels
 - `x` — abort the selected stream's turn
-- `m` — open model picker, `Enter` switch
+- `m` — open model picker: `j`/`k` or `PgUp`/`PgDn` scroll the list (the title shows the
+  cursor position), `Home`/`End` jump, `Enter` switches
 - `n` — start a fresh session for the selected stream (asks `y`/`Enter` to confirm): resets its
   context, usage and transcript and archives the old log, like `orch new-session <stream>`
 - `a` / `f` / `d` — answer selected request allow-once / allow-for-stream / deny

@@ -22,6 +22,8 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - The `orch tui` prompt input wraps long text, grows and scrolls its box, and accepts multi-line
   prompts: `Shift+Enter`, `Alt+Enter`, `Ctrl+J` or a bracketed paste inserts line breaks while
   `Enter` still sends and `Ctrl+S` still steers (X2).
+- The `orch tui` model picker is a scrolling window around the selected row (PgUp/PgDn, Home/End)
+  and its title shows the cursor position and total, so long catalogs stay navigable (X3).
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.

@@ -20,6 +20,18 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X3** Model picker scrolls to keep the selection visible
+  Why: The model picker lists every model in a fixed overlay without a window: moving the
+   cursor past the visible rows leaves the selection off-screen and the list cannot be
+   scrolled.
+  Shape: Render a window of models around the cursor inside the picker popup, keep the selected
+   row visible on j/k and PgDn/PgUp/Home/End, and show the cursor position and total in the
+   title.
+  Done: A catalog longer than the picker window scrolls with the selection, the title shows
+   cursor/total, PgDn/PgUp/Home/End move without losing the selection, tests render a long
+   catalog, and README and man page name the keys.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+
 ## Bugs
 
 ## Next
