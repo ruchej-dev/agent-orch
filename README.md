@@ -20,14 +20,15 @@ cargo build --release
 ## Install
 
 ```sh
-./scripts/install.sh            # release build; installs /usr/local/bin/orch and its man page
-./scripts/install.sh --user     # same into ~/.local/bin and ~/.local/share/man/man1
+./scripts/install.sh            # release build as you; sudo only for /usr/local install if needed
+./scripts/install.sh --user     # same into ~/.local/bin and ~/.local/share/man/man1, no sudo
 ./scripts/install.sh --prefix /opt/orch
 ./scripts/install.sh --no-build # install an already built target/release/orch
 ```
 
-The script uses `sudo`-style permission when installing into `/usr/local` (run it with `sudo` if
-needed) and prints a hint to use `--user` or `--prefix` when the target is not writable. Run
+Run the script as your user, not with `sudo ./scripts/install.sh`: the build must see your
+rustup/cargo environment, and the script asks for `sudo` itself only for the directory and file
+installation steps when the prefix is not writable. `--user` needs no privileges at all. Run
 `./scripts/install.sh --help` for all options.
 
 ## Initial config

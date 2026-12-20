@@ -6,9 +6,12 @@ usage() {
     cat <<'USAGE'
 usage: scripts/install.sh [options]
 
-Builds target/release/orch with cargo and installs:
+Builds target/release/orch as your user (do not run the whole script with sudo: sudo would use
+root's rustup environment) and installs:
   <prefix>/bin/orch
   <prefix>/share/man/man1/orch.1
+
+If the prefix is not writable, only the install steps use sudo.
 
 options:
   --system           install to /usr/local (default; may need sudo)
@@ -81,6 +84,12 @@ case "$PREFIX" in
         ;;
 esac
 
+if [ "${NO_BUILD:-0}" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER:-root}" != "root" ]; then
+    echo "orch install: run this script without sudo; it builds as your user and asks for sudo only to install into '$PREFIX'." >&2
+    echo "orch install: try ./scripts/install.sh (or ./scripts/install.sh --user)." >&2
+    exit 2
+fi
+
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 BINARY="$ROOT/target/release/orch"
@@ -100,23 +109,42 @@ if [ ! -x "$BINARY" ]; then
     exit 1
 fi
 
-ensure_dir() {
-    if ! install -d "$1" 2>/dev/null; then
-        echo "orch install: cannot create directory '$1'" >&2
-        echo "orch install: run with sudo, or install for your user with --user (or PREFIX=\$HOME/.local)." >&2
-        exit 1
+run_privileged() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo "$@"
+    else
+        return 1
     fi
 }
 
-install_file() {
-    source="$1"
-    target="$2"
-    mode="$3"
-    if ! install -m "$mode" "$source" "$target" 2>/dev/null; then
-        echo "orch install: cannot write '$target'" >&2
-        echo "orch install: run with sudo, or install for your user with --user (or PREFIX=\$HOME/.local)." >&2
-        exit 1
+permission_hint() {
+    echo "orch install: could not install into '$PREFIX'; run as your user with --user (or PREFIX=\$HOME/.local) or make the prefix writable." >&2
+}
+
+ensure_dir() {
+    if install -d "$1" 2>/dev/null; then
+        return 0
     fi
+    echo "orch install: requesting elevated permissions to create '$1' (use --user to avoid sudo)" >&2
+    if run_privileged install -d "$1"; then
+        return 0
+    fi
+    permission_hint
+    exit 1
+}
+
+install_file() {
+    if install -m "$3" "$1" "$2" 2>/dev/null; then
+        return 0
+    fi
+    echo "orch install: requesting elevated permissions to write '$2' (use --user to avoid sudo)" >&2
+    if run_privileged install -m "$3" "$1" "$2"; then
+        return 0
+    fi
+    permission_hint
+    exit 1
 }
 
 ensure_dir "$BIN_DIR"

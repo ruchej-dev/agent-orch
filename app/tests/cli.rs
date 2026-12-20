@@ -764,5 +764,9 @@ fn install_script_help_and_syntax_are_valid() -> TestResult {
     assert!(help.status.success(), "install --help failed: {}", String::from_utf8_lossy(&help.stderr));
     let text = String::from_utf8(help.stdout)?;
     assert!(text.contains("--user") && text.contains("--prefix") && text.contains("--no-build"), "got `{text}`");
+    let refused = Command::new("sh").arg(&script).env("SUDO_USER", "someone").output()?;
+    assert!(!refused.status.success(), "the whole script under sudo is refused");
+    let stderr = String::from_utf8(refused.stderr)?;
+    assert!(stderr.contains("without sudo"), "refusal says to run without sudo: {stderr}");
     Ok(())
 }
