@@ -129,6 +129,9 @@ Model switches are refused with the backend's reason and leave the old model in 
   text and your terminal's copy shortcut works; press `s` again to restore image-path clicks
 - `r` — refresh, `q` — quit
 
+The transcript wraps long agent messages, tool results and command output to the pane width, so
+nothing is cut off at the right edge; scrolling counts the wrapped rows.
+
 Stream cards on the left show key, label, status and last activity without repeating the
 provider/model; a horizontal divider separates the `chief` stream from the worker streams, and
 `started:` lines use their own blue color in the transcript; the selected stream's provider/model and workdir appear in the bottom info line,

@@ -20,8 +20,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-## Bugs
-- `[ ]` **X6** TUI transcript wraps long log lines instead of clipping them
+- `[~]` **X6** TUI transcript wraps long log lines instead of clipping them
   Why: The transcript pane renders each log line as one unwrapped row, so long agent messages,
    tool results and commands are cut off at the pane edge and cannot be read in full.
   Shape: Wrap transcript lines to the pane width, keep scroll and image click hitboxes aligned
@@ -31,6 +30,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    hitboxes stay on the right row, long text is fully readable in snapshots, and docs note the
    wrapped log pane.
   `files: app/src/tui.rs,README.md,man/man1/orch.1`
+
+## Bugs
 
 ## Next
 

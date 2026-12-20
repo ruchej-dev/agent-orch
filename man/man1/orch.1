@@ -339,6 +339,8 @@ Toggle select/copy mode.  In select mode terminal mouse capture is released so d
 log selects text and the terminal's copy shortcut works; press
 .B s
 again to restore mouse capture for image clicks.
+Long transcript lines (agent messages, tool results and command output) wrap to the pane width
+instead of being clipped, and scrolling moves by wrapped rows.
 .TP
 .I mouse click on an image path
 The transcript shows an

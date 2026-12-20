@@ -1616,14 +1616,14 @@ impl TuiApp {
             frame.render_widget(empty, area);
             return;
         };
-        let lines = self.transcript_lines(&view.key);
+        let inner_width = area.width.saturating_sub(2);
+        let lines = self.transcript_lines(&view.key, usize::from(inner_width).max(1));
         let visible = usize::from(area.height).saturating_sub(3).max(1);
         let end = lines.len().saturating_sub(self.scroll.min(lines.len()));
         let start = end.saturating_sub(visible);
         let entries = lines.get(start..end).map(<[(Line, Option<String>)]>::to_vec).unwrap_or_default();
         let inner_x = area.x.saturating_add(1);
         let inner_y = area.y.saturating_add(1);
-        let inner_width = area.width.saturating_sub(2);
         let bottom = area.y.saturating_add(area.height).saturating_sub(1);
         for (row, (_, image)) in entries.iter().enumerate() {
             if let (Some(path), Ok(offset)) = (image, u16::try_from(row))
@@ -1924,7 +1924,7 @@ impl TuiApp {
         frame.render_widget(list, popup);
     }
 
-    fn transcript_lines(&self, key: &StreamKey) -> Vec<(Line<'static>, Option<String>)> {
+    fn transcript_lines(&self, key: &StreamKey, width: usize) -> Vec<(Line<'static>, Option<String>)> {
         let mut lines = Vec::new();
         let Some(events) = self.logs.get(key) else {
             return lines;
@@ -1935,7 +1935,9 @@ impl TuiApp {
                 _ => None,
             };
             for line in self.palette.event_lines(&logged.event) {
-                lines.push((line, image_path.clone()));
+                for wrapped in wrap_styled_line(&line, width) {
+                    lines.push((wrapped, image_path.clone()));
+                }
             }
         }
         lines
@@ -2026,6 +2028,83 @@ fn picker_window(cursor: usize, total: usize, visible: usize) -> (usize, usize) 
     let visible = visible.min(total);
     let start = cursor.saturating_add(1).saturating_sub(visible).min(total.saturating_sub(visible));
     (start, start.saturating_add(visible).min(total))
+}
+
+fn wrap_styled_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let mut cells: Vec<(char, Style)> = Vec::new();
+    for span in &line.spans {
+        for ch in span.content.chars() {
+            cells.push((ch, span.style));
+        }
+    }
+    if cells.is_empty() {
+        return vec![Line::default()];
+    }
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    let mut start = 0usize;
+    while start < cells.len() {
+        let mut segment_end = start;
+        while segment_end < cells.len() && cells.get(segment_end).is_some_and(|(ch, _)| *ch != '\n') {
+            segment_end = segment_end.saturating_add(1);
+        }
+        if segment_end == start {
+            rows.push(Line::default());
+            start = segment_end.saturating_add(1);
+            continue;
+        }
+        let mut pos = start;
+        while pos < segment_end {
+            let remaining = segment_end.saturating_sub(pos);
+            if remaining <= width {
+                if let Some(row) = cells.get(pos..segment_end) {
+                    rows.push(styled_line_from_cells(row));
+                }
+                break;
+            }
+            let limit = pos.saturating_add(width).min(segment_end);
+            let mut break_at = limit;
+            if let Some(index) =
+                (pos..limit).rev().find(|index| cells.get(*index).is_some_and(|(ch, _)| *ch == ' ' || *ch == '\t'))
+                && index > pos
+            {
+                break_at = index.saturating_add(1);
+            }
+            if let Some(row) = cells.get(pos..break_at) {
+                rows.push(styled_line_from_cells(row));
+            }
+            pos = break_at.max(pos.saturating_add(1));
+        }
+        start = segment_end.saturating_add(1);
+    }
+    if rows.is_empty() {
+        rows.push(Line::default());
+    }
+    rows
+}
+
+fn styled_line_from_cells(cells: &[(char, Style)]) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut current = String::new();
+    let mut current_style: Option<Style> = None;
+    for (ch, style) in cells {
+        match current_style {
+            Some(active) if active == *style => current.push(*ch),
+            Some(active) => {
+                spans.push(Span::styled(std::mem::take(&mut current), active));
+                current_style = Some(*style);
+                current.push(*ch);
+            }
+            None => {
+                current_style = Some(*style);
+                current.push(*ch);
+            }
+        }
+    }
+    if let Some(style) = current_style {
+        spans.push(Span::styled(current, style));
+    }
+    Line::from(spans)
 }
 
 /// Wraps the editor text for display and returns the rows plus the row holding the cursor marker.
@@ -3040,6 +3119,49 @@ mod tests {
         assert!(snapshot(&app, 100, 20)?.contains("had no running turn to abort"));
         app.apply_response(RequestTag::Abort(dev), Ok(Json::object(vec![("outcome", Json::string("aborted"))])));
         assert!(snapshot(&app, 100, 20)?.contains("aborted `dev`"));
+        Ok(())
+    }
+
+    #[test]
+    fn transcript_wraps_long_agent_messages_to_the_pane_width() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams = vec![StreamView {
+            key: dev.clone(),
+            workdir: PathBuf::from("/tmp/dev"),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+        }];
+        let long = format!("begin {}finish-marker", "word ".repeat(30));
+        app.logs.insert(
+            dev.clone(),
+            vec![
+                LoggedEvent { seq: 1, event: AgentEvent::Message { text: long } },
+                LoggedEvent {
+                    seq: 2,
+                    event: AgentEvent::ToolResult {
+                        name: "read".to_owned(),
+                        ok: true,
+                        summary: "first line\nsecond line".to_owned(),
+                    },
+                },
+            ],
+        );
+        let snap = snapshot(&app, 80, 24)?;
+        assert!(snap.contains("begin word"), "the transcript keeps the message start: {snap}");
+        assert!(snap.contains("finish-marker"), "long agent messages wrap instead of clipping: {snap}");
+        assert!(
+            snap.contains("first line") && snap.contains("second line"),
+            "newlines in a summary become rows: {snap}"
+        );
+        let lines = app.transcript_lines(&dev, 12);
+        assert!(lines.len() > 4, "wrapped lines count grows with the pane wrap: {}", lines.len());
         Ok(())
     }
 
