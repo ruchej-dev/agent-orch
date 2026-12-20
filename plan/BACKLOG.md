@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X8** Add a pi-like slash-command autocomplete menu and built-in console commands
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X8** Add a pi-like slash-command autocomplete menu and built-in console commands
   Why: Pi's editor opens a filtered slash-command menu when the text starts with / and runs
    built-in commands; orch's input treated every slash line as a plain prompt, so there was no
    command menu or keyboard shortcut.
@@ -33,13 +38,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    before cancelling input, built-in commands perform their orch actions (/model opens the
    picker or sets provider/model, /new confirms, /abort, /select, /refresh, /help, /quit),
    unknown slash text stays a prompt, tests and docs cover the menu and commands.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+  `files: app/src/tui.rs,README.md,man/man1/orch.1` — `1fd2209`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **X7** Run terminal ! and !! commands from the TUI through the backend
   Why: The TUI prompt input has no way to run a terminal command in the stream's work
    directory: pi lets the person type !command (and !!command without sending output to the
