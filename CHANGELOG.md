@@ -17,3 +17,6 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - Each stream's provider and model are its config profile; backends report their available models
   and providers, unavailable switches are refused with the backend's reason, and `orch models` /
   `orch model` list and switch a stream's profile (C1).
+- The chief agent reaches the supervisor through `orch mcp`, an MCP stdio server whose tools map to
+  socket commands; prompt and permission actions require confirmation and every chief action is
+  journaled with its actor (D1).

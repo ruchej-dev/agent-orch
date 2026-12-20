@@ -1,0 +1,14 @@
+[package]
+name = "orch-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The MCP surface over the supervisor socket client, used by the chief agent"
+
+[dependencies]
+orch-core = { path = "../orch-core" }
+orch-supervisor = { path = "../orch-supervisor" }
+
+[lints]
+workspace = true

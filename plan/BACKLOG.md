@@ -19,7 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[ ]` **D1** The chief agent watches all streams through supervisor commands exposed as MCP tools, read-only first, and acts only after confirmation
+- `[~]` **D1** The chief agent watches all streams through supervisor commands exposed as MCP tools, read-only first, and acts only after confirmation
   Why: The owner's end goal: a chief agent that follows the process, the queue and the helpers
    while never having a private path into a stream.
   Shape: Add an MCP surface over the supervisor client with list_streams, get_stream_status,

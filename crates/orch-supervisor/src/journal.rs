@@ -29,9 +29,6 @@ impl Journal {
         choice: &str,
         answered_by: &str,
     ) -> Result<(), SupervisorError> {
-        let Some(path) = &self.path else {
-            return Ok(());
-        };
         let record = Json::object(vec![
             ("time", Json::string(utc_now())),
             ("type", Json::string("permission_answer")),
@@ -40,6 +37,33 @@ impl Journal {
             ("choice", Json::string(choice)),
             ("answered_by", Json::string(answered_by)),
         ]);
+        self.append(&record)
+    }
+
+    pub(crate) fn record_send(
+        &self,
+        stream: &StreamKey,
+        action: &str,
+        text: &str,
+        sent_by: &str,
+    ) -> Result<(), SupervisorError> {
+        let mut fields = vec![
+            ("time", Json::string(utc_now())),
+            ("type", Json::string("action")),
+            ("action", Json::string(action)),
+            ("stream", Json::string(stream.as_str())),
+            ("sent_by", Json::string(sent_by)),
+        ];
+        if !text.is_empty() {
+            fields.push(("text", Json::string(text)));
+        }
+        self.append(&Json::object(fields))
+    }
+
+    fn append(&self, record: &Json) -> Result<(), SupervisorError> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
         let mut line = record.to_json_string();
         line.push('\n');
         if let Some(parent) = path.parent()

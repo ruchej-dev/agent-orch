@@ -10,6 +10,7 @@ description = "A terminal console over several agent streams"
 orch-core = { path = "../crates/orch-core" }
 orch-supervisor = { path = "../crates/orch-supervisor" }
 orch-backend-pi = { path = "../crates/orch-backend-pi" }
+orch-mcp = { path = "../crates/orch-mcp" }
 
 [lints]
 workspace = true

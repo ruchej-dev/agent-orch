@@ -1,13 +1,14 @@
 use std::error::Error;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use orch_core::json::Json;
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, StreamKey};
-use orch_supervisor::fake::FakeBackend;
+use orch_supervisor::fake::{FakeBackend, FakeCall};
 use orch_supervisor::{
     AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, SendCommand, SocketServer, StreamSpec, Supervisor,
     SupervisorConfig,
@@ -416,5 +417,191 @@ fn models_and_model_cli_list_and_switch_the_profile_for_the_next_turn() -> TestR
     let stderr = String::from_utf8(refused.stderr)?;
     assert!(stderr.contains("Model not found: missing"), "got `{stderr}`");
     assert_eq!(supervisor.stream(&dev)?.model, ModelChoice { provider: Some("q".to_owned()), model: "m2".to_owned() });
+    Ok(())
+}
+
+fn send_mcp_line(
+    stdin: &mut impl Write,
+    stdout: &mut BufReader<impl std::io::Read>,
+    request: &Json,
+) -> Result<Json, Box<dyn Error>> {
+    let mut line = request.to_json_string();
+    line.push('\n');
+    stdin.write_all(line.as_bytes())?;
+    stdin.flush()?;
+    let mut response = String::new();
+    stdout.read_line(&mut response)?;
+    Ok(Json::parse(&response)?)
+}
+
+fn mcp_tool(
+    stdin: &mut impl Write,
+    stdout: &mut BufReader<impl std::io::Read>,
+    name: &str,
+    arguments: Json,
+) -> Result<(String, bool), Box<dyn Error>> {
+    let response = send_mcp_line(
+        stdin,
+        stdout,
+        &Json::object(vec![
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::string("c1")),
+            ("method", Json::string("tools/call")),
+            ("params", Json::object(vec![("name", Json::string(name)), ("arguments", arguments)])),
+        ]),
+    )?;
+    let result = response.get("result").ok_or_else(|| format!("tool call failed: {response:?}"))?;
+    let is_error = result.get("isError").and_then(Json::as_bool).unwrap_or(false);
+    let text = result
+        .get("content")
+        .and_then(Json::as_array)
+        .and_then(|items| items.first())
+        .and_then(|item| item.get("text"))
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    Ok((text, is_error))
+}
+
+#[test]
+fn the_mcp_binary_serves_a_scripted_chief_that_uses_only_the_socket() -> TestResult {
+    let temp = TempSocket::new("mcp")?;
+    let journal_path = temp.dir().join(".orch/journal.jsonl");
+    let config = SupervisorConfig { journal: Some(journal_path.clone()), ..SupervisorConfig::default() };
+    let supervisor = Arc::new(Supervisor::with_config(config)?);
+    let (backend, control) = FakeBackend::new();
+    supervisor.register_backend("fake", Box::new(backend))?;
+    let dev = key("dev")?;
+    supervisor.add_stream(StreamSpec::new(
+        dev.clone(),
+        "/tmp/dev",
+        "fake",
+        ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() },
+    ))?;
+    wait_started(&supervisor, &dev)?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_orch"))
+        .args(["mcp", "--socket", &server.path().to_string_lossy()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("orch mcp started without stdin")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("orch mcp started without stdout")?);
+    let initialized = send_mcp_line(
+        &mut stdin,
+        &mut stdout,
+        &Json::object(vec![
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::string("i1")),
+            ("method", Json::string("initialize")),
+            ("params", Json::object(vec![("protocolVersion", Json::string("2024-11-05"))])),
+        ]),
+    )?;
+    assert!(initialized.get("result").is_some(), "initialize answers: {initialized:?}");
+
+    let (board_text, is_error) = mcp_tool(&mut stdin, &mut stdout, "list_streams", Json::object(Vec::new()))?;
+    assert!(!is_error, "list_streams succeeds: {board_text}");
+    let board = Json::parse(&board_text)?;
+    let streams = board.get("streams").and_then(Json::as_array).ok_or("missing streams")?;
+    let dev_view = streams.first().ok_or("missing dev stream")?;
+    let explanation = format!(
+        "{} is {} on {}",
+        dev_view.get("key").and_then(Json::as_str).unwrap_or("?"),
+        dev_view.get("status").and_then(Json::as_str).unwrap_or("?"),
+        dev_view.get("model").and_then(|model| model.get("provider")).and_then(Json::as_str).unwrap_or("?"),
+    );
+    assert_eq!(explanation, "dev is idle on p", "the scripted chief explains the board");
+
+    let (status_text, is_error) =
+        mcp_tool(&mut stdin, &mut stdout, "get_stream_status", Json::object(vec![("stream", Json::string("dev"))]))?;
+    assert!(!is_error, "get_stream_status succeeds: {status_text}");
+    assert_eq!(Json::parse(&status_text)?.get("status").and_then(Json::as_str), Some("idle"));
+
+    let (refused, is_error) = mcp_tool(
+        &mut stdin,
+        &mut stdout,
+        "send_prompt",
+        Json::object(vec![
+            ("stream", Json::string("dev")),
+            ("text", Json::string("hello")),
+            ("confirmed", Json::Bool(false)),
+        ]),
+    )?;
+    assert!(is_error && refused.contains("confirmation"), "unconfirmed prompt is refused: {refused}");
+    assert!(control.calls(&dev).is_empty());
+    assert!(!journal_path.exists(), "a refusal writes no journal record");
+    let (sent, is_error) = mcp_tool(
+        &mut stdin,
+        &mut stdout,
+        "send_prompt",
+        Json::object(vec![
+            ("stream", Json::string("dev")),
+            ("text", Json::string("hello")),
+            ("confirmed", Json::Bool(true)),
+        ]),
+    )?;
+    assert!(!is_error, "confirmed prompt passes: {sent}");
+    assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("hello".to_owned())]);
+    let journal = std::fs::read_to_string(&journal_path)?;
+    let records: Vec<&str> = journal.lines().collect();
+    assert_eq!(records.len(), 1);
+    let record = Json::parse(records.first().copied().unwrap_or_default())?;
+    assert_eq!(record.get("sent_by").and_then(Json::as_str), Some("chief-agent"));
+
+    let request = PermissionRequest {
+        id: "r1".to_owned(),
+        title: "Run a command?".to_owned(),
+        detail: "cargo test".to_owned(),
+        options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+    };
+    assert!(control.emit(&dev, AgentEvent::Permission(request)));
+    for _ in 0..400 {
+        if supervisor.open_permissions()?.len() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(supervisor.open_permissions()?.len(), 1);
+    let (refused, is_error) = mcp_tool(
+        &mut stdin,
+        &mut stdout,
+        "answer_permission",
+        Json::object(vec![
+            ("stream", Json::string("dev")),
+            ("request_id", Json::string("r1")),
+            ("choice", Json::string("Allow once")),
+        ]),
+    )?;
+    assert!(is_error && refused.contains("confirmation"), "unconfirmed answer is refused: {refused}");
+    assert_eq!(supervisor.open_permissions()?.len(), 1);
+    let (answered, is_error) = mcp_tool(
+        &mut stdin,
+        &mut stdout,
+        "answer_permission",
+        Json::object(vec![
+            ("stream", Json::string("dev")),
+            ("request_id", Json::string("r1")),
+            ("choice", Json::string("Allow once")),
+            ("confirmed", Json::Bool(true)),
+        ]),
+    )?;
+    assert!(!is_error, "confirmed answer passes: {answered}");
+    assert_eq!(supervisor.open_permissions()?.len(), 0);
+    assert_eq!(
+        control.calls(&dev).last(),
+        Some(&FakeCall::Answer(PermissionAnswer { request_id: "r1".to_owned(), choice: "Allow once".to_owned() }))
+    );
+    let journal = std::fs::read_to_string(&journal_path)?;
+    let records: Vec<&str> = journal.lines().collect();
+    assert_eq!(records.len(), 2);
+    let answer_record = Json::parse(records.get(1).copied().unwrap_or_default())?;
+    assert_eq!(answer_record.get("type").and_then(Json::as_str), Some("permission_answer"));
+    assert_eq!(answer_record.get("answered_by").and_then(Json::as_str), Some("chief-agent"));
+
+    drop(stdin);
+    let status = child.wait()?;
+    assert!(status.success(), "the MCP server exits cleanly when stdin closes");
     Ok(())
 }

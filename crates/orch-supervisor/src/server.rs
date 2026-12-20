@@ -256,6 +256,11 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             let streams = views.iter().map(stream_view_to_json).collect();
             Ok(Dispatch::Reply(Json::object(vec![("streams", Json::array(streams))])))
         }
+        "get_stream_status" => {
+            let key = request_stream(request)?;
+            let view = supervisor.stream(&key).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(stream_view_to_json(&view)))
+        }
         "list_permissions" => {
             let permissions = supervisor.open_permissions().map_err(|error| error.0)?;
             let items = permissions.iter().map(open_permission_to_json).collect();
@@ -269,7 +274,7 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             *subscribed = true;
             Ok(Dispatch::Subscribed(receiver))
         }
-        "get_log" => {
+        "get_log" | "get_stream_log" => {
             let key = request_stream(request)?;
             let limit = match request.get("limit") {
                 None | Some(Json::Null) => None,
@@ -284,14 +289,24 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             let items = events.iter().map(logged_event_to_json).collect();
             Ok(Dispatch::Reply(Json::object(vec![("events", Json::array(items))])))
         }
-        "prompt" | "steer" | "abort" => {
+        "prompt" | "send_prompt" | "steer" | "abort" => {
             let key = request_stream(request)?;
             let action = match command {
-                "prompt" => SendCommand::Prompt(request_text(request)?),
+                "prompt" | "send_prompt" => SendCommand::Prompt(request_text(request)?),
                 "steer" => SendCommand::Steer(request_text(request)?),
                 _ => SendCommand::Abort,
             };
-            let outcome = supervisor.send(&key, action).map_err(|error| error.0)?;
+            let sent_by = match request.get("sent_by") {
+                None | Some(Json::Null) => "person".to_owned(),
+                Some(Json::String(text)) => text.clone(),
+                Some(other) => {
+                    return Err(format!("`sent_by` must be a string or null, found {}", other.kind()));
+                }
+            };
+            if sent_by.trim().is_empty() {
+                return Err("`sent_by` must not be empty".to_owned());
+            }
+            let outcome = supervisor.send_by(&key, sent_by, action).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(Json::object(vec![("outcome", Json::string(outcome_word(outcome)))])))
         }
         "list_models" => {

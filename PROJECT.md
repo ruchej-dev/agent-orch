@@ -47,9 +47,11 @@ Three parts, one boundary each:
    refused with the backend's reason instead of silently keeping the old one. Nothing above the
    trait names pi, a provider or a wire record. A new agent program is a new backend crate.
 3. **Clients** — `orch tui` (ratatui/crossterm) draws streams, the selected stream's transcript,
-   the permission inbox and the model picker, and sends commands back. The chief agent is another client: an agent whose tools are supervisor commands
-   (`list_streams`, `get_stream_status`, `send_prompt`, `answer_permission`) and which starts
-   read-only.
+   the permission inbox and the model picker, and sends commands back. The chief agent is another
+   client: an ordinary stream launched from config whose tools are `orch mcp`, an MCP stdio server
+   over the socket client (`list_streams`, `list_permissions`, `get_stream_status`,
+   `get_stream_log`, `send_prompt`, `answer_permission`). The read-only tools run freely; prompt
+   and permission actions require an explicit confirmation and are journaled under the chief's actor.
 
 Rules the architecture keeps:
 
@@ -72,6 +74,7 @@ Rules the architecture keeps:
 | `crates/orch-core` | L0 | data and rules: stream keys, status, agent events, permission records; no process, socket or terminal |
 | `crates/orch-backend-pi` | L1 | `pi --mode rpc` behind the backend trait |
 | `crates/orch-supervisor` | L2 | agent processes, event bus, permission queue, journal, socket API |
+| `crates/orch-mcp` | L2 | MCP stdio surface over the socket client for the chief agent |
 | `app` (`orch`) | L3 | binary: `orch serve`, `orch tui`, CLI |
 | `xtask` | tool | the project's checks; every plan command comes from `state-contract` |
 | `state-contract` | tool | the repository's own plan gate and plan verbs for developing Orch (ADR 0004); not a dependency of `orch` |

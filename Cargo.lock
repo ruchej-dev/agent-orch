@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "orch-backend-pi",
  "orch-core",
+ "orch-mcp",
  "orch-supervisor",
 ]
 
@@ -29,6 +30,14 @@ dependencies = [
 [[package]]
 name = "orch-core"
 version = "0.1.0"
+
+[[package]]
+name = "orch-mcp"
+version = "0.1.0"
+dependencies = [
+ "orch-core",
+ "orch-supervisor",
+]
 
 [[package]]
 name = "orch-supervisor"

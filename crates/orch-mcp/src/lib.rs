@@ -1,0 +1,356 @@
+//! The chief agent's MCP surface over the supervisor socket client.
+//!
+//! Every tool maps one-to-one to a supervisor socket command; the chief agent has no path into a
+//! stream except this JSON-RPC stdio server and that socket. The read-only tools (`list_streams`,
+//! `list_permissions`, `get_stream_status`, `get_stream_log`) run freely, while `send_prompt` and
+//! `answer_permission` are refused until the caller passes `confirmed: true`. Actions sent are
+//! journaled under the chief agent's name.
+
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unimplemented,
+    clippy::todo,
+    clippy::unreachable
+)]
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+
+use orch_core::json::Json;
+use orch_supervisor::SocketClient;
+
+/// The MCP server defaults to this actor name in the supervisor's journal.
+pub const DEFAULT_ACTOR: &str = "chief-agent";
+
+/// The MCP stdio server: one connection to the supervisor socket, plus the actor it acts as.
+pub struct McpServer {
+    socket: PathBuf,
+    actor: String,
+    client: Option<SocketClient>,
+}
+
+impl McpServer {
+    /// Creates a server for the supervisor socket at `socket`, acting as `actor`.
+    pub fn new(socket: impl Into<PathBuf>, actor: impl Into<String>) -> Self {
+        Self { socket: socket.into(), actor: actor.into(), client: None }
+    }
+
+    /// Handles one JSON-RPC line and returns the response line, or `None` for a notification.
+    pub fn handle_line(&mut self, line: &str) -> Option<String> {
+        let request = match Json::parse(line) {
+            Ok(request) => request,
+            Err(error) => {
+                return Some(error_response(Json::Null, -32700, &format!("malformed JSON: {error}")).to_json_string());
+            }
+        };
+        self.handle_request(&request).map(|response| response.to_json_string())
+    }
+
+    fn handle_request(&mut self, request: &Json) -> Option<Json> {
+        if request.as_object().is_none() {
+            return Some(error_response(Json::Null, -32600, "a JSON-RPC request must be an object"));
+        }
+        let id = request.get("id").cloned();
+        let Some(method) = request.get("method").and_then(Json::as_str) else {
+            return id.map(|id| error_response(id, -32600, "the request is missing a string `method`"));
+        };
+        if method.starts_with("notifications/") {
+            return None;
+        }
+        let params = request.get("params").cloned().unwrap_or(Json::Null);
+        let response = match method {
+            "initialize" => {
+                let protocol = params.get("protocolVersion").and_then(Json::as_str).unwrap_or("2024-11-05").to_owned();
+                let result = Json::object(vec![
+                    ("protocolVersion", Json::string(protocol)),
+                    ("capabilities", Json::object(vec![("tools", Json::object(Vec::new()))])),
+                    (
+                        "serverInfo",
+                        Json::object(vec![
+                            ("name", Json::string("orch")),
+                            ("version", Json::string(env!("CARGO_PKG_VERSION"))),
+                        ]),
+                    ),
+                ]);
+                Ok(result)
+            }
+            "ping" => Ok(Json::object(Vec::new())),
+            "tools/list" => Ok(tool_list()),
+            "tools/call" => self.call_tool(&params),
+            other => Err((-32601, format!("unknown method `{other}`"))),
+        };
+        let id = id.unwrap_or(Json::Null);
+        Some(match response {
+            Ok(result) => success_response(id, result),
+            Err((code, message)) => error_response(id, code, &message),
+        })
+    }
+
+    fn call_tool(&mut self, params: &Json) -> Result<Json, (i64, String)> {
+        let Some(name) = params.get("name").and_then(Json::as_str) else {
+            return Err((-32602, "tools/call is missing a string `name`".to_owned()));
+        };
+        let arguments = params.get("arguments").cloned().unwrap_or(Json::object(Vec::new()));
+        if arguments.as_object().is_none() {
+            return Ok(tool_error("tool arguments must be a JSON object".to_owned()));
+        }
+        let outcome = match name {
+            "list_streams" => self
+                .call_socket(Json::object(vec![("command", Json::string("list_streams"))]))
+                .map(|result| result.to_json_string()),
+            "list_permissions" => self
+                .call_socket(Json::object(vec![("command", Json::string("list_permissions"))]))
+                .map(|result| result.to_json_string()),
+            "get_stream_status" => self.tool_stream_command("get_stream_status", &arguments, Vec::new()),
+            "get_stream_log" => self.tool_stream_command("get_stream_log", &arguments, vec!["limit"]),
+            "send_prompt" => self.tool_send_prompt(&arguments),
+            "answer_permission" => self.tool_answer_permission(&arguments),
+            other => Err(format!("unknown tool `{other}`")),
+        };
+        Ok(match outcome {
+            Ok(text) => tool_result(text, false),
+            Err(message) => tool_error(message),
+        })
+    }
+
+    fn tool_stream_command(&mut self, command: &str, arguments: &Json, optional: Vec<&str>) -> Result<String, String> {
+        let stream = required_string(arguments, "stream")?;
+        let mut fields =
+            vec![("command".to_owned(), Json::string(command)), ("stream".to_owned(), Json::string(stream))];
+        for name in optional {
+            if let Some(value) = arguments.get(name) {
+                if name == "limit" {
+                    let raw = value.as_i64().ok_or_else(|| "`limit` must be a non-negative integer".to_owned())?;
+                    if raw < 0 {
+                        return Err("`limit` must be a non-negative integer".to_owned());
+                    }
+                    fields.push((name.to_owned(), Json::integer(raw)));
+                } else {
+                    fields.push((name.to_owned(), value.clone()));
+                }
+            }
+        }
+        let result = self.call_socket(Json::Object(fields))?;
+        Ok(result.to_json_string())
+    }
+
+    fn tool_send_prompt(&mut self, arguments: &Json) -> Result<String, String> {
+        let stream = required_string(arguments, "stream")?;
+        let text = required_string(arguments, "text")?;
+        let confirmed = arguments.get("confirmed").and_then(Json::as_bool).unwrap_or(false);
+        if !confirmed {
+            return Err(format!(
+                "send_prompt to stream `{stream}` is refused without confirmation; pass `confirmed: true` to send it"
+            ));
+        }
+        let result = self.call_socket(Json::object(vec![
+            ("command", Json::string("send_prompt")),
+            ("stream", Json::string(stream)),
+            ("text", Json::string(text)),
+            ("sent_by", Json::string(self.actor.clone())),
+        ]))?;
+        Ok(result.to_json_string())
+    }
+
+    fn tool_answer_permission(&mut self, arguments: &Json) -> Result<String, String> {
+        let stream = required_string(arguments, "stream")?;
+        let request_id = required_string(arguments, "request_id")?;
+        let choice = required_string(arguments, "choice")?;
+        let confirmed = arguments.get("confirmed").and_then(Json::as_bool).unwrap_or(false);
+        if !confirmed {
+            return Err(format!(
+                "answer_permission for stream `{stream}` request `{request_id}` is refused without confirmation; pass `confirmed: true` to answer it"
+            ));
+        }
+        let result = self.call_socket(Json::object(vec![
+            ("command", Json::string("answer_permission")),
+            ("stream", Json::string(stream)),
+            ("request_id", Json::string(request_id)),
+            ("choice", Json::string(choice)),
+            ("answered_by", Json::string(self.actor.clone())),
+        ]))?;
+        Ok(result.to_json_string())
+    }
+
+    fn call_socket(&mut self, command: Json) -> Result<Json, String> {
+        if self.client.is_none() {
+            self.client = Some(SocketClient::connect(&self.socket).map_err(|error| error.0)?);
+        }
+        let first = match self.client.as_mut() {
+            Some(client) => client.request(command.clone()),
+            None => return Err(format!("no connection to `{}`", self.socket.display())),
+        };
+        match first {
+            Ok(result) => Ok(result),
+            Err(_) => {
+                self.client = None;
+                let mut client = SocketClient::connect(&self.socket).map_err(|error| error.0)?;
+                let result = client.request(command).map_err(|error| error.0)?;
+                self.client = Some(client);
+                Ok(result)
+            }
+        }
+    }
+}
+
+/// Runs the MCP server on stdin/stdout until stdin closes.
+pub fn run_stdio(socket: PathBuf, actor: String) -> Result<(), String> {
+    let mut server = McpServer::new(socket, actor);
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|error| format!("cannot read an MCP request from stdin: {error}"))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(response) = server.handle_line(&line) {
+            out.write_all(response.as_bytes())
+                .and_then(|()| out.write_all(b"\n"))
+                .and_then(|()| out.flush())
+                .map_err(|error| format!("cannot write an MCP response: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn required_string(arguments: &Json, field: &str) -> Result<String, String> {
+    arguments
+        .get(field)
+        .and_then(Json::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("missing string argument `{field}`"))
+}
+
+fn success_response(id: Json, result: Json) -> Json {
+    Json::object(vec![("jsonrpc", Json::string("2.0")), ("id", id), ("result", result)])
+}
+
+fn error_response(id: Json, code: i64, message: &str) -> Json {
+    Json::object(vec![
+        ("jsonrpc", Json::string("2.0")),
+        ("id", id),
+        ("error", Json::object(vec![("code", Json::integer(code)), ("message", Json::string(message))])),
+    ])
+}
+
+fn tool_result(text: String, is_error: bool) -> Json {
+    Json::object(vec![
+        (
+            "content",
+            Json::array(vec![Json::object(vec![("type", Json::string("text")), ("text", Json::string(text))])]),
+        ),
+        ("isError", Json::Bool(is_error)),
+    ])
+}
+
+fn tool_error(message: String) -> Json {
+    tool_result(message, true)
+}
+
+fn schema(properties: Vec<(&str, Json)>, required: &[&str], additional: bool) -> Json {
+    let mut fields = vec![("type", Json::string("object"))];
+    fields.push(("properties", Json::object(properties)));
+    if !required.is_empty() {
+        fields.push(("required", Json::array(required.iter().map(|name| Json::string(*name)).collect())));
+    }
+    fields.push(("additionalProperties", Json::Bool(additional)));
+    Json::object(fields)
+}
+
+fn string_property() -> Json {
+    Json::object(vec![("type", Json::string("string"))])
+}
+
+fn tool_list() -> Json {
+    let tools = vec![
+        Json::object(vec![
+            ("name", Json::string("list_streams")),
+            (
+                "description",
+                Json::string("List every stream with its key, label, status, model, workdir and open permissions."),
+            ),
+            ("inputSchema", schema(Vec::new(), &[], false)),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("list_permissions")),
+            (
+                "description",
+                Json::string("List every open permission request across streams with its id and offered options."),
+            ),
+            ("inputSchema", schema(Vec::new(), &[], false)),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("get_stream_status")),
+            (
+                "description",
+                Json::string(
+                    "Return one stream's current card: label, status, model, pending prompts and open permissions.",
+                ),
+            ),
+            ("inputSchema", schema(vec![("stream", string_property())], &["stream"], false)),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("get_stream_log")),
+            ("description", Json::string("Return the recent normalised agent events of one stream, oldest first.")),
+            (
+                "inputSchema",
+                schema(
+                    vec![
+                        ("stream", string_property()),
+                        ("limit", Json::object(vec![("type", Json::string("integer")), ("minimum", Json::integer(0))])),
+                    ],
+                    &["stream"],
+                    false,
+                ),
+            ),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("send_prompt")),
+            (
+                "description",
+                Json::string(
+                    "Send a prompt to one stream. Requires confirmed: true; actions are journaled under the caller's name.",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema(
+                    vec![
+                        ("stream", string_property()),
+                        ("text", string_property()),
+                        ("confirmed", Json::object(vec![("type", Json::string("boolean"))])),
+                    ],
+                    &["stream", "text", "confirmed"],
+                    false,
+                ),
+            ),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("answer_permission")),
+            (
+                "description",
+                Json::string(
+                    "Answer one open permission request by stream, request id and offered choice. Requires confirmed: true and is journaled under the caller's name.",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema(
+                    vec![
+                        ("stream", string_property()),
+                        ("request_id", string_property()),
+                        ("choice", string_property()),
+                        ("confirmed", Json::object(vec![("type", Json::string("boolean"))])),
+                    ],
+                    &["stream", "request_id", "choice", "confirmed"],
+                    false,
+                ),
+            ),
+        ]),
+    ];
+    Json::object(vec![("tools", Json::array(tools))])
+}

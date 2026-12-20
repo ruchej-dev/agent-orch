@@ -1,0 +1,268 @@
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use orch_core::json::Json;
+use orch_core::{AgentEvent, PermissionRequest, Status, StreamKey};
+use orch_mcp::{DEFAULT_ACTOR, McpServer};
+use orch_supervisor::fake::{FakeBackend, FakeCall};
+use orch_supervisor::{SocketServer, Supervisor, SupervisorConfig, WorkspaceConfig};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(name: &str) -> Result<Self, Box<dyn Error>> {
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("orch-mcp-{name}-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn call(server: &mut McpServer, request: Json) -> Result<Json, Box<dyn Error>> {
+    let line = request.to_json_string();
+    let response = server.handle_line(&line).ok_or("the MCP server returned no response")?;
+    Ok(Json::parse(&response)?)
+}
+
+fn tool_call(server: &mut McpServer, name: &str, arguments: Json) -> Result<(String, bool), Box<dyn Error>> {
+    let response = call(
+        server,
+        Json::object(vec![
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::string("t1")),
+            ("method", Json::string("tools/call")),
+            ("params", Json::object(vec![("name", Json::string(name)), ("arguments", arguments)])),
+        ]),
+    )?;
+    let result = response.get("result").ok_or_else(|| format!("tool call failed: {response:?}"))?;
+    let is_error = result.get("isError").and_then(Json::as_bool).unwrap_or(false);
+    let text = result
+        .get("content")
+        .and_then(Json::as_array)
+        .and_then(|items| items.first())
+        .and_then(|item| item.get("text"))
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    Ok((text, is_error))
+}
+
+fn journal_records(path: &Path) -> Result<Vec<Json>, Box<dyn Error>> {
+    let text = std::fs::read_to_string(path)?;
+    let mut records = Vec::new();
+    for line in text.lines() {
+        records.push(Json::parse(line)?);
+    }
+    Ok(records)
+}
+
+fn wait_for<F: Fn() -> bool>(condition: F, what: &str) -> Result<(), Box<dyn Error>> {
+    for _ in 0..400 {
+        if condition() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err(std::io::Error::other(format!("timed out waiting for {what}")).into())
+}
+
+#[test]
+fn a_scripted_chief_watches_the_board_and_acts_only_after_confirmation() -> TestResult {
+    let temp = TempDir::new("board")?;
+    let journal_path = temp.path().join(".orch/journal.jsonl");
+    let config = SupervisorConfig { journal: Some(journal_path.clone()), ..SupervisorConfig::default() };
+    let supervisor = Arc::new(Supervisor::with_config(config)?);
+    let (backend, control) = FakeBackend::new();
+    supervisor.register_backend("fake", Box::new(backend))?;
+    let workspace = WorkspaceConfig::parse(
+        r#"{ "streams": [
+            { "key": "dev", "workdir": "/tmp/dev", "label": "development", "backend": "fake", "model": { "provider": "p", "model": "m1" } },
+            { "key": "chief", "workdir": "/tmp/chief", "label": "chief agent", "backend": "fake", "model": { "provider": "p", "model": "m2" } }
+        ] }"#,
+    )?;
+    supervisor.add_streams(&workspace)?;
+    let dev = StreamKey::new("dev")?;
+    let chief = StreamKey::new("chief")?;
+    wait_for(|| supervisor.stream(&dev).is_ok_and(|view| view.status == Status::Idle), "dev idle")?;
+    wait_for(|| supervisor.stream(&chief).is_ok_and(|view| view.status == Status::Idle), "chief idle")?;
+    assert_eq!(control.launches(&chief).len(), 1, "the chief agent is an ordinary stream launched through a backend");
+    assert_eq!(author_label(&supervisor, &chief)?, Some("chief agent".to_owned()));
+
+    let server = SocketServer::start(temp.path().join("orch.sock"), Arc::clone(&supervisor))?;
+    let mut mcp = McpServer::new(server.path(), DEFAULT_ACTOR);
+
+    let initialized = call(
+        &mut mcp,
+        Json::object(vec![
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::string("i1")),
+            ("method", Json::string("initialize")),
+            ("params", Json::object(vec![("protocolVersion", Json::string("2024-11-05"))])),
+        ]),
+    )?;
+    assert_eq!(
+        initialized
+            .get("result")
+            .and_then(|result| result.get("serverInfo"))
+            .and_then(|info| info.get("name"))
+            .and_then(Json::as_str),
+        Some("orch")
+    );
+    let listed = call(
+        &mut mcp,
+        Json::object(vec![
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::string("l1")),
+            ("method", Json::string("tools/list")),
+        ]),
+    )?;
+    let tools: Vec<&str> = listed
+        .get("result")
+        .and_then(|result| result.get("tools"))
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool.get("name").and_then(Json::as_str))
+        .collect();
+    for required in ["list_streams", "get_stream_status", "get_stream_log", "send_prompt", "answer_permission"] {
+        assert!(tools.contains(&required), "tool `{required}` is listed: {tools:?}");
+    }
+
+    let (board_text, is_error) = tool_call(&mut mcp, "list_streams", Json::object(Vec::new()))?;
+    assert!(!is_error, "list_streams is read-only: {board_text}");
+    let board = Json::parse(&board_text)?;
+    let streams = board.get("streams").and_then(Json::as_array).ok_or("missing streams")?;
+    assert_eq!(streams.len(), 2);
+    let explanation: Vec<String> = streams
+        .iter()
+        .map(|stream| {
+            format!(
+                "{} ({}) is {} on {}",
+                stream.get("key").and_then(Json::as_str).unwrap_or("?"),
+                stream.get("label").and_then(Json::as_str).unwrap_or("-"),
+                stream.get("status").and_then(Json::as_str).unwrap_or("?"),
+                stream.get("model").and_then(|model| model.get("model")).and_then(Json::as_str).unwrap_or("?")
+            )
+        })
+        .collect();
+    assert_eq!(
+        explanation,
+        vec!["dev (development) is idle on m1".to_owned(), "chief (chief agent) is idle on m2".to_owned()],
+        "a scripted chief explains the board"
+    );
+
+    let (status_text, is_error) =
+        tool_call(&mut mcp, "get_stream_status", Json::object(vec![("stream", Json::string("dev"))]))?;
+    assert!(!is_error, "get_stream_status is read-only: {status_text}");
+    let status = Json::parse(&status_text)?;
+    assert_eq!(status.get("key").and_then(Json::as_str), Some("dev"));
+    assert_eq!(status.get("status").and_then(Json::as_str), Some("idle"));
+    let (log_text, is_error) = tool_call(
+        &mut mcp,
+        "get_stream_log",
+        Json::object(vec![("stream", Json::string("dev")), ("limit", Json::integer(1))]),
+    )?;
+    assert!(!is_error, "get_stream_log is read-only: {log_text}");
+    let log = Json::parse(&log_text)?;
+    assert_eq!(log.get("events").and_then(Json::as_array).map(<[Json]>::len), Some(1));
+
+    let (refused, is_error) = tool_call(
+        &mut mcp,
+        "send_prompt",
+        Json::object(vec![
+            ("stream", Json::string("dev")),
+            ("text", Json::string("hello")),
+            ("confirmed", Json::Bool(false)),
+        ]),
+    )?;
+    assert!(is_error, "send_prompt without confirmation is refused: {refused}");
+    assert!(refused.contains("confirmation"), "refusal says what is missing: {refused}");
+    assert!(control.calls(&dev).is_empty(), "a refused prompt never reaches the backend");
+    assert!(journal_records(&journal_path).is_err(), "a refusal writes no journal record");
+
+    let (sent, is_error) = tool_call(
+        &mut mcp,
+        "send_prompt",
+        Json::object(vec![
+            ("stream", Json::string("dev")),
+            ("text", Json::string("hello")),
+            ("confirmed", Json::Bool(true)),
+        ]),
+    )?;
+    assert!(!is_error, "a confirmed prompt passes: {sent}");
+    assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("hello".to_owned())]);
+    let records = journal_records(&journal_path)?;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records.first().and_then(|record| record.get("sent_by")).and_then(Json::as_str), Some(DEFAULT_ACTOR));
+    assert_eq!(records.first().and_then(|record| record.get("action")).and_then(Json::as_str), Some("prompt"));
+
+    let request = PermissionRequest {
+        id: "r1".to_owned(),
+        title: "Run a command?".to_owned(),
+        detail: "cargo test".to_owned(),
+        options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+    };
+    assert!(control.emit(&dev, AgentEvent::Permission(request)));
+    wait_for(|| supervisor.open_permissions().is_ok_and(|queue| queue.len() == 1), "dev request in queue")?;
+    let (refused, is_error) = tool_call(
+        &mut mcp,
+        "answer_permission",
+        Json::object(vec![
+            ("stream", Json::string("dev")),
+            ("request_id", Json::string("r1")),
+            ("choice", Json::string("Allow once")),
+        ]),
+    )?;
+    assert!(is_error, "answer_permission without confirmation is refused: {refused}");
+    assert_eq!(journal_records(&journal_path)?.len(), 1, "a refusal writes no journal record");
+    assert_eq!(supervisor.open_permissions()?.len(), 1);
+
+    let (answered, is_error) = tool_call(
+        &mut mcp,
+        "answer_permission",
+        Json::object(vec![
+            ("stream", Json::string("dev")),
+            ("request_id", Json::string("r1")),
+            ("choice", Json::string("Allow once")),
+            ("confirmed", Json::Bool(true)),
+        ]),
+    )?;
+    assert!(!is_error, "a confirmed answer passes: {answered}");
+    assert_eq!(supervisor.open_permissions()?.len(), 0);
+    assert_eq!(
+        control.calls(&dev).last(),
+        Some(&FakeCall::Answer(orch_core::PermissionAnswer {
+            request_id: "r1".to_owned(),
+            choice: "Allow once".to_owned(),
+        }))
+    );
+    let records = journal_records(&journal_path)?;
+    assert_eq!(records.len(), 2);
+    let answer_record = records.get(1).ok_or("missing answer record")?;
+    assert_eq!(answer_record.get("type").and_then(Json::as_str), Some("permission_answer"));
+    assert_eq!(answer_record.get("answered_by").and_then(Json::as_str), Some(DEFAULT_ACTOR));
+    Ok(())
+}
+
+fn author_label(supervisor: &Supervisor, key: &StreamKey) -> Result<Option<String>, Box<dyn Error>> {
+    Ok(supervisor.stream(key)?.label)
+}

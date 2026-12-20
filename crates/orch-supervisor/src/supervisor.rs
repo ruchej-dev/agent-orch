@@ -138,7 +138,7 @@ pub enum SupervisorEvent {
 enum Command {
     RegisterBackend { name: String, backend: Box<dyn AgentBackend> },
     AddStream(StreamSpec),
-    Send { key: StreamKey, action: SendCommand },
+    Send { key: StreamKey, sent_by: String, action: SendCommand },
     SetModel { key: StreamKey, model: ModelChoice },
     Answer { key: StreamKey, answered_by: String, answer: PermissionAnswer },
     Restart(StreamKey),
@@ -260,9 +260,24 @@ impl Supervisor {
         }
     }
 
-    /// Sends a prompt, steering message or abort to one stream.
+    /// Sends a prompt, steering message or abort to one stream as the person.
     pub fn send(&self, key: &StreamKey, action: SendCommand) -> Result<SendOutcome, SupervisorError> {
-        match self.request(Command::Send { key: key.clone(), action })? {
+        self.send_by(key, "person", action)
+    }
+
+    /// Sends a prompt, steering message or abort as a named client; a non-person action is
+    /// journaled with who sent it.
+    pub fn send_by(
+        &self,
+        key: &StreamKey,
+        sent_by: impl Into<String>,
+        action: SendCommand,
+    ) -> Result<SendOutcome, SupervisorError> {
+        let sent_by = sent_by.into();
+        if sent_by.trim().is_empty() {
+            return Err(SupervisorError::new("a send command needs a non-empty `sent_by`"));
+        }
+        match self.request(Command::Send { key: key.clone(), sent_by, action })? {
             Response::Outcome(outcome) => Ok(outcome),
             other => Err(wrong_reply("send", &other)),
         }
@@ -404,7 +419,9 @@ impl LoopState {
                 Ok(Response::Unit)
             }
             Command::AddStream(spec) => self.add_stream(spec).map(Response::Stream),
-            Command::Send { key, action } => self.send_to_stream(&key, action).map(Response::Outcome),
+            Command::Send { key, sent_by, action } => {
+                self.send_to_stream(&key, &sent_by, action).map(Response::Outcome)
+            }
             Command::SetModel { key, model } => self.set_stream_model(&key, model).map(|()| Response::Unit),
             Command::Answer { key, answered_by, answer } => {
                 self.answer_stream(&key, &answered_by, answer).map(|()| Response::Unit)
@@ -493,7 +510,21 @@ impl LoopState {
         Ok(view)
     }
 
-    fn send_to_stream(&mut self, key: &StreamKey, action: SendCommand) -> Result<SendOutcome, SupervisorError> {
+    fn send_to_stream(
+        &mut self,
+        key: &StreamKey,
+        sent_by: &str,
+        action: SendCommand,
+    ) -> Result<SendOutcome, SupervisorError> {
+        let action_word = match &action {
+            SendCommand::Prompt(_) => "prompt",
+            SendCommand::Steer(_) => "steer",
+            SendCommand::Abort => "abort",
+        };
+        let action_text = match &action {
+            SendCommand::Prompt(text) | SendCommand::Steer(text) => text.clone(),
+            SendCommand::Abort => String::new(),
+        };
         let mut out = Vec::new();
         let outcome = {
             let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
@@ -565,6 +596,9 @@ impl LoopState {
                 },
             }
         };
+        if sent_by != "person" {
+            self.journal.record_send(key, action_word, &action_text, sent_by)?;
+        }
         for event in out {
             broadcast(&mut self.subscribers, event);
         }

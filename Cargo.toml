@@ -5,11 +5,19 @@ members = [
     "crates/orch-backend",
     "crates/orch-backend-pi",
     "crates/orch-supervisor",
+    "crates/orch-mcp",
     "app",
     "xtask",
     "state-contract",
 ]
-default-members = ["crates/orch-core", "crates/orch-backend", "crates/orch-backend-pi", "crates/orch-supervisor", "app"]
+default-members = [
+    "crates/orch-core",
+    "crates/orch-backend",
+    "crates/orch-backend-pi",
+    "crates/orch-supervisor",
+    "crates/orch-mcp",
+    "app",
+]
 
 [workspace.package]
 version = "0.1.0"
