@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=9e35cc4 updated=2026-12-20
+STATE: milestone=M1 phase=A task=A3 state=doing base=9e35cc4 updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,8 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-Nothing is scheduled: 6 open tasks wait in `## Next`.
+A3 is next: The supervisor serves its state and commands on a local Unix socket, and a CLI client
+proves the loop from another process
 
 ## Index
 

@@ -6,7 +6,9 @@ version = 4
 name = "orch"
 version = "0.1.0"
 dependencies = [
+ "orch-backend-pi",
  "orch-core",
+ "orch-supervisor",
 ]
 
 [[package]]

@@ -1,8 +1,8 @@
 //! `orch`: the terminal console over several agent streams.
 //!
-//! The bootstrap binary prints its usage; `orch serve` (the supervisor) and `orch tui` (the client)
-//! are the first tasks of the plan. The console is never the owner of the agents: closing it leaves
-//! them running in the supervisor.
+//! The supervisor (`orch serve`) owns the agent processes and stream state; the CLI clients
+//! (`orch status`, `orch prompt`) talk to it through the local Unix socket and nothing else. The
+//! terminal client (`orch tui`) is built by a later task.
 
 #![forbid(unsafe_code)]
 #![deny(
@@ -14,6 +14,15 @@
     clippy::unreachable
 )]
 
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use orch_backend_pi::PiRpc;
+use orch_core::json::Json;
+use orch_core::{AgentEvent, StreamKey};
+use orch_supervisor::protocol::{agent_event_from_json, stream_view_from_json};
+use orch_supervisor::{SocketClient, SocketServer, Supervisor, WorkspaceConfig};
+
 /// One line about the program, printed by `--version` and the help.
 const VERSION: &str = concat!("orch ", env!("CARGO_PKG_VERSION"));
 
@@ -21,18 +30,26 @@ const USAGE: &str = "\
 usage: orch <command>
 
 commands:
-  serve                 run the supervisor that owns the agent streams (task A3)
-  tui                   open the terminal console against a running supervisor (task B1)
-  help                  print this text
+  serve [--config <path>] [--socket <path>]   run the supervisor that owns the agent streams
+  status [--socket <path>]                    print each stream's status and model
+  prompt [--socket <path>] <stream> <text>    send a prompt and print its events
+  tui                                         open the terminal console against a running supervisor (task B1)
+  help                                        print this text
 ";
+
+const DEFAULT_CONFIG: &str = "orch.json";
+const DEFAULT_SOCKET: &str = ".orch/orch.sock";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("help" | "--help" | "-h") => print!("{USAGE}"),
         Some("--version" | "-V") => println!("{VERSION}"),
-        Some(command @ ("serve" | "tui")) => {
-            eprintln!("orch: `{command}` is not built yet; the plan files the tasks that build it");
+        Some("serve") => finish(run_serve(&args[1..])),
+        Some("status") => finish(run_status(&args[1..])),
+        Some("prompt") => finish(run_prompt(&args[1..])),
+        Some("tui") => {
+            eprintln!("orch: `tui` is not built yet; the plan files the task that builds it");
             std::process::exit(1);
         }
         Some(other) => {
@@ -43,5 +60,185 @@ fn main() {
             eprint!("{USAGE}");
             std::process::exit(2);
         }
+    }
+}
+
+fn finish(result: Result<(), String>) {
+    if let Err(message) = result {
+        eprintln!("orch: {message}");
+        std::process::exit(1);
+    }
+}
+
+fn default_socket() -> PathBuf {
+    PathBuf::from(DEFAULT_SOCKET)
+}
+
+fn run_serve(args: &[String]) -> Result<(), String> {
+    let mut config_path = None;
+    let mut socket_path = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args.get(index).map(String::as_str) {
+            Some("--config") => {
+                let value = args.get(index + 1).ok_or("`--config` needs a path")?;
+                config_path = Some(PathBuf::from(value));
+                index += 2;
+            }
+            Some("--socket") => {
+                let value = args.get(index + 1).ok_or("`--socket` needs a path")?;
+                socket_path = Some(PathBuf::from(value));
+                index += 2;
+            }
+            Some(other) => return Err(format!("`serve` does not take `{other}`\n\n{USAGE}")),
+            None => break,
+        }
+    }
+    let config_path = config_path.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG));
+    let root = config_path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let socket_path = socket_path.unwrap_or_else(|| root.join(DEFAULT_SOCKET));
+    let workspace = WorkspaceConfig::load(&config_path).map_err(|error| error.0)?;
+    let supervisor = Arc::new(Supervisor::new().map_err(|error| error.0)?);
+    supervisor.register(Box::new(PiRpc::new())).map_err(|error| error.0)?;
+    let views = supervisor.add_streams(&workspace).map_err(|error| error.0)?;
+    let server = SocketServer::start(&socket_path, Arc::clone(&supervisor)).map_err(|error| error.0)?;
+    eprintln!("orch: serving {} stream(s) on {}", views.len(), server.path().display());
+    loop {
+        std::thread::park();
+    }
+}
+
+fn run_status(args: &[String]) -> Result<(), String> {
+    let mut socket_path = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args.get(index).map(String::as_str) {
+            Some("--socket") => {
+                let value = args.get(index + 1).ok_or("`--socket` needs a path")?;
+                socket_path = Some(PathBuf::from(value));
+                index += 2;
+            }
+            Some(other) => return Err(format!("`status` does not take `{other}`\n\n{USAGE}")),
+            None => break,
+        }
+    }
+    let socket_path = socket_path.unwrap_or_else(default_socket);
+    let mut client = SocketClient::connect(&socket_path).map_err(|error| error.0)?;
+    let result =
+        client.request(Json::object(vec![("command", Json::string("list_streams"))])).map_err(|error| error.0)?;
+    let streams = result
+        .get("streams")
+        .and_then(Json::as_array)
+        .ok_or("the supervisor's `list_streams` response has no `streams` array")?;
+    if streams.is_empty() {
+        println!("no streams");
+        return Ok(());
+    }
+    for stream in streams {
+        let view = stream_view_from_json(stream).map_err(|error| error.0)?;
+        let model = match &view.model.provider {
+            Some(provider) => format!("{provider}/{}", view.model.model),
+            None => view.model.model.clone(),
+        };
+        let mut line = format!("{:<12} {:<8} {}", view.key.as_str(), view.status.word(), model);
+        if let Some(label) = &view.label {
+            line.push_str(&format!("  ({label})"));
+        }
+        line.push_str(&format!("  {}", view.workdir.display()));
+        if let Some(code) = view.exit_code {
+            line.push_str(&format!("  exit {code}"));
+        }
+        if !view.open_permissions.is_empty() {
+            line.push_str(&format!("  permissions {}", view.open_permissions.len()));
+        }
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn run_prompt(args: &[String]) -> Result<(), String> {
+    let mut socket_path = None;
+    let mut words: Vec<&str> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args.get(index).map(String::as_str) {
+            Some("--socket") => {
+                let value = args.get(index + 1).ok_or("`--socket` needs a path")?;
+                socket_path = Some(PathBuf::from(value));
+                index += 2;
+            }
+            Some(other) if other.starts_with("--") => {
+                return Err(format!("`prompt` does not take `{other}`\n\n{USAGE}"));
+            }
+            Some(other) => {
+                words.push(other);
+                index += 1;
+            }
+            None => break,
+        }
+    }
+    if words.len() != 2 {
+        return Err(format!("`prompt` needs a stream key and a prompt text\n\n{USAGE}"));
+    }
+    let stream_text = words.first().copied().unwrap_or_default();
+    let text = words.get(1).copied().unwrap_or_default();
+    let key = StreamKey::new(stream_text).map_err(|error| error.0)?;
+    let socket_path = socket_path.unwrap_or_else(default_socket);
+    let mut client = SocketClient::connect(&socket_path).map_err(|error| error.0)?;
+    client.subscribe().map_err(|error| error.0)?;
+    let result = client
+        .request(Json::object(vec![
+            ("command", Json::string("prompt")),
+            ("stream", Json::string(key.as_str())),
+            ("text", Json::string(text)),
+        ]))
+        .map_err(|error| error.0)?;
+    let outcome = result.get("outcome").and_then(Json::as_str).unwrap_or("started");
+    let turns_needed = if outcome == "queued" { 2 } else { 1 };
+    let mut turns_ended = 0usize;
+    loop {
+        let event = client.next_event().map_err(|error| error.0)?;
+        if event.get("kind").and_then(Json::as_str) != Some("agent") {
+            continue;
+        }
+        if event.get("stream").and_then(Json::as_str) != Some(key.as_str()) {
+            continue;
+        }
+        let event_json = event.get("event").ok_or("an agent event record is missing `event`")?;
+        let agent_event = agent_event_from_json(event_json).map_err(|error| error.0)?;
+        print_agent_event(&key, &agent_event);
+        match agent_event {
+            AgentEvent::TurnEnded => {
+                turns_ended = turns_ended.saturating_add(1);
+                if turns_ended >= turns_needed {
+                    return Ok(());
+                }
+            }
+            AgentEvent::Exited { .. } => {
+                return Err(format!("stream `{key}` exited before the turn ended"));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
+    match event {
+        AgentEvent::Started { detail } => println!("{key}: started: {detail}"),
+        AgentEvent::Message { text } => println!("{key}: message: {text}"),
+        AgentEvent::ToolCall { name, summary } => println!("{key}: tool call {name}: {summary}"),
+        AgentEvent::ToolResult { name, ok, summary } => {
+            let status = if *ok { "ok" } else { "error" };
+            println!("{key}: tool result {name} {status}: {summary}");
+        }
+        AgentEvent::Permission(request) => {
+            println!("{key}: permission {}: {} [{}]", request.id, request.title, request.options.join(", "));
+        }
+        AgentEvent::TurnEnded => println!("{key}: turn ended"),
+        AgentEvent::Failed { message } => println!("{key}: failed: {message}"),
+        AgentEvent::Exited { code } => match code {
+            Some(code) => println!("{key}: exited (code {code})"),
+            None => println!("{key}: exited"),
+        },
     }
 }

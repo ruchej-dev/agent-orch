@@ -186,6 +186,12 @@ impl Supervisor {
         expect_unit(response, "register_backend")
     }
 
+    /// Registers a backend under the name it reports for itself.
+    pub fn register(&self, backend: Box<dyn AgentBackend>) -> Result<(), SupervisorError> {
+        let name = backend.name();
+        self.register_backend(name, backend)
+    }
+
     /// Adds the streams of `config`, stopping at the first refused row.
     pub fn add_streams(&self, config: &WorkspaceConfig) -> Result<Vec<StreamView>, SupervisorError> {
         let mut views = Vec::with_capacity(config.streams.len());

@@ -19,11 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-
-## Bugs
-
-## Next
-- `[ ]` **A3** The supervisor serves its state and commands on a local Unix socket, and a CLI client proves the loop from another process
+- `[~]` **A3** The supervisor serves its state and commands on a local Unix socket, and a CLI client proves the loop from another process
   Why: Clients must reach the supervisor and nothing else (ADR 0001); the socket is the one
    door the console and the chief agent will use.
   Shape: JSONL on a Unix socket: client commands with an id (list_streams, subscribe, get_log,
@@ -36,6 +32,10 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    stream; a wrong command or bad record is a named error and the server keeps serving; cargo
    test and cargo xtask plan are green.
   `files: crates,app/src/main.rs`
+
+## Bugs
+
+## Next
 - `[ ]` **A4** Every permission question from every agent lands in one supervisor queue, and an answer is validated and journaled before the agent is unblocked
   Why: One inbox replaces approval dialogs scattered across terminals, and one audited answer
    path is what the chief agent will also use (ADR 0003).

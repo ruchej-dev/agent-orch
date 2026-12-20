@@ -70,6 +70,8 @@ pub trait AgentSession: Send {
 
 /// The agent program adapter the supervisor launches sessions through.
 pub trait AgentBackend: Send {
+    /// The name a stream's config uses to select this backend.
+    fn name(&self) -> &'static str;
     /// Starts one session for `spec`; events emitted through `events` belong to that stream.
     fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError>;
 }

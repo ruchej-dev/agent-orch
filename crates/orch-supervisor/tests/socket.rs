@@ -1,0 +1,337 @@
+use std::error::Error;
+use std::io::Write;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use orch_core::json::Json;
+use orch_core::jsonl::JsonlReader;
+use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
+use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
+use orch_supervisor::protocol::{agent_event_from_json, stream_view_from_json};
+use orch_supervisor::{SocketClient, SocketServer, StreamSpec, Supervisor, WorkspaceConfig};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct TempSocket {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl TempSocket {
+    fn new(name: &str) -> Result<Self, Box<dyn Error>> {
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("orch-socket-{name}-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("orch.sock");
+        Ok(Self { dir, path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempSocket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn key(name: &str) -> Result<StreamKey, Box<dyn Error>> {
+    Ok(StreamKey::new(name)?)
+}
+
+fn model(name: &str) -> ModelChoice {
+    ModelChoice { provider: Some("p".to_owned()), model: name.to_owned() }
+}
+
+fn setup_with(name: &str) -> Result<(Arc<Supervisor>, FakeControl, StreamKey), Box<dyn Error>> {
+    let supervisor = Arc::new(Supervisor::new()?);
+    let (backend, control) = FakeBackend::new();
+    supervisor.register_backend("fake", Box::new(backend))?;
+    let dev = key(name)?;
+    supervisor.add_stream(StreamSpec::new(dev.clone(), "/tmp/dev", "fake", model("m1")))?;
+    Ok((supervisor, control, dev))
+}
+
+fn wait_started(supervisor: &Supervisor, key: &StreamKey) -> Result<(), Box<dyn Error>> {
+    for _ in 0..400 {
+        let events = supervisor.recent_events(key, None)?;
+        if events.iter().any(|logged| matches!(logged.event, AgentEvent::Started { .. })) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err(std::io::Error::other(format!("timed out waiting for the started event of `{key}`")).into())
+}
+
+fn next_agent_event(client: &mut SocketClient, want_kind: &str) -> Result<(String, u64, AgentEvent), Box<dyn Error>> {
+    for _ in 0..100 {
+        let record = client.next_event()?;
+        if record.get("kind").and_then(Json::as_str) != Some("agent") {
+            continue;
+        }
+        let stream = record.get("stream").and_then(Json::as_str).unwrap_or_default().to_owned();
+        let seq = record
+            .get("seq")
+            .and_then(Json::as_i64)
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or("agent event has no seq")?;
+        let event_json = record.get("event").ok_or("agent event record has no event")?;
+        let event = agent_event_from_json(event_json).map_err(|error| std::io::Error::other(error.0))?;
+        let current = match &event {
+            AgentEvent::Started { .. } => "started",
+            AgentEvent::Message { .. } => "message",
+            AgentEvent::ToolCall { .. } => "tool_call",
+            AgentEvent::ToolResult { .. } => "tool_result",
+            AgentEvent::Permission(_) => "permission",
+            AgentEvent::TurnEnded => "turn_ended",
+            AgentEvent::Failed { .. } => "failed",
+            AgentEvent::Exited { .. } => "exited",
+        };
+        if want_kind.is_empty() || current == want_kind {
+            return Ok((stream, seq, event));
+        }
+    }
+    Err(std::io::Error::other(format!("timed out waiting for agent event `{want_kind}`")).into())
+}
+
+#[test]
+fn a_client_lists_streams_and_runs_every_command() -> TestResult {
+    let temp = TempSocket::new("commands")?;
+    let (supervisor, control, dev) = setup_with("dev")?;
+    wait_started(&supervisor, &dev)?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut client = SocketClient::connect(server.path())?;
+
+    let listed = client.request(Json::object(vec![("command", Json::string("list_streams"))]))?;
+    let streams = listed.get("streams").and_then(Json::as_array).ok_or("missing streams")?;
+    assert_eq!(streams.len(), 1);
+    let view = stream_view_from_json(streams.first().ok_or("missing first stream")?)
+        .map_err(|error| std::io::Error::other(error.0))?;
+    assert_eq!(view.key, dev);
+    assert_eq!(view.status, Status::Idle);
+    assert_eq!(view.model, model("m1"));
+    assert_eq!(view.backend, "fake");
+
+    client.subscribe()?;
+    let prompt = client.request(Json::object(vec![
+        ("command", Json::string("prompt")),
+        ("stream", Json::string(dev.as_str())),
+        ("text", Json::string("hello")),
+    ]))?;
+    assert_eq!(prompt.get("outcome").and_then(Json::as_str), Some("started"));
+    assert_eq!(control.calls(&dev).first(), Some(&FakeCall::Prompt("hello".to_owned())));
+
+    assert!(control.emit(&dev, AgentEvent::Message { text: "hi back".to_owned() }));
+    let (stream, seq, event) = next_agent_event(&mut client, "message")?;
+    assert_eq!(stream, "dev");
+    assert_eq!(seq, 2);
+    assert_eq!(event, AgentEvent::Message { text: "hi back".to_owned() });
+
+    let steer = client.request(Json::object(vec![
+        ("command", Json::string("steer")),
+        ("stream", Json::string(dev.as_str())),
+        ("text", Json::string("be careful")),
+    ]))?;
+    assert_eq!(steer.get("outcome").and_then(Json::as_str), Some("steered"));
+    let abort = client
+        .request(Json::object(vec![("command", Json::string("abort")), ("stream", Json::string(dev.as_str()))]))?;
+    assert_eq!(abort.get("outcome").and_then(Json::as_str), Some("aborted"));
+
+    let changed = client.request(Json::object(vec![
+        ("command", Json::string("set_model")),
+        ("stream", Json::string(dev.as_str())),
+        ("provider", Json::string("other")),
+        ("model", Json::string("m2")),
+    ]))?;
+    assert_eq!(changed.get("model").and_then(|item| item.get("model")).and_then(Json::as_str), Some("m2"));
+    assert_eq!(
+        supervisor.stream(&dev)?.model,
+        ModelChoice { provider: Some("other".to_owned()), model: "m2".to_owned() }
+    );
+
+    let request = PermissionRequest {
+        id: "r1".to_owned(),
+        title: "Run?".to_owned(),
+        detail: "cargo test".to_owned(),
+        options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+    };
+    assert!(control.emit(&dev, AgentEvent::Permission(request.clone())));
+    let (_, seq, event) = next_agent_event(&mut client, "permission")?;
+    assert_eq!(seq, 3);
+    assert_eq!(event, AgentEvent::Permission(request));
+    let answer = PermissionAnswer { request_id: "r1".to_owned(), choice: "Allow once".to_owned() };
+    client.request(Json::object(vec![
+        ("command", Json::string("answer_permission")),
+        ("stream", Json::string(dev.as_str())),
+        ("request_id", Json::string("r1")),
+        ("choice", Json::string("Allow once")),
+    ]))?;
+    assert_eq!(control.calls(&dev).last(), Some(&FakeCall::Answer(answer)));
+
+    let log = client.request(Json::object(vec![
+        ("command", Json::string("get_log")),
+        ("stream", Json::string(dev.as_str())),
+        ("limit", Json::integer(2)),
+    ]))?;
+    let events = log.get("events").and_then(Json::as_array).ok_or("missing events")?;
+    assert_eq!(events.len(), 2);
+    let last = events.last().ok_or("missing last event")?;
+    assert_eq!(last.get("seq").and_then(Json::as_i64), Some(3));
+    assert!(last.get("event").is_some());
+    Ok(())
+}
+
+#[test]
+fn two_clients_watch_one_stream_in_order_and_bad_records_keep_the_server_up() -> TestResult {
+    let temp = TempSocket::new("watch")?;
+    let (supervisor, control, dev) = setup_with("dev")?;
+    wait_started(&supervisor, &dev)?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut first = SocketClient::connect(server.path())?;
+    let mut second = SocketClient::connect(server.path())?;
+    first.subscribe()?;
+    second.subscribe()?;
+
+    assert!(control.emit(&dev, AgentEvent::Message { text: "one".to_owned() }));
+    assert!(control.emit(&dev, AgentEvent::ToolCall { name: "read".to_owned(), summary: "a.rs".to_owned() }));
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+
+    let expected = vec![
+        AgentEvent::Message { text: "one".to_owned() },
+        AgentEvent::ToolCall { name: "read".to_owned(), summary: "a.rs".to_owned() },
+        AgentEvent::TurnEnded,
+    ];
+    for event in &expected {
+        let (stream, _, got_first) = next_agent_event(&mut first, "")?;
+        assert_eq!(stream, "dev");
+        assert_eq!(&got_first, event);
+    }
+    for event in &expected {
+        let (stream, _, got_second) = next_agent_event(&mut second, "")?;
+        assert_eq!(stream, "dev");
+        assert_eq!(&got_second, event);
+    }
+
+    // A raw client can send garbage and unknown commands; the server answers each with a named
+    // error and keeps serving both that connection and the others.
+    let stream = UnixStream::connect(server.path())?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut writer = stream.try_clone()?;
+    let mut reader = JsonlReader::new(stream);
+    writer.write_all(b"not json\n")?;
+    writer.flush()?;
+    let malformed = read_json(&mut reader)?;
+    assert_eq!(malformed.get("ok").and_then(Json::as_bool), Some(false));
+    assert!(malformed.get("id").is_some_and(|id| matches!(id, Json::Null)));
+    assert!(
+        malformed.get("error").and_then(Json::as_str).is_some_and(|text| text.contains("malformed JSON")),
+        "error names the malformed JSON: {malformed:?}"
+    );
+
+    writer.write_all(b"{\"id\":\"x1\",\"command\":\"launch_rocket\"}\n")?;
+    writer.flush()?;
+    let unknown = read_json(&mut reader)?;
+    assert_eq!(unknown.get("id").and_then(Json::as_str), Some("x1"));
+    assert!(
+        unknown
+            .get("error")
+            .and_then(Json::as_str)
+            .is_some_and(|text| text.contains("unknown command `launch_rocket`")),
+        "error names the unknown command: {unknown:?}"
+    );
+
+    writer.write_all(b"{\"id\":\"x2\"}\n")?;
+    writer.flush()?;
+    let missing = read_json(&mut reader)?;
+    assert_eq!(missing.get("id").and_then(Json::as_str), Some("x2"));
+    assert!(
+        missing.get("error").and_then(Json::as_str).is_some_and(|text| text.contains("missing a string `command`")),
+        "error names the missing command: {missing:?}"
+    );
+
+    writer.write_all(b"{\"id\":\"x3\",\"command\":\"list_streams\"}\n")?;
+    writer.flush()?;
+    let ok = read_json(&mut reader)?;
+    assert_eq!(ok.get("ok").and_then(Json::as_bool), Some(true));
+    assert_eq!(ok.get("id").and_then(Json::as_str), Some("x3"));
+    Ok(())
+}
+
+fn read_json<R: std::io::Read>(reader: &mut JsonlReader<R>) -> Result<Json, Box<dyn Error>> {
+    let line = reader
+        .next_record()
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .ok_or("connection closed before a response arrived")?;
+    Ok(Json::parse(&line)?)
+}
+
+#[test]
+fn a_missing_socket_names_orch_serve_and_reconnect_resubscribes() -> TestResult {
+    let temp = TempSocket::new("reconnect")?;
+    let missing = SocketClient::connect(temp.path()).err().map(|error| error.0).unwrap_or_default();
+    assert!(missing.contains("no supervisor is listening"), "got `{missing}`");
+    assert!(missing.contains("orch serve"), "got `{missing}`");
+
+    let (supervisor, control, dev) = setup_with("dev")?;
+    wait_started(&supervisor, &dev)?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut client = SocketClient::connect(server.path())?;
+    client.subscribe()?;
+
+    assert!(control.emit(&dev, AgentEvent::Message { text: "before".to_owned() }));
+    let (_, _, event) = next_agent_event(&mut client, "message")?;
+    assert_eq!(event, AgentEvent::Message { text: "before".to_owned() });
+
+    let second_supervisor = Arc::new(Supervisor::new()?);
+    let already =
+        SocketServer::start(temp.path(), Arc::clone(&second_supervisor)).err().map(|error| error.0).unwrap_or_default();
+    assert!(already.contains("already served"), "got `{already}`");
+
+    drop(server);
+    let (backend, control2) = FakeBackend::new();
+    second_supervisor.register_backend("fake", Box::new(backend))?;
+    let dev2 = key("dev")?;
+    second_supervisor.add_stream(StreamSpec::new(dev2.clone(), "/tmp/dev2", "fake", model("m2")))?;
+    wait_started(&second_supervisor, &dev2)?;
+    let server2 = SocketServer::start(temp.path(), Arc::clone(&second_supervisor))?;
+    client.reconnect()?;
+    assert!(client.is_subscribed());
+    assert!(control2.emit(&dev2, AgentEvent::Message { text: "after".to_owned() }));
+    let (stream, seq, event) = next_agent_event(&mut client, "message")?;
+    assert_eq!(stream, "dev");
+    assert_eq!(seq, 2);
+    assert_eq!(event, AgentEvent::Message { text: "after".to_owned() });
+    drop(server2);
+    Ok(())
+}
+
+#[test]
+fn workspace_config_streams_can_be_added_to_a_socket_server() -> TestResult {
+    let temp = TempSocket::new("config")?;
+    let supervisor = Arc::new(Supervisor::new()?);
+    let (backend, control) = FakeBackend::new();
+    supervisor.register(Box::new(backend))?;
+    let config = WorkspaceConfig::parse(
+        r#"{ "streams": [
+            { "key": "dev", "workdir": "/tmp/dev", "backend": "fake", "model": { "provider": "p", "model": "m1" } },
+            { "key": "qa", "workdir": "/tmp/qa", "backend": "fake", "model": { "provider": "p", "model": "m2" } }
+        ] }"#,
+    )?;
+    supervisor.add_streams(&config)?;
+    wait_started(&supervisor, &key("dev")?)?;
+    wait_started(&supervisor, &key("qa")?)?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut client = SocketClient::connect(server.path())?;
+    let listed = client.request(Json::object(vec![("command", Json::string("list_streams"))]))?;
+    let streams = listed.get("streams").and_then(Json::as_array).ok_or("missing streams")?;
+    assert_eq!(streams.len(), 2);
+    assert!(control.launches(&key("dev")?).len() == 1);
+    Ok(())
+}

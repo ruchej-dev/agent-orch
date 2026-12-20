@@ -7,7 +7,8 @@
 //! ADR 0003). The backend boundary ([`AgentBackend`], [`AgentSession`]) lives in `orch-backend` and
 //! keeps the agent program's wire out of this crate's state machine (ADR 0002).
 //!
-//! There is no socket yet; task A3 puts the supervisor's commands on a Unix socket.
+//! [`server`] and [`client`] put the same commands on a local Unix socket as JSONL records, so the
+//! console, the CLI and the chief agent use one door.
 
 #![forbid(unsafe_code)]
 #![deny(
@@ -19,11 +20,16 @@
     clippy::unreachable
 )]
 
+mod client;
 mod config;
+pub mod protocol;
 mod runtime;
+pub mod server;
 mod supervisor;
 
+pub use client::{ClientError, SocketClient};
 pub use config::{ConfigError, StreamSpec, WorkspaceConfig};
 pub use orch_backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, fake};
 pub use runtime::{LoggedEvent, StreamView};
+pub use server::{ServerError, SocketServer};
 pub use supervisor::{SendCommand, SendOutcome, Supervisor, SupervisorConfig, SupervisorError, SupervisorEvent};

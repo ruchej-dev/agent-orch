@@ -9,3 +9,5 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.
+- `orch serve` owns the streams on a local Unix socket; `orch status` and `orch prompt <stream> <text>`
+  talk to it from another terminal (A3).

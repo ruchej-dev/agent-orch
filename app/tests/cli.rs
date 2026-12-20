@@ -1,0 +1,231 @@
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, StreamKey};
+use orch_supervisor::fake::FakeBackend;
+use orch_supervisor::{
+    AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, SocketServer, StreamSpec, Supervisor,
+};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct TempSocket {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl TempSocket {
+    fn new(name: &str) -> Result<Self, Box<dyn Error>> {
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("orch-cli-{name}-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("orch.sock");
+        Ok(Self { dir, path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for TempSocket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct EchoBackend;
+
+struct EchoSession {
+    events: Arc<dyn EventSink>,
+}
+
+impl AgentBackend for EchoBackend {
+    fn name(&self) -> &'static str {
+        "echo"
+    }
+
+    fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError> {
+        events.emit(AgentEvent::Started { detail: format!("echo session for `{}`", spec.key) });
+        Ok(Box::new(EchoSession { events }))
+    }
+}
+
+impl AgentSession for EchoSession {
+    fn prompt(&mut self, text: String) -> Result<(), BackendError> {
+        self.events.emit(AgentEvent::Message { text: format!("echo: {text}") });
+        self.events.emit(AgentEvent::TurnEnded);
+        Ok(())
+    }
+
+    fn steer(&mut self, _text: String) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn abort(&mut self) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn set_model(&mut self, _model: ModelChoice) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn answer_permission(&mut self, _answer: PermissionAnswer) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn shutdown(&mut self) -> Result<(), BackendError> {
+        Ok(())
+    }
+}
+
+fn key(name: &str) -> Result<StreamKey, Box<dyn Error>> {
+    Ok(StreamKey::new(name)?)
+}
+
+fn wait_started(supervisor: &Supervisor, stream: &StreamKey) -> Result<(), Box<dyn Error>> {
+    for _ in 0..400 {
+        if supervisor
+            .recent_events(stream, None)?
+            .iter()
+            .any(|logged| matches!(logged.event, AgentEvent::Started { .. }))
+        {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err(std::io::Error::other(format!("timed out waiting for `{stream}` to start")).into())
+}
+
+fn run_orch(args: &[&str]) -> Result<Output, Box<dyn Error>> {
+    Ok(Command::new(env!("CARGO_BIN_EXE_orch")).args(args).output()?)
+}
+
+#[test]
+fn status_prints_each_streams_status_and_model() -> TestResult {
+    let temp = TempSocket::new("status")?;
+    let supervisor = Arc::new(Supervisor::new()?);
+    let (backend, _control) = FakeBackend::new();
+    supervisor.register(Box::new(EchoBackend))?;
+    supervisor.register(Box::new(backend))?;
+    let dev = key("dev")?;
+    let qa = key("qa")?;
+    supervisor.add_stream(StreamSpec::new(
+        dev.clone(),
+        "/tmp/dev",
+        "fake",
+        ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() },
+    ))?;
+    supervisor.add_stream(StreamSpec::new(
+        qa.clone(),
+        "/tmp/qa",
+        "fake",
+        ModelChoice { provider: Some("p".to_owned()), model: "m2".to_owned() },
+    ))?;
+    wait_started(&supervisor, &dev)?;
+    wait_started(&supervisor, &qa)?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+
+    let output = run_orch(&["status", "--socket", &server.path().to_string_lossy()])?;
+    assert!(output.status.success(), "status failed: {}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout)?;
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "one line per stream: {stdout}");
+    assert!(lines.first().is_some_and(|line| line.contains("dev") && line.contains("idle") && line.contains("p/m1")));
+    assert!(lines.get(1).is_some_and(|line| line.contains("qa") && line.contains("idle") && line.contains("p/m2")));
+    Ok(())
+}
+
+#[test]
+fn status_without_a_supervisor_says_to_run_orch_serve() -> TestResult {
+    let temp = TempSocket::new("missing")?;
+    let output = run_orch(&["status", "--socket", &temp.path().to_string_lossy()])?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("no supervisor is listening"), "got `{stderr}`");
+    assert!(stderr.contains("orch serve"), "got `{stderr}`");
+    Ok(())
+}
+
+#[test]
+fn prompt_prints_the_streams_events_in_order_from_another_process() -> TestResult {
+    let temp = TempSocket::new("prompt")?;
+    let supervisor = Arc::new(Supervisor::new()?);
+    supervisor.register(Box::new(EchoBackend))?;
+    let dev = key("dev")?;
+    supervisor.add_stream(StreamSpec::new(
+        dev.clone(),
+        "/tmp/dev",
+        "echo",
+        ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() },
+    ))?;
+    wait_started(&supervisor, &dev)?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+
+    let output = run_orch(&["prompt", "--socket", &server.path().to_string_lossy(), "dev", "hello world"])?;
+    assert!(output.status.success(), "prompt failed: {}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout)?;
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines, vec!["dev: message: echo: hello world", "dev: turn ended"]);
+    Ok(())
+}
+
+#[test]
+fn prompt_for_an_unknown_stream_is_a_named_error() -> TestResult {
+    let temp = TempSocket::new("ghost")?;
+    let supervisor = Arc::new(Supervisor::new()?);
+    let (backend, _control) = FakeBackend::new();
+    supervisor.register(Box::new(backend))?;
+    let dev = key("dev")?;
+    supervisor.add_stream(StreamSpec::new(
+        dev.clone(),
+        "/tmp/dev",
+        "fake",
+        ModelChoice { provider: None, model: "m1".to_owned() },
+    ))?;
+    wait_started(&supervisor, &dev)?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let output = run_orch(&["prompt", "--socket", &server.path().to_string_lossy(), "ghost", "hi"])?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("ghost") && stderr.contains("not registered"), "got `{stderr}`");
+    Ok(())
+}
+
+#[test]
+fn serve_refuses_a_missing_config_or_an_unknown_backend_with_a_sentence() -> TestResult {
+    let temp = TempSocket::new("serve")?;
+    let missing_config = temp.dir().join("missing.json");
+    let output = run_orch(&[
+        "serve",
+        "--config",
+        &missing_config.to_string_lossy(),
+        "--socket",
+        &temp.path().to_string_lossy(),
+    ])?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("cannot read config"), "got `{stderr}`");
+
+    let config_path = temp.dir().join("orch.json");
+    std::fs::write(
+        &config_path,
+        r#"{ "streams": [ { "key": "dev", "workdir": "/tmp/dev", "backend": "no-such-backend", "model": { "model": "m1" } } ] }"#,
+    )?;
+    let output =
+        run_orch(&["serve", "--config", &config_path.to_string_lossy(), "--socket", &temp.path().to_string_lossy()])?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("no-such-backend"), "got `{stderr}`");
+    Ok(())
+}

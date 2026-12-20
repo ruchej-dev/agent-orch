@@ -1,0 +1,403 @@
+//! The JSONL wire protocol served on the supervisor's local Unix socket (ADR 0001).
+//!
+//! Records:
+//! - request: `{"id":"c1","command":"list_streams", ...fields}`
+//! - response: `{"type":"response","id":"c1","ok":true,"result":{...}}` or `"ok":false,"error":"..."`
+//! - pushed event: `{"type":"event","kind":"agent","stream":"dev","seq":3,"event":{...}}`
+//!
+//! The protocol is deliberately shaped like a network protocol (`id` correlation, stream keys and
+//! sequence numbers) so a later client on another transport is the same protocol, not a rewrite.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use orch_core::json::Json;
+use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
+
+use crate::runtime::{LoggedEvent, StreamView};
+use crate::supervisor::SupervisorEvent;
+
+/// A protocol record did not match the schema, in a sentence a reader can act on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtocolError(pub String);
+
+impl ProtocolError {
+    /// Wraps a sentence describing the wrong field or record.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl fmt::Display for ProtocolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProtocolError {}
+
+/// Builds a successful response carrying `result`.
+pub fn ok_response(id: Option<&str>, result: Json) -> Json {
+    Json::object(vec![
+        ("type", Json::string("response")),
+        ("id", id.map(Json::string).unwrap_or(Json::Null)),
+        ("ok", Json::Bool(true)),
+        ("result", result),
+    ])
+}
+
+/// Builds a failed response carrying a readable `error`.
+pub fn error_response(id: Option<&str>, error: &str) -> Json {
+    Json::object(vec![
+        ("type", Json::string("response")),
+        ("id", id.map(Json::string).unwrap_or(Json::Null)),
+        ("ok", Json::Bool(false)),
+        ("error", Json::string(error)),
+    ])
+}
+
+/// Serializes a provider/model profile.
+pub fn model_to_json(model: &ModelChoice) -> Json {
+    Json::object(vec![
+        ("provider", model.provider.as_deref().map(Json::string).unwrap_or(Json::Null)),
+        ("model", Json::string(model.model.clone())),
+    ])
+}
+
+/// Parses a provider/model profile.
+pub fn model_from_json(json: &Json) -> Result<ModelChoice, ProtocolError> {
+    let Some(fields) = json.as_object() else {
+        return Err(ProtocolError::new(format!("`model` must be an object, found {}", json.kind())));
+    };
+    let mut provider = None;
+    let mut model = None;
+    for (name, value) in fields {
+        match name.as_str() {
+            "provider" => match value {
+                Json::Null => provider = None,
+                Json::String(text) => provider = Some(text.clone()),
+                other => {
+                    return Err(ProtocolError::new(format!(
+                        "`model.provider` must be a string or null, found {}",
+                        other.kind()
+                    )));
+                }
+            },
+            "model" => match value {
+                Json::String(text) => model = Some(text.clone()),
+                other => {
+                    return Err(ProtocolError::new(format!("`model.model` must be a string, found {}", other.kind())));
+                }
+            },
+            other => {
+                return Err(ProtocolError::new(format!(
+                    "unknown field `{other}` in `model` (allowed: model, provider)"
+                )));
+            }
+        }
+    }
+    let model = model.ok_or_else(|| ProtocolError::new("`model` is missing `model`"))?;
+    Ok(ModelChoice { provider, model })
+}
+
+/// Serializes one stream record for `list_streams` responses.
+pub fn stream_view_to_json(view: &StreamView) -> Json {
+    Json::object(vec![
+        ("key", Json::string(view.key.as_str())),
+        ("workdir", Json::string(view.workdir.to_string_lossy().into_owned())),
+        ("label", view.label.as_deref().map(Json::string).unwrap_or(Json::Null)),
+        ("backend", Json::string(view.backend.clone())),
+        ("model", model_to_json(&view.model)),
+        ("status", Json::string(view.status.word())),
+        ("exit_code", view.exit_code.map(|code| Json::integer(i64::from(code))).unwrap_or(Json::Null)),
+        ("pending_prompts", Json::integer(i64::try_from(view.pending_prompts).unwrap_or(i64::MAX))),
+        ("open_permissions", Json::array(view.open_permissions.iter().map(permission_request_to_json).collect())),
+    ])
+}
+
+/// Parses a stream record from a `list_streams` response.
+pub fn stream_view_from_json(json: &Json) -> Result<StreamView, ProtocolError> {
+    let key_text = required_str(json, "key")?;
+    let key = StreamKey::new(key_text)
+        .map_err(|error| ProtocolError::new(format!("stream record has an invalid `key`: {error}")))?;
+    let workdir = PathBuf::from(required_str(json, "workdir")?);
+    let label = optional_str(json, "label")?;
+    let backend = required_str(json, "backend")?.to_owned();
+    let model_json = json.get("model").ok_or_else(|| ProtocolError::new("stream record is missing `model`"))?;
+    let model = model_from_json(model_json)?;
+    let status_word = required_str(json, "status")?;
+    let status = status_from_word(status_word)
+        .ok_or_else(|| ProtocolError::new(format!("unknown stream status `{status_word}`")))?;
+    let exit_code = match json.get("exit_code") {
+        Some(Json::Null) | None => None,
+        Some(value) => {
+            let code = value.as_i64().ok_or_else(|| ProtocolError::new("`exit_code` must be an integer or null"))?;
+            Some(i32::try_from(code).map_err(|_| ProtocolError::new("`exit_code` is out of range for i32"))?)
+        }
+    };
+    let pending_prompts = match json.get("pending_prompts") {
+        Some(value) => {
+            usize::try_from(value.as_i64().ok_or_else(|| ProtocolError::new("`pending_prompts` must be an integer"))?)
+                .map_err(|_| ProtocolError::new("`pending_prompts` must not be negative"))?
+        }
+        None => 0,
+    };
+    let open_permissions = match json.get("open_permissions") {
+        Some(Json::Array(items)) => items.iter().map(permission_request_from_json).collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(ProtocolError::new("`open_permissions` must be an array")),
+        None => Vec::new(),
+    };
+    Ok(StreamView { key, workdir, label, backend, model, status, exit_code, pending_prompts, open_permissions })
+}
+
+/// Serializes a logged agent event with its stream sequence number.
+pub fn logged_event_to_json(logged: &LoggedEvent) -> Json {
+    Json::object(vec![
+        ("seq", Json::integer(i64::try_from(logged.seq).unwrap_or(i64::MAX))),
+        ("event", agent_event_to_json(&logged.event)),
+    ])
+}
+
+/// Parses a logged agent event.
+pub fn logged_event_from_json(json: &Json) -> Result<LoggedEvent, ProtocolError> {
+    let seq = json
+        .get("seq")
+        .and_then(Json::as_i64)
+        .and_then(|value| u64::try_from(value).ok())
+        .ok_or_else(|| ProtocolError::new("logged event needs a non-negative integer `seq`"))?;
+    let event_json = json.get("event").ok_or_else(|| ProtocolError::new("logged event is missing `event`"))?;
+    Ok(LoggedEvent { seq, event: agent_event_from_json(event_json)? })
+}
+
+/// Serializes one permission request.
+pub fn permission_request_to_json(request: &PermissionRequest) -> Json {
+    Json::object(vec![
+        ("id", Json::string(request.id.clone())),
+        ("title", Json::string(request.title.clone())),
+        ("detail", Json::string(request.detail.clone())),
+        ("options", Json::array(request.options.iter().cloned().map(Json::string).collect())),
+    ])
+}
+
+/// Parses one permission request.
+pub fn permission_request_from_json(json: &Json) -> Result<PermissionRequest, ProtocolError> {
+    let id = required_str(json, "id")?.to_owned();
+    let title = required_str(json, "title")?.to_owned();
+    let detail = required_str(json, "detail")?.to_owned();
+    let options = match json.get("options") {
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| ProtocolError::new("every permission option must be a string"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(ProtocolError::new("`options` must be an array of strings")),
+        None => return Err(ProtocolError::new("permission request is missing `options`")),
+    };
+    Ok(PermissionRequest { id, title, detail, options })
+}
+
+/// Serializes a normalised agent event for agent pushes and `get_log`.
+pub fn agent_event_to_json(event: &AgentEvent) -> Json {
+    match event {
+        AgentEvent::Started { detail } => {
+            Json::object(vec![("type", Json::string("started")), ("detail", Json::string(detail.clone()))])
+        }
+        AgentEvent::Message { text } => {
+            Json::object(vec![("type", Json::string("message")), ("text", Json::string(text.clone()))])
+        }
+        AgentEvent::ToolCall { name, summary } => Json::object(vec![
+            ("type", Json::string("tool_call")),
+            ("name", Json::string(name.clone())),
+            ("summary", Json::string(summary.clone())),
+        ]),
+        AgentEvent::ToolResult { name, ok, summary } => Json::object(vec![
+            ("type", Json::string("tool_result")),
+            ("name", Json::string(name.clone())),
+            ("ok", Json::Bool(*ok)),
+            ("summary", Json::string(summary.clone())),
+        ]),
+        AgentEvent::Permission(request) => {
+            let mut fields = vec![("type".to_owned(), Json::string("permission"))];
+            if let Json::Object(inner) = permission_request_to_json(request) {
+                fields.extend(inner);
+            }
+            Json::Object(fields)
+        }
+        AgentEvent::TurnEnded => Json::object(vec![("type", Json::string("turn_ended"))]),
+        AgentEvent::Failed { message } => {
+            Json::object(vec![("type", Json::string("failed")), ("message", Json::string(message.clone()))])
+        }
+        AgentEvent::Exited { code } => Json::object(vec![
+            ("type", Json::string("exited")),
+            ("code", code.map(|value| Json::integer(i64::from(value))).unwrap_or(Json::Null)),
+        ]),
+    }
+}
+
+/// Parses a normalised agent event.
+pub fn agent_event_from_json(json: &Json) -> Result<AgentEvent, ProtocolError> {
+    let kind = required_str(json, "type")?;
+    match kind {
+        "started" => Ok(AgentEvent::Started { detail: required_str(json, "detail")?.to_owned() }),
+        "message" => Ok(AgentEvent::Message { text: required_str(json, "text")?.to_owned() }),
+        "tool_call" => Ok(AgentEvent::ToolCall {
+            name: required_str(json, "name")?.to_owned(),
+            summary: required_str(json, "summary")?.to_owned(),
+        }),
+        "tool_result" => Ok(AgentEvent::ToolResult {
+            name: required_str(json, "name")?.to_owned(),
+            ok: json
+                .get("ok")
+                .and_then(Json::as_bool)
+                .ok_or_else(|| ProtocolError::new("`tool_result` needs a boolean `ok`"))?,
+            summary: required_str(json, "summary")?.to_owned(),
+        }),
+        "permission" => Ok(AgentEvent::Permission(permission_request_from_json(json)?)),
+        "turn_ended" => Ok(AgentEvent::TurnEnded),
+        "failed" => Ok(AgentEvent::Failed { message: required_str(json, "message")?.to_owned() }),
+        "exited" => {
+            let code = match json.get("code") {
+                Some(Json::Null) | None => None,
+                Some(value) => {
+                    let raw =
+                        value.as_i64().ok_or_else(|| ProtocolError::new("`exited.code` must be an integer or null"))?;
+                    Some(i32::try_from(raw).map_err(|_| ProtocolError::new("`exited.code` is out of range for i32"))?)
+                }
+            };
+            Ok(AgentEvent::Exited { code })
+        }
+        other => Err(ProtocolError::new(format!("unknown agent event type `{other}`"))),
+    }
+}
+
+/// Serializes a supervisor report as a pushed event record.
+pub fn supervisor_event_to_json(event: &SupervisorEvent) -> Json {
+    match event {
+        SupervisorEvent::StreamAdded { key } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("stream_added")),
+            ("stream", Json::string(key.as_str())),
+        ]),
+        SupervisorEvent::StatusChanged { key, status } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("status")),
+            ("stream", Json::string(key.as_str())),
+            ("status", Json::string(status.word())),
+        ]),
+        SupervisorEvent::Agent { key, seq, event } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("agent")),
+            ("stream", Json::string(key.as_str())),
+            ("seq", Json::integer(i64::try_from(*seq).unwrap_or(i64::MAX))),
+            ("event", agent_event_to_json(event)),
+        ]),
+        SupervisorEvent::ModelChanged { key, model } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("model")),
+            ("stream", Json::string(key.as_str())),
+            ("model", model_to_json(model)),
+        ]),
+        SupervisorEvent::PermissionAnswered { key, answer } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("permission_answered")),
+            ("stream", Json::string(key.as_str())),
+            ("request_id", Json::string(answer.request_id.clone())),
+            ("choice", Json::string(answer.choice.clone())),
+        ]),
+        SupervisorEvent::Restarted { key } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("restarted")),
+            ("stream", Json::string(key.as_str())),
+        ]),
+    }
+}
+
+/// Parses a permission answer from an `answer_permission` request.
+pub fn permission_answer_from_json(json: &Json) -> Result<PermissionAnswer, ProtocolError> {
+    Ok(PermissionAnswer {
+        request_id: required_str(json, "request_id")?.to_owned(),
+        choice: required_str(json, "choice")?.to_owned(),
+    })
+}
+
+fn required_str<'a>(json: &'a Json, field: &str) -> Result<&'a str, ProtocolError> {
+    json.get(field).and_then(Json::as_str).ok_or_else(|| ProtocolError::new(format!("missing string `{field}`")))
+}
+
+fn optional_str(json: &Json, field: &str) -> Result<Option<String>, ProtocolError> {
+    match json.get(field) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(text)) => Ok(Some(text.clone())),
+        Some(other) => Err(ProtocolError::new(format!("`{field}` must be a string or null, found {}", other.kind()))),
+    }
+}
+
+fn status_from_word(word: &str) -> Option<Status> {
+    match word {
+        "idle" => Some(Status::Idle),
+        "working" => Some(Status::Working),
+        "waiting" => Some(Status::WaitingForPermission),
+        "crashed" => Some(Status::Crashed),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_events_round_trip_through_json() -> Result<(), ProtocolError> {
+        let events = vec![
+            AgentEvent::Started { detail: "pid 1".to_owned() },
+            AgentEvent::Message { text: "hi\n".to_owned() },
+            AgentEvent::ToolCall { name: "read".to_owned(), summary: "a.rs".to_owned() },
+            AgentEvent::ToolResult { name: "read".to_owned(), ok: false, summary: "denied".to_owned() },
+            AgentEvent::Permission(PermissionRequest {
+                id: "r1".to_owned(),
+                title: "Run?".to_owned(),
+                detail: "ls".to_owned(),
+                options: vec!["Allow".to_owned(), "Deny".to_owned()],
+            }),
+            AgentEvent::TurnEnded,
+            AgentEvent::Failed { message: "boom".to_owned() },
+            AgentEvent::Exited { code: Some(7) },
+            AgentEvent::Exited { code: None },
+        ];
+        for event in events {
+            let json = agent_event_to_json(&event);
+            let text = json.to_json_string();
+            let reparsed = Json::parse(&text).map_err(|error| ProtocolError::new(error.0))?;
+            assert_eq!(agent_event_from_json(&reparsed)?, event);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_stream_record_round_trips_through_json() -> Result<(), ProtocolError> {
+        let view = StreamView {
+            key: StreamKey::new("dev").map_err(|error| ProtocolError::new(error.0))?,
+            workdir: PathBuf::from("/tmp/dev"),
+            label: Some("development".to_owned()),
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Crashed,
+            exit_code: Some(17),
+            pending_prompts: 2,
+            open_permissions: vec![PermissionRequest {
+                id: "r1".to_owned(),
+                title: "Run?".to_owned(),
+                detail: "ls".to_owned(),
+                options: vec!["Allow".to_owned()],
+            }],
+        };
+        let json = stream_view_to_json(&view);
+        let text = json.to_json_string();
+        let reparsed = Json::parse(&text).map_err(|error| ProtocolError::new(error.0))?;
+        assert_eq!(stream_view_from_json(&reparsed)?, view);
+        Ok(())
+    }
+}

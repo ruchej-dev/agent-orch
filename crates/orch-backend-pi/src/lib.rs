@@ -14,7 +14,6 @@
     clippy::unreachable
 )]
 
-mod jsonl;
 mod pi;
 
 pub use pi::PiRpc;

@@ -16,7 +16,7 @@ use orch_backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSp
 use orch_core::json::Json;
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest};
 
-use crate::jsonl::JsonlReader;
+use orch_core::jsonl::JsonlReader;
 
 type Writer = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 type Dialogs = Arc<Mutex<HashMap<String, DialogKind>>>;
@@ -46,6 +46,10 @@ impl Default for PiRpc {
 }
 
 impl AgentBackend for PiRpc {
+    fn name(&self) -> &'static str {
+        "pi"
+    }
+
     fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError> {
         let mut command = Command::new(&self.program);
         command.current_dir(&spec.workdir);

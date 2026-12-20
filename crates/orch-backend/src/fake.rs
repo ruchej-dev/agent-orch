@@ -59,6 +59,10 @@ impl FakeBackend {
 }
 
 impl AgentBackend for FakeBackend {
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+
     fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError> {
         {
             let mut guard = lock(&self.shared);
