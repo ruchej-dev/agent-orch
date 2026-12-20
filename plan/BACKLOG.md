@@ -19,7 +19,13 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **D2** A stream survives a supervisor restart: its record and log are on disk, and the stream reattaches or relaunches its agent
+
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **D2** A stream survives a supervisor restart: its record and log are on disk, and the stream reattaches or relaunches its agent
   Why: Closing the console must not kill the agents, and restarting the supervisor (an update,
    a crash) must not lose which streams existed, what they were doing or the permission
    decisions already made (ADR 0001).
@@ -33,13 +39,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    records which pi mode does which; a decision from the permission journal survives the
    restart; a missing workdir is a named error while the other streams work; cargo test and
    cargo xtask plan are green.
-  `files: crates,app/src/main.rs,PROJECT.md`
+  `files: crates,app/src/main.rs,PROJECT.md` — `cede642`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **B1** orch tui is the terminal console: streams on one side, the selected stream's log and chat, the permission inbox and the model switch
   Why: The owner's window: one place to watch every agent, talk to each and answer every
    request instead of switching terminals.
