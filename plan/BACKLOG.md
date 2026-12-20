@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X3** Model picker scrolls to keep the selection visible
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X3** Model picker scrolls to keep the selection visible
   Why: The model picker lists every model in a fixed overlay without a window: moving the
    cursor past the visible rows leaves the selection off-screen and the list cannot be
    scrolled.
@@ -30,13 +35,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: A catalog longer than the picker window scrolls with the selection, the title shows
    cursor/total, PgDn/PgUp/Home/End move without losing the selection, tests render a long
    catalog, and README and man page name the keys.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+  `files: app/src/tui.rs,README.md,man/man1/orch.1` — `fe28f6c`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **X2** TUI prompt input wraps and accepts multiple lines
   Why: The prompt input is a single fixed 3-line field: long text is clipped horizontally and a
    prompt cannot contain line breaks, so the owner cannot see or write a multi-line
