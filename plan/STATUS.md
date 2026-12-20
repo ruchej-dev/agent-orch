@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=C1 state=doing base=f3fe176 updated=2026-12-20
+STATE: milestone=M1 phase=A task=D1 state=idle base=cd6587d updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,8 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-C1 is next: A stream's model and provider are its config profile
+D1 is next: The chief agent watches all streams through supervisor commands exposed as MCP tools,
+read-only first, and acts only after confirmation
 
 ## Index
 

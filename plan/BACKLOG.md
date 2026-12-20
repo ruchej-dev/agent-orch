@@ -19,19 +19,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **C1** A stream's model and provider are its config profile: any backend model can be chosen per stream, switched at run time
-  Why: The owner has one provider today and wants any model or provider later without code
-   changes.
-  Shape: A stream profile in the config carries backend, provider and model; the supervisor
-   passes provider/model at launch and on set_model; the backend exposes the available models
-   (pi: get_available_models) and names its providers; a model change is refused with the
-   backend's reason and never silently keeps the old one; unknown provider or model is a config
-   error naming the stream.
-  Done: Two streams configured with different providers/models run side by side; orch prompt
-   plus a model switch takes effect on the next turn; an unavailable model is refused with its
-   reason; the profile round-trips in the config file and a missing optional provider is valid;
-   cargo test and cargo xtask plan are green.
-  `files: crates,app/src/main.rs,PROJECT.md`
 - `[ ]` **D1** The chief agent watches all streams through supervisor commands exposed as MCP tools, read-only first, and acts only after confirmation
   Why: The owner's end goal: a chief agent that follows the process, the queue and the helpers
    while never having a private path into a stream.
@@ -82,6 +69,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Next
 
 ## Done
+- `[x]` **C1** A stream's model and provider are its config profile: any backend model can be chosen per stream, switched at run time
+  Why: The owner has one provider today and wants any model or provider later without code
+   changes.
+  Shape: A stream profile in the config carries backend, provider and model; the supervisor
+   passes provider/model at launch and on set_model; the backend exposes the available models
+   (pi: get_available_models) and names its providers; a model change is refused with the
+   backend's reason and never silently keeps the old one; unknown provider or model is a config
+   error naming the stream.
+  Done: Two streams configured with different providers/models run side by side; orch prompt
+   plus a model switch takes effect on the next turn; an unavailable model is refused with its
+   reason; the profile round-trips in the config file and a missing optional provider is valid;
+   cargo test and cargo xtask plan are green.
+  `files: crates,app/src/main.rs,PROJECT.md` — `cd6587d`
+
 - `[x]` **A4** Every permission question from every agent lands in one supervisor queue, and an answer is validated and journaled before the agent is unblocked
   Why: One inbox replaces approval dialogs scattered across terminals, and one audited answer
    path is what the chief agent will also use (ADR 0003).
