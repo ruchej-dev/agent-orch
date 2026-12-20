@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B4** Highlight the focused TUI pane on Tab
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **B4** Highlight the focused TUI pane on Tab
   Why: Pressing Tab moves focus between streams, log and permissions, but only the small banner
    text changes, so the owner cannot see which pane is active.
   Shape: Give the focused pane a bright bold yellow border and a star title marker (* Streams,
@@ -29,13 +34,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: The focused pane border and title marker change on every Tab, the driven snapshot
    asserts streams/log/permissions titles switch focus, README describes it, cargo test and
    cargo xtask plan are green.
-  `files: app/src,README.md`
+  `files: app/src,README.md` — `9fb40a8`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **B3** Show a permission request popup with the full question and options
   Why: A waiting permission request is easy to miss in the inbox line and long
    questions/options are clipped, so the owner did not see what was asked or what to press.
