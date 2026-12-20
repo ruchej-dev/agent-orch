@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **C7** Show image paths in the log and open them on click
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **C7** Show image paths in the log and open them on click
   Why: When an agent reads an image, pi shows the image attachment; the Orch console drops the
    image block and the owner cannot tell which image was read or open it.
   Shape: Add AgentEvent::Image { path } from pi tool_execution_end image results using the path
@@ -31,13 +36,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    summary; protocol, logs and TUI show the image path line highlighted; clicking the path
    opens it with the system opener; tests cover pi path extraction, protocol round-trip, TUI
    hitbox click and snapshot line; cargo test and cargo xtask plan are green.
-  `files: crates,app/src`
+  `files: crates,app/src` — `82639b5`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **B7** Add a --system-colors flag for the TUI palette
   Why: The owner wants the current truecolor palette as the default but also a flag to follow
    the terminal theme ANSI colors.
