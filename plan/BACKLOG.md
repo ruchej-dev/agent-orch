@@ -20,6 +20,21 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X10** Show per-stream agent CPU and memory usage
+  Why: The console and status show token usage and model but nothing about the resources each
+   stream's agent process consumes, so the owner cannot see which stream is loading the CPU or
+   using memory.
+  Shape: Expose the backend session process id, sample the agent process tree from Linux /proc
+   (RSS memory and CPU ticks) in the supervisor on a short interval, keep ResourceUsage on
+   StreamView, push resources events to subscribers, show CPU and RAM for the selected stream
+   in the TUI metrics line and in orch status.
+  Done: A backend session reports its process id, the supervisor samples process-tree memory
+   and CPU percent periodically (gracefully absent off Linux), StreamView/protocol carry
+   resources and resources events reach clients, the TUI and orch status show memory/CPU when
+   available, tests cover the sampler, protocol round trip, supervisor push and TUI render, and
+   docs/CHANGELOG mention it.
+  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1`
+
 ## Bugs
 
 ## Next

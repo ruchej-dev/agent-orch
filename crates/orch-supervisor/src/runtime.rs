@@ -2,10 +2,12 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::time::Instant;
 
-use orch_core::{AgentEvent, ModelChoice, PermissionRequest, Status, StreamKey, UsageSummary};
+use orch_core::{AgentEvent, ModelChoice, PermissionRequest, ResourceUsage, Status, StreamKey, UsageSummary};
 
 use crate::config::StreamSpec;
+use crate::resources::ResourceSampler;
 use orch_backend::AgentSession;
 
 /// One agent event as the supervisor logged it, with the stream's sequence number.
@@ -69,6 +71,8 @@ pub struct StreamView {
     pub open_permissions: Vec<PermissionRequest>,
     /// Accumulated token/cache/cost/context usage of the stream's session.
     pub usage: UsageSummary,
+    /// Latest CPU and memory sample of the stream's process tree, when the backend reports a pid.
+    pub resources: Option<ResourceUsage>,
 }
 
 /// The live state of one stream owned by the supervisor.
@@ -79,6 +83,8 @@ pub(crate) struct StreamRuntime {
     pub(crate) resume_token: Option<String>,
     pub(crate) session: Option<Box<dyn AgentSession>>,
     pub(crate) usage: UsageSummary,
+    pub(crate) resources: Option<ResourceUsage>,
+    pub(crate) sampler: ResourceSampler,
     pub(crate) events: EventRing,
     next_seq: u64,
     pending_prompts: VecDeque<String>,
@@ -96,6 +102,8 @@ impl StreamRuntime {
             resume_token: None,
             session: None,
             usage: UsageSummary::default(),
+            resources: None,
+            sampler: ResourceSampler::default(),
             events: EventRing::new(ring_capacity),
             next_seq: 0,
             pending_prompts: VecDeque::new(),
@@ -249,6 +257,14 @@ impl StreamRuntime {
             pending_prompts: self.pending_prompts.len(),
             open_permissions: self.open_permissions.clone(),
             usage: self.usage.clone(),
+            resources: self.resources,
         }
+    }
+
+    pub(crate) fn sample_resources(&mut self, now: Instant) -> Option<ResourceUsage> {
+        let pid = self.session.as_ref().and_then(|session| session.process_id());
+        let usage = self.sampler.sample(pid, now);
+        self.resources = usage;
+        usage
     }
 }

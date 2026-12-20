@@ -8,12 +8,13 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec, ModelCatalog, ToolServer};
-use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
+use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, ResourceUsage, Status, StreamKey};
 
 use crate::config::{StreamSpec, WorkspaceConfig};
 use crate::journal::Journal;
@@ -54,6 +55,8 @@ pub struct SupervisorConfig {
     pub tool_server: Option<ToolServer>,
     /// Role/system instructions handed to the chief stream's backend launch.
     pub chief_instructions: Option<String>,
+    /// How often the supervisor samples each stream's CPU and memory.
+    pub resource_sample_interval: Duration,
 }
 
 impl Default for SupervisorConfig {
@@ -65,6 +68,7 @@ impl Default for SupervisorConfig {
             chief: None,
             tool_server: None,
             chief_instructions: None,
+            resource_sample_interval: Duration::from_secs(1),
         }
     }
 }
@@ -160,6 +164,13 @@ pub enum SupervisorEvent {
         from: String,
         /// The notice text.
         message: String,
+    },
+    /// A stream's latest CPU and memory sample changed.
+    ResourcesChanged {
+        /// The stream whose process tree was sampled.
+        key: StreamKey,
+        /// The latest sample, or `None` when the process has no readable statistics.
+        resources: Option<ResourceUsage>,
     },
 }
 
@@ -452,7 +463,15 @@ fn wrong_reply(command: &str, response: &Response) -> SupervisorError {
 }
 
 fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: SupervisorConfig, loaded: Vec<LoadedStream>) {
-    let SupervisorConfig { event_ring, journal, state_dir, chief, tool_server, chief_instructions } = config;
+    let SupervisorConfig {
+        event_ring,
+        journal,
+        state_dir,
+        chief,
+        tool_server,
+        chief_instructions,
+        resource_sample_interval,
+    } = config;
     let mut streams = HashMap::new();
     let mut order = Vec::new();
     for item in loaded {
@@ -482,14 +501,16 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         order,
         subscribers: Vec::new(),
     };
-    while let Ok(message) = receiver.recv() {
-        match message {
-            Message::Command { command, reply } => {
+    loop {
+        match receiver.recv_timeout(resource_sample_interval) {
+            Ok(Message::Command { command, reply }) => {
                 let result = state.handle_command(command);
                 let _ = reply.send(result);
             }
-            Message::BackendEvent { key, event } => state.handle_backend_event(&key, event),
-            Message::Shutdown => break,
+            Ok(Message::BackendEvent { key, event }) => state.handle_backend_event(&key, event),
+            Ok(Message::Shutdown) => break,
+            Err(RecvTimeoutError::Timeout) => state.sample_resources(),
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     state.shutdown_sessions();
@@ -760,6 +781,25 @@ impl LoopState {
             return Err(SupervisorError::new(format!("stream `{key}` refused the terminal command: {}", error.0)));
         }
         Ok(())
+    }
+
+    fn sample_resources(&mut self) {
+        let now = Instant::now();
+        let order = self.order.clone();
+        let mut changed = Vec::new();
+        for key in &order {
+            let Some(runtime) = self.streams.get_mut(key) else {
+                continue;
+            };
+            let before = runtime.resources;
+            let after = runtime.sample_resources(now);
+            if after != before {
+                changed.push((key.clone(), after));
+            }
+        }
+        for (key, resources) in changed {
+            broadcast(&mut self.subscribers, SupervisorEvent::ResourcesChanged { key, resources });
+        }
     }
 
     fn persist_record(&self, key: &StreamKey) {

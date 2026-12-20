@@ -133,8 +133,15 @@ impl AgentBackend for PiRpc {
             child.wait().ok().and_then(|status| status.code())
         });
         let detail = format!("pi rpc pid {pid}");
-        let mut session =
-            PiSession::start(Box::new(stdout), Box::new(stdin), events, detail, wait_exit, spec.workdir.clone())?;
+        let mut session = PiSession::start(
+            Box::new(stdout),
+            Box::new(stdin),
+            events,
+            detail,
+            wait_exit,
+            spec.workdir.clone(),
+            Some(pid),
+        )?;
         let state = session.query_state();
         session.session_id = state.session_id;
         if state.context_window.is_some() {
@@ -173,6 +180,7 @@ struct PiSession {
     state: PiThreadState,
     next_id: Arc<AtomicU64>,
     session_id: Option<String>,
+    pid: Option<u32>,
     reader: Option<JoinHandle<()>>,
 }
 
@@ -190,6 +198,7 @@ impl PiSession {
         detail: String,
         wait_exit: ExitWaiter,
         workdir: PathBuf,
+        pid: Option<u32>,
     ) -> Result<Self, BackendError> {
         let writer: Writer = Arc::new(Mutex::new(Some(writer)));
         let dialogs: Dialogs = Arc::new(Mutex::new(HashMap::new()));
@@ -212,7 +221,7 @@ impl PiSession {
                 run_reader(&mut reader, &thread_writer, &thread_dialogs, &thread_state, events, detail, wait_exit);
             })
             .map_err(|error| BackendError::new(format!("cannot start the pi reader thread: {error}")))?;
-        Ok(Self { writer, dialogs, state, next_id, session_id: None, reader: Some(handle) })
+        Ok(Self { writer, dialogs, state, next_id, session_id: None, pid, reader: Some(handle) })
     }
 
     fn command_id(&self) -> String {
@@ -401,6 +410,10 @@ impl AgentSession for PiSession {
 
     fn session_token(&self) -> Option<String> {
         self.session_id.clone()
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        self.pid
     }
 
     fn shutdown(&mut self) -> Result<(), BackendError> {
@@ -1118,6 +1131,7 @@ mod tests {
                 "pi rpc fixture".to_owned(),
                 Box::new(|| Some(7)),
                 std::env::temp_dir(),
+                None,
             )
             .expect("test session starts");
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));

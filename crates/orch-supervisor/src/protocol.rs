@@ -14,7 +14,8 @@ use std::path::PathBuf;
 use orch_backend::ModelCatalog;
 use orch_core::json::Json;
 use orch_core::{
-    AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey, UsageSummary,
+    AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, ResourceUsage, Status, StreamKey,
+    UsageSummary,
 };
 
 use crate::runtime::{LoggedEvent, StreamView};
@@ -270,7 +271,38 @@ pub fn stream_view_to_json(view: &StreamView) -> Json {
         ("pending_prompts", Json::integer(i64::try_from(view.pending_prompts).unwrap_or(i64::MAX))),
         ("open_permissions", Json::array(view.open_permissions.iter().map(permission_request_to_json).collect())),
         ("usage", usage_summary_to_json(&view.usage)),
+        ("resources", view.resources.map(|usage| resource_usage_to_json(&usage)).unwrap_or(Json::Null)),
     ])
+}
+
+/// Serializes one stream's CPU and memory sample.
+pub fn resource_usage_to_json(usage: &ResourceUsage) -> Json {
+    Json::object(vec![
+        ("memory_bytes", Json::integer(i64::try_from(usage.memory_bytes).unwrap_or(i64::MAX))),
+        ("cpu_tenths", usage.cpu_tenths.map(|value| Json::integer(i64::from(value))).unwrap_or(Json::Null)),
+    ])
+}
+
+/// Parses one stream's CPU and memory sample.
+pub fn resource_usage_from_json(json: &Json) -> Result<ResourceUsage, ProtocolError> {
+    let memory_bytes = json
+        .get("memory_bytes")
+        .and_then(Json::as_i64)
+        .and_then(|value| u64::try_from(value).ok())
+        .ok_or_else(|| ProtocolError::new("`resources.memory_bytes` must be a non-negative integer"))?;
+    let cpu_tenths = match json.get("cpu_tenths") {
+        None | Some(Json::Null) => None,
+        Some(value) => {
+            let raw = value
+                .as_i64()
+                .ok_or_else(|| ProtocolError::new("`resources.cpu_tenths` must be a non-negative integer or null"))?;
+            Some(
+                u32::try_from(raw)
+                    .map_err(|_| ProtocolError::new("`resources.cpu_tenths` must be a non-negative integer"))?,
+            )
+        }
+    };
+    Ok(ResourceUsage { memory_bytes, cpu_tenths })
 }
 
 /// Parses a stream record from a `list_streams` response.
@@ -309,7 +341,23 @@ pub fn stream_view_from_json(json: &Json) -> Result<StreamView, ProtocolError> {
         Some(value) => usage_summary_from_json(value)?,
         None => UsageSummary::default(),
     };
-    Ok(StreamView { key, workdir, label, backend, model, status, exit_code, pending_prompts, open_permissions, usage })
+    let resources = match json.get("resources") {
+        None | Some(Json::Null) => None,
+        Some(value) => Some(resource_usage_from_json(value)?),
+    };
+    Ok(StreamView {
+        key,
+        workdir,
+        label,
+        backend,
+        model,
+        status,
+        exit_code,
+        pending_prompts,
+        open_permissions,
+        usage,
+        resources,
+    })
 }
 
 /// Serializes a logged agent event with its stream sequence number.
@@ -556,6 +604,12 @@ pub fn supervisor_event_to_json(event: &SupervisorEvent) -> Json {
             ("from", Json::string(from.clone())),
             ("message", Json::string(message.clone())),
         ]),
+        SupervisorEvent::ResourcesChanged { key, resources } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("resources")),
+            ("stream", Json::string(key.as_str())),
+            ("resources", resources.as_ref().map(resource_usage_to_json).unwrap_or(Json::Null)),
+        ]),
     }
 }
 
@@ -619,6 +673,9 @@ mod tests {
                 auto_compact: Some(true),
             }),
             AgentEvent::Image { path: "/tmp/shot.png".to_owned() },
+            AgentEvent::Command { command: "ls".to_owned(), exclude_from_context: false },
+            AgentEvent::CommandOutput { text: "a b".to_owned() },
+            AgentEvent::CommandFinished { exit_code: Some(2), cancelled: false },
             AgentEvent::Failed { message: "boom".to_owned() },
             AgentEvent::Exited { code: Some(7) },
             AgentEvent::Exited { code: None },
@@ -660,6 +717,7 @@ mod tests {
                 auto_compact: true,
                 cache_hit_tenths: Some(900),
             },
+            resources: Some(ResourceUsage { memory_bytes: 128 * 1024 * 1024, cpu_tenths: Some(125) }),
         };
         let json = stream_view_to_json(&view);
         let text = json.to_json_string();

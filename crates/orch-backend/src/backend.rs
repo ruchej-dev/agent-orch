@@ -97,6 +97,10 @@ pub trait AgentSession: Send {
     fn session_token(&self) -> Option<String> {
         None
     }
+    /// The agent process id the supervisor can sample CPU and memory for, when the backend has one.
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
     /// Releases the agent process; called when the supervisor shuts down.
     fn shutdown(&mut self) -> Result<(), BackendError>;
 }

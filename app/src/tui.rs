@@ -23,9 +23,10 @@ use crossterm::event::{
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
 use orch_core::json::Json;
-use orch_core::{AgentEvent, ModelChoice, Status, StreamKey, UsageSummary};
+use orch_core::{AgentEvent, ModelChoice, ResourceUsage, Status, StreamKey, UsageSummary};
 use orch_supervisor::protocol::{
-    logged_event_from_json, model_catalog_from_json, model_from_json, open_permission_from_json, stream_view_from_json,
+    logged_event_from_json, model_catalog_from_json, model_from_json, open_permission_from_json,
+    resource_usage_from_json, stream_view_from_json,
 };
 use orch_supervisor::{LoggedEvent, OpenPermission, SocketClient, StreamView};
 use ratatui::Frame;
@@ -839,6 +840,15 @@ impl TuiApp {
                     view.status = status;
                 }
                 self.last_activity.insert(key, format!("status {word}"));
+            }
+            "resources" => {
+                let resources = match record.get("resources") {
+                    None | Some(Json::Null) => None,
+                    Some(value) => resource_usage_from_json(value).ok(),
+                };
+                if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
+                    view.resources = resources;
+                }
             }
             "agent" => {
                 let Ok(logged) = logged_event_from_json(record) else {
@@ -2037,8 +2047,17 @@ impl TuiApp {
                     }
                     None => vec![Span::styled("no stream selected", Style::default().fg(self.palette.muted))],
                 };
-                let metrics =
-                    self.streams.get(self.selected).map(|view| format_usage_summary(&view.usage)).unwrap_or_default();
+                let metrics = match self.streams.get(self.selected) {
+                    Some(view) => {
+                        let mut text = format_usage_summary(&view.usage);
+                        if let Some(resources) = view.resources {
+                            text.push_str(" · ");
+                            text.push_str(&format_resource_usage(&resources));
+                        }
+                        text
+                    }
+                    None => String::new(),
+                };
                 vec![
                     Line::styled(hint, Style::default().fg(self.palette.muted)),
                     Line::from(info),
@@ -2241,6 +2260,35 @@ fn format_tokens(count: u64) -> String {
         format!("{}.{}M", tenths / 10, tenths % 10)
     } else {
         format!("{}M", count.saturating_add(500_000) / 1_000_000)
+    }
+}
+
+fn format_resource_usage(usage: &ResourceUsage) -> String {
+    let memory = format_memory(usage.memory_bytes);
+    match usage.cpu_tenths {
+        Some(tenths) => format!("CPU {}.{}% · RAM {memory}", tenths / 10, tenths % 10),
+        None => format!("CPU … · RAM {memory}"),
+    }
+}
+
+fn format_memory(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * KB;
+    const GB: u64 = 1024 * MB;
+    if bytes >= GB {
+        let tenths = bytes.saturating_mul(10) / GB;
+        format!("{}.{}G", tenths / 10, tenths % 10)
+    } else if bytes >= MB {
+        let tenths = bytes.saturating_mul(10) / MB;
+        if tenths.is_multiple_of(10) {
+            format!("{}M", tenths / 10)
+        } else {
+            format!("{}.{}M", tenths / 10, tenths % 10)
+        }
+    } else if bytes >= KB {
+        format!("{}K", bytes / KB)
+    } else {
+        format!("{bytes}B")
     }
 }
 
@@ -3294,6 +3342,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            resources: None,
         };
         let mut app = TuiApp::new();
         app.streams = vec![view("dev"), view("chief")];
@@ -3319,6 +3368,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            resources: None,
         }];
         let _ = press(&mut app, KeyCode::Char('i'));
         app.input.insert_text("!ls -la");
@@ -3365,6 +3415,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            resources: None,
         }];
         let _ = press(&mut app, KeyCode::Char('i'));
         let _ = press(&mut app, KeyCode::Char('/'));
@@ -3457,6 +3508,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            resources: None,
         }];
         assert!(press(&mut app, KeyCode::Char('i')).is_none());
         let _ = app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
@@ -3505,6 +3557,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            resources: None,
         }];
         let _ = press(&mut app, KeyCode::Char('i'));
         app.input.insert_text("one two");
@@ -3608,6 +3661,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            resources: None,
         }];
         assert!(press(&mut app, KeyCode::Char('i')).is_none());
         let busy = snapshot(&app, 100, 20)?;
@@ -3651,6 +3705,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            resources: None,
         }];
         let long = format!("begin {}finish-marker", "word ".repeat(30));
         app.logs.insert(
@@ -3692,6 +3747,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            resources: None,
         };
         assert_eq!(latin_shortcut('о'), 'j');
         assert_eq!(latin_shortcut('л'), 'k');
@@ -3748,6 +3804,52 @@ mod tests {
     }
 
     #[test]
+    fn metrics_line_shows_cpu_and_memory_resources() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams = vec![StreamView {
+            key: dev.clone(),
+            workdir: PathBuf::from("/tmp/dev"),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+            resources: Some(ResourceUsage { memory_bytes: 128 * 1024 * 1024, cpu_tenths: Some(125) }),
+        }];
+        let snap = snapshot(&app, 110, 20)?;
+        assert!(snap.contains("CPU 12.5% · RAM 128M"), "metrics line shows CPU and RAM: {snap}");
+        app.apply_event(&Json::object(vec![
+            ("kind", Json::string("resources")),
+            ("stream", Json::string("dev")),
+            (
+                "resources",
+                Json::object(vec![
+                    ("memory_bytes", Json::integer(64 * 1024 * 1024)),
+                    ("cpu_tenths", Json::integer(50)),
+                ]),
+            ),
+        ]));
+        assert_eq!(
+            app.streams.first().and_then(|view| view.resources),
+            Some(ResourceUsage { memory_bytes: 64 * 1024 * 1024, cpu_tenths: Some(50) })
+        );
+        let updated = snapshot(&app, 110, 20)?;
+        assert!(updated.contains("CPU 5.0% · RAM 64M"), "resources event updates the metrics line: {updated}");
+        app.apply_event(&Json::object(vec![
+            ("kind", Json::string("resources")),
+            ("stream", Json::string("dev")),
+            ("resources", Json::Null),
+        ]));
+        let cleared = snapshot(&app, 110, 20)?;
+        assert!(!cleared.contains("RAM"), "a null resources event clears the resource segment: {cleared}");
+        Ok(())
+    }
+
+    #[test]
     fn select_mode_releases_mouse_capture_and_shows_a_hint() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = TuiApp::new();
         assert!(app.mouse_capture_enabled(), "image clicks capture the mouse by default");
@@ -3777,6 +3879,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            resources: None,
         }];
         assert!(press(&mut app, KeyCode::Char('n')).is_none(), "n only opens the confirmation");
         let popup = snapshot(&app, 100, 24)?;

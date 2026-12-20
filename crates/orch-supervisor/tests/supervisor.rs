@@ -152,6 +152,7 @@ fn two_streams_move_independently_through_idle_working_waiting_and_idle() -> Tes
         pending_prompts: _,
         open_permissions: _,
         usage: _,
+        resources: _,
     } = dev_view.clone();
     assert_eq!(dev_view.label.as_deref(), Some("development"));
     assert_eq!(dev_view.model, ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() });
@@ -743,5 +744,48 @@ fn wakes_queued_while_the_chief_is_busy_are_coalesced_into_one_prompt() -> TestR
         "the permission event is merged: {merged}"
     );
     assert!(merged.starts_with("[supervisor]"), "the merged prompt is a supervisor wake: {merged}");
+    Ok(())
+}
+
+#[test]
+fn samples_and_pushes_process_resources() -> TestResult {
+    let config =
+        SupervisorConfig { resource_sample_interval: Duration::from_millis(20), ..SupervisorConfig::default() };
+    let supervisor = Supervisor::with_config(config)?;
+    let (backend, control) = FakeBackend::new();
+    let dev = key("dev")?;
+    control.set_process_id(&dev, std::process::id());
+    supervisor.register_backend("fake", Box::new(backend))?;
+    let events = supervisor.subscribe()?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    let mut memory_seen = false;
+    let mut cpu_seen = false;
+    for _ in 0..100 {
+        if let Ok(SupervisorEvent::ResourcesChanged { key, resources }) = events.recv_timeout(Duration::from_millis(50))
+            && key == dev
+            && let Some(resources) = resources
+        {
+            if resources.memory_bytes > 0 {
+                memory_seen = true;
+            }
+            if resources.cpu_tenths.is_some() {
+                cpu_seen = true;
+            }
+        }
+        if let Some(resources) = supervisor.stream(&dev)?.resources {
+            if resources.memory_bytes > 0 {
+                memory_seen = true;
+            }
+            if resources.cpu_tenths.is_some() {
+                cpu_seen = true;
+            }
+        }
+        if memory_seen && cpu_seen {
+            break;
+        }
+    }
+    assert!(memory_seen, "the resources event carries the process memory");
+    assert!(cpu_seen, "a later sample carries the CPU percentage");
     Ok(())
 }

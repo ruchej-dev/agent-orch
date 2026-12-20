@@ -40,6 +40,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   `/select`, `/refresh`, `/help`, `/quit`); unknown `/text` is sent to the agent as a prompt (X8).
 - The `orch tui` letter shortcuts work with the Russian ЙЦУКЕН keyboard layout (same physical
   keys as Latin), while the prompt editor still inserts Cyrillic text unchanged (X9).
+- Each stream's agent process tree is sampled about once a second on Linux: the `orch tui`
+  metrics line for the selected stream and `orch status` show CPU percent and resident memory
+  (`CPU 12.5% · RAM 128M`) when the backend reports a process id (X10).
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.

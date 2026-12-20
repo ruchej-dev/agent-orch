@@ -149,7 +149,11 @@ provider/model; a horizontal divider separates the `chief` stream from the worke
 `started:` lines use their own blue color in the transcript; the selected stream's provider/model and workdir appear in the bottom info line,
 and the line below it shows its usage metrics like pi's footer:
 `↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto)` (input tokens, output tokens, cache read,
-cache write `W`, latest cache-hit rate, cost, context used/window and auto-compaction).
+cache write `W`, latest cache-hit rate, cost, context used/window and auto-compaction); when the
+backend reports its agent process id (pi does), the metrics line also shows the sampled process
+memory and CPU, e.g. `CPU 12.5% · RAM 128M`. The sample covers the agent process and its child
+processes and updates about once a second on Linux `/proc` (it is omitted where `/proc` is not
+available). `orch status` appends the same `CPU … RAM …` figures.
 Statuses and cards use explicit truecolor RGB colors (working bright yellow, waiting bright red,
 idle/finished bright green, crashed bright magenta, resuming bright cyan) so the palette stays
 vivid regardless of the terminal's ANSI color0-15 theme. Transcript prefixes each have their own

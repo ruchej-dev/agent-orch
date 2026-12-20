@@ -39,6 +39,7 @@ struct FakeShared {
     calls: HashMap<StreamKey, Vec<FakeCall>>,
     sinks: HashMap<StreamKey, Arc<dyn EventSink>>,
     fail_next_launch: bool,
+    process_ids: HashMap<StreamKey, u32>,
     catalog: Option<ModelCatalog>,
     set_model_error: Option<String>,
     supports_resume: bool,
@@ -95,7 +96,8 @@ impl AgentBackend for FakeBackend {
         } else {
             None
         };
-        Ok(Box::new(FakeSession { key: spec.key, shared: Arc::clone(&self.shared), resume_token }))
+        let pid = lock(&self.shared).process_ids.get(&spec.key).copied();
+        Ok(Box::new(FakeSession { key: spec.key, shared: Arc::clone(&self.shared), resume_token, pid }))
     }
 }
 
@@ -143,12 +145,18 @@ impl FakeControl {
     pub fn enable_resume(&self) {
         lock(&self.shared).supports_resume = true;
     }
+
+    /// Makes the stream's fake session report `pid` as its agent process.
+    pub fn set_process_id(&self, key: &StreamKey, pid: u32) {
+        lock(&self.shared).process_ids.insert(key.clone(), pid);
+    }
 }
 
 struct FakeSession {
     key: StreamKey,
     shared: Arc<Mutex<FakeShared>>,
     resume_token: Option<String>,
+    pid: Option<u32>,
 }
 
 impl FakeSession {
@@ -201,6 +209,10 @@ impl AgentSession for FakeSession {
 
     fn session_token(&self) -> Option<String> {
         self.resume_token.clone()
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        self.pid
     }
 
     fn shutdown(&mut self) -> Result<(), BackendError> {

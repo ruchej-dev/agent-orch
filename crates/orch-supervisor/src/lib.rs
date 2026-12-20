@@ -24,6 +24,7 @@ mod client;
 mod config;
 mod journal;
 pub mod protocol;
+mod resources;
 mod runtime;
 pub mod server;
 mod state;

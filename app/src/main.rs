@@ -205,6 +205,13 @@ fn run_status(args: &[String]) -> Result<(), String> {
         if !view.open_permissions.is_empty() {
             line.push_str(&format!("  permissions {}", view.open_permissions.len()));
         }
+        if let Some(resources) = view.resources {
+            let cpu = match resources.cpu_tenths {
+                Some(tenths) => format!("{}.{}%", tenths / 10, tenths % 10),
+                None => "…".to_owned(),
+            };
+            line.push_str(&format!("  CPU {cpu}  RAM {}M", resources.memory_bytes / (1024 * 1024)));
+        }
         println!("{line}");
     }
     Ok(())

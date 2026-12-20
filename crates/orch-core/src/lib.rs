@@ -168,6 +168,15 @@ pub struct AgentUsage {
     pub auto_compact: Option<bool>,
 }
 
+/// The CPU and memory a stream's agent process tree is using right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResourceUsage {
+    /// Resident memory of the process tree in bytes.
+    pub memory_bytes: u64,
+    /// CPU usage of the process tree in tenths of a percent (125 = 12.5%), after a second sample.
+    pub cpu_tenths: Option<u32>,
+}
+
 /// The accumulated session metrics of one stream, as the console shows them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UsageSummary {
