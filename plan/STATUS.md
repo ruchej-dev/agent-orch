@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=C9 state=doing base=eaed111 updated=2026-12-20
+STATE: milestone=M1 phase=A task=- state=idle base=300ca18 updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,7 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-C9 is next: Add new_session resetting a stream context like pi /new
+Nothing is scheduled: the backlog holds no open task.
 
 ## Index
 

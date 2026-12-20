@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **C9** Add new_session resetting a stream context like pi /new
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **C9** Add new_session resetting a stream context like pi /new
   Why: The owner asked for new sessions equivalent to pi /new: at minimum the agent context is
    reset, and the chief should be able to start a fresh session after a stream finishes work.
   Shape: Add AgentSession::new_session (pi sends RPC new_session and refreshes state),
@@ -31,13 +36,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    (archives old log), keeps config and journal, refuses working/crashed streams; CLI and MCP
    (confirmed) expose it; TUI clears the transcript on SessionReset; tests cover backend,
    supervisor, socket/MCP, CLI and TUI; cargo test and cargo xtask plan are green.
-  `files: crates,app/src,README.md`
+  `files: crates,app/src,README.md` — `300ca18`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **C8** Chief role prompt, project policy and watch/notify tools
   Why: The chief stream currently has tools but no role instructions, no project-level
    permission policy or rules, no way to watch changes, and no explicit notice to attract the
