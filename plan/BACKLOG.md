@@ -19,7 +19,13 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **D4** Grant the chief stream its orch MCP tools without per-tool pi permission prompts
+
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **D4** Grant the chief stream its orch MCP tools without per-tool pi permission prompts
   Why: On a pi install with the permission-system extension every orch MCP tool call is an ask,
    so the owner has to approve list_streams, get_stream_log, send_prompt and the others for the
    chief session one by one.
@@ -31,13 +37,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: A chief launch writes or updates the chief workdir's pi permission config with
    permission.mcp.orch=allow, preserves other fields, passes --approve, leaves mcp.json
    handling intact, and a fake-pi test pins the config and args.
-  `files: crates/orch-backend-pi/src/pi.rs,README.md`
+  `files: crates/orch-backend-pi/src/pi.rs,README.md` — `30dfb73`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **D3** The supervisor wakes the chief with prompts on significant stream events instead of polling
   Why: The chief watches streams with an MCP wait_for_change tool: every tool return is a full
    LLM turn, so while any stream works the chief wakes on every agent event, pays a turn each
