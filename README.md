@@ -42,7 +42,9 @@ orch init
 It asks for the provider and model (`Provider (blank for none):`, `Model:`) and writes
 `orch.json` with one stream per git worktree, keyed by branch (`feature/x` becomes `feature-x`,
 with `-2` suffixes for collisions). Main, linked and detached worktrees are included; bare
-repositories are skipped.
+repositories are skipped. It also adds a `chief` stream whose workdir is the gitignored
+`.orch/chief`, and writes `"chief": "chief"` so the supervisor knows which stream gets the
+chief tools. Pass `--no-chief` to skip that row.
 
 To skip git entirely, pass workdirs by hand:
 
@@ -52,9 +54,9 @@ orch init --workdir dev=/path/to/main --workdir feature-x=/path/to/worktree \
 ```
 
 Without `key=`, the stream key comes from the directory name. Other flags: `--backend <name>`
-(default `pi`), `--config <path>` (default `orch.json`), `--force` to overwrite an existing config.
-The config is local to the project (`orch.json` in the root); `.orch/` holds generated runtime files
-and is gitignored.
+(default `pi`), `--config <path>` (default `orch.json`), `--no-chief`, `--force` to overwrite an
+existing config. The config is local to the project (`orch.json` in the root); `.orch/` holds
+generated runtime files and is gitignored.
 
 ## Run
 
@@ -66,6 +68,12 @@ Terminal 1:
 
 The socket defaults to `<config dir>/.orch/orch.sock`. CLI and TUI clients look for
 `.orch/orch.sock` in the current directory unless `--socket <path>` is passed.
+
+If an older `orch.json` has no chief stream, `orch serve` adds a default `chief` stream in memory
+(`.orch/chief`, using the first stream's backend/model) without editing the file. When the `pi`
+backend launches the chief stream it adds/updates the `orch` entry in pi's
+`~/.pi/agent/mcp.json` automatically (preserving other servers) and excludes the
+`mcp__orch__*` tools from ordinary streams.
 
 Terminal 2 (from the same directory):
 
@@ -114,8 +122,10 @@ the board.
 
 ## Chief agent over MCP
 
-The chief is an ordinary stream in `orch.json`. Give it this MCP server command (via `pi mcp` or
-another MCP client):
+The chief is the stream named by `"chief"` in `orch.json` (normally the `chief` stream created by
+`orch init` or added by `orch serve`). On a `pi` backend the supervisor writes/updates the `orch`
+entry in `~/.pi/agent/mcp.json` when launching that stream, so no manual `mcp.json` edit is needed;
+other streams get `--exclude-tools mcp__orch__*`. For any other MCP client the server command is:
 
 ```sh
 orch mcp --socket .orch/orch.sock --actor chief-agent

@@ -29,6 +29,20 @@ impl fmt::Display for BackendError {
 
 impl std::error::Error for BackendError {}
 
+/// The name the supervisor's own tool surface uses in backend configs and tool names.
+pub const TOOL_SERVER_NAME: &str = "orch";
+
+/// A stdio tool server a client-facing stream should receive, e.g. the chief agent's MCP tools.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolServer {
+    /// The server name the backend registers it under.
+    pub name: String,
+    /// The executable that speaks the tool protocol on stdin/stdout.
+    pub command: PathBuf,
+    /// Arguments passed to `command`.
+    pub args: Vec<String>,
+}
+
 /// What a backend needs to launch one stream's agent session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -40,6 +54,8 @@ pub struct LaunchSpec {
     pub model: ModelChoice,
     /// An opaque session reference the backend may resume, when it supports resuming.
     pub resume: Option<String>,
+    /// The supervisor tool server this stream should reach as tools, for the chief agent only.
+    pub tool_server: Option<ToolServer>,
 }
 
 /// Where a backend reports the events of one session.

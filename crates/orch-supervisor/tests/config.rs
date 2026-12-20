@@ -150,3 +150,16 @@ fn the_model_profile_round_trips_through_the_config_file() -> Result<(), Box<dyn
     let _ = std::fs::remove_dir(&dir);
     Ok(())
 }
+
+#[test]
+fn a_chief_reference_names_an_existing_stream_and_round_trips() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"{ "streams": [ { "key": "dev", "workdir": "/tmp/dev", "backend": "pi", "model": { "model": "m" } }, { "key": "chief", "workdir": "/tmp/chief", "backend": "pi", "model": { "model": "m" } } ], "chief": "chief" }"#;
+    let config = WorkspaceConfig::parse(text)?;
+    assert_eq!(config.chief, Some(StreamKey::new("chief")?));
+    let reparsed = WorkspaceConfig::parse(&config.to_json_string())?;
+    assert_eq!(reparsed, config);
+    let missing = r#"{ "streams": [ { "key": "dev", "workdir": "/tmp/dev", "backend": "pi", "model": { "model": "m" } } ], "chief": "ghost" }"#;
+    let error = WorkspaceConfig::parse(missing).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("ghost") && error.contains("chief"), "error names the missing chief stream: {error}");
+    Ok(())
+}

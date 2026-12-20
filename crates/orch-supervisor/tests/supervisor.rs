@@ -5,7 +5,7 @@ use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, St
 use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
 use orch_supervisor::{
     ModelCatalog, SendCommand, SendOutcome, StreamSpec, StreamView, Supervisor, SupervisorConfig, SupervisorError,
-    SupervisorEvent, WorkspaceConfig,
+    SupervisorEvent, TOOL_SERVER_NAME, ToolServer, WorkspaceConfig,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -497,5 +497,29 @@ fn a_refused_model_switch_returns_the_backend_reason_and_keeps_the_old_model() -
     let error = supervisor.set_model(&dev, next).err().map(|error| error.0).unwrap_or_default();
     assert!(error.contains("dev") && error.contains("Model not found: p/m9"), "got `{error}`");
     assert_eq!(supervisor.stream(&dev)?.model, model("m1"), "the old model stays in effect");
+    Ok(())
+}
+
+#[test]
+fn only_the_chief_stream_receives_the_supervisor_tool_server() -> TestResult {
+    let chief = key("chief")?;
+    let server = ToolServer {
+        name: TOOL_SERVER_NAME.to_owned(),
+        command: std::path::PathBuf::from("/usr/local/bin/orch"),
+        args: vec!["mcp".to_owned(), "--socket".to_owned(), "/tmp/orch.sock".to_owned()],
+    };
+    let config = SupervisorConfig {
+        chief: Some(chief.clone()),
+        tool_server: Some(server.clone()),
+        ..SupervisorConfig::default()
+    };
+    let (supervisor, control) = setup(config)?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    supervisor.add_stream(spec("chief", "/tmp/chief", "m2")?)?;
+    let chief_launch = control.launches(&chief).into_iter().next().ok_or("chief did not launch")?;
+    assert_eq!(chief_launch.tool_server, Some(server), "chief gets the supervisor tool server");
+    let dev_launch = control.launches(&dev).into_iter().next().ok_or("dev did not launch")?;
+    assert_eq!(dev_launch.tool_server, None, "ordinary streams do not get the tool server");
     Ok(())
 }

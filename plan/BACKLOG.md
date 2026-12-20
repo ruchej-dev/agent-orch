@@ -20,6 +20,22 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **C5** Orch creates the chief stream and wires its MCP tools automatically
+  Why: The chief agent works only after the owner manually adds a chief stream to orch.json and
+   an orch entry to pi's mcp.json, which is exactly the setup friction the end goal should not
+   have.
+  Shape: orch init adds a chief stream and config.chief by default (opt out with --no-chief) in
+   .orch/chief; orch serve ensures a chief stream exists for old configs, marks it chief in
+   SupervisorConfig and passes a ToolServer to its launch; the pi backend writes/updates the
+   orch entry in pi's mcp.json for the chief launch and hides orch MCP tools on ordinary
+   streams with --exclude-tools.
+  Done: orch init writes a chief stream plus chief reference; orch serve adds a default chief
+   stream when old config lacks one; only the chief stream gets the orch ToolServer and pi
+   mcp.json is updated automatically (preserving existing servers); ordinary pi streams exclude
+   mcp__orch__*; tests cover config, init, pi config update and supervisor launch;
+   docs/tests/plan green.
+  `files: app/src,crates,PROJECT.md`
+
 ## Bugs
 
 ## Next

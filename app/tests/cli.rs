@@ -664,17 +664,21 @@ fn init_writes_config_from_git_worktrees_and_prompts_for_provider_and_model() ->
     assert!(output.status.success(), "init failed: {}", String::from_utf8_lossy(&output.stderr));
     let stdout = String::from_utf8(output.stdout)?;
     assert!(stdout.contains("Provider") && stdout.contains("Model"), "init prompts for provider/model: {stdout}");
-    assert!(stdout.contains("wrote 2 stream(s)"), "init reports both worktrees: {stdout}");
+    assert!(stdout.contains("wrote 3 stream(s)"), "init reports both worktrees plus the chief: {stdout}");
 
     let config = WorkspaceConfig::load(&config_path)?;
-    assert_eq!(config.streams.len(), 2);
+    assert_eq!(config.streams.len(), 3, "two worktrees plus the chief stream");
+    assert_eq!(config.chief, Some(key("chief")?));
     let dev = config.streams.iter().find(|spec| spec.key.as_str() == "dev").ok_or("missing dev stream")?;
     let feature =
         config.streams.iter().find(|spec| spec.key.as_str() == "feature-one").ok_or("missing feature-one stream")?;
+    let chief = config.streams.iter().find(|spec| spec.key.as_str() == "chief").ok_or("missing chief stream")?;
     assert_eq!(dev.workdir, std::fs::canonicalize(repo)?);
     assert_eq!(dev.label.as_deref(), Some("dev"));
     assert_eq!(feature.workdir, std::fs::canonicalize(&linked)?);
     assert_eq!(feature.label.as_deref(), Some("feature/one"));
+    assert_eq!(chief.label.as_deref(), Some("chief agent"));
+    assert_eq!(chief.workdir, std::fs::canonicalize(repo.join(".orch/chief"))?);
     for spec in &config.streams {
         assert_eq!(spec.backend, "pi");
         assert_eq!(spec.model, ModelChoice { provider: Some("test-provider".to_owned()), model: "m1".to_owned() });
@@ -727,7 +731,8 @@ fn init_workdir_flag_skips_git_and_works_outside_a_repository() -> TestResult {
     )?;
     assert!(output.status.success(), "init --workdir failed: {}", String::from_utf8_lossy(&output.stderr));
     let config = WorkspaceConfig::load(&config_path)?;
-    assert_eq!(config.streams.len(), 2);
+    assert_eq!(config.streams.len(), 3);
+    assert_eq!(config.chief, Some(key("chief")?));
     let dev = config.streams.first().ok_or("missing dev")?;
     assert_eq!(dev.key, key("dev")?);
     assert_eq!(dev.workdir, std::fs::canonicalize(&first)?);
@@ -735,9 +740,33 @@ fn init_workdir_flag_skips_git_and_works_outside_a_repository() -> TestResult {
     assert_eq!(second_spec.key, key("second")?);
     assert_eq!(second_spec.workdir, std::fs::canonicalize(&second)?);
     assert_eq!(second_spec.label.as_deref(), Some("second"));
+    let chief = config.streams.get(2).ok_or("missing chief")?;
+    assert_eq!(chief.key, key("chief")?);
+    assert_eq!(chief.workdir, std::fs::canonicalize(root.join(".orch/chief"))?);
     for spec in &config.streams {
         assert_eq!(spec.model, ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() });
     }
+
+    let plain_path = root.join("no-chief.json");
+    let plain = run_orch_in(
+        root,
+        &[
+            "init",
+            "--no-chief",
+            "--config",
+            &plain_path.to_string_lossy(),
+            "--provider",
+            "p",
+            "--model",
+            "m1",
+            "--workdir",
+            &first_arg,
+        ],
+    )?;
+    assert!(plain.status.success(), "init --no-chief failed: {}", String::from_utf8_lossy(&plain.stderr));
+    let plain_config = WorkspaceConfig::load(&plain_path)?;
+    assert_eq!(plain_config.streams.len(), 1);
+    assert_eq!(plain_config.chief, None);
     Ok(())
 }
 

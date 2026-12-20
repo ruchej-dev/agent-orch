@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec, ModelCatalog};
+use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec, ModelCatalog, ToolServer};
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
 
 use crate::config::{StreamSpec, WorkspaceConfig};
@@ -48,11 +48,15 @@ pub struct SupervisorConfig {
     pub journal: Option<PathBuf>,
     /// The directory holding stream snapshots and event logs, when configured.
     pub state_dir: Option<PathBuf>,
+    /// The stream that should receive the supervisor's tool server, when configured.
+    pub chief: Option<StreamKey>,
+    /// The tool server handed to the chief stream's backend launch.
+    pub tool_server: Option<ToolServer>,
 }
 
 impl Default for SupervisorConfig {
     fn default() -> Self {
-        Self { event_ring: 256, journal: None, state_dir: None }
+        Self { event_ring: 256, journal: None, state_dir: None, chief: None, tool_server: None }
     }
 }
 
@@ -380,7 +384,7 @@ fn wrong_reply(command: &str, response: &Response) -> SupervisorError {
 }
 
 fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: SupervisorConfig, loaded: Vec<LoadedStream>) {
-    let SupervisorConfig { event_ring, journal, state_dir } = config;
+    let SupervisorConfig { event_ring, journal, state_dir, chief, tool_server } = config;
     let mut streams = HashMap::new();
     let mut order = Vec::new();
     for item in loaded {
@@ -399,6 +403,8 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         event_ring,
         journal: Journal::new(journal),
         state: state_dir.map(StateStore::new),
+        chief,
+        tool_server,
         tx,
         backends: HashMap::new(),
         streams,
@@ -422,6 +428,8 @@ struct LoopState {
     event_ring: usize,
     journal: Journal,
     state: Option<StateStore>,
+    chief: Option<StreamKey>,
+    tool_server: Option<ToolServer>,
     tx: Sender<Message>,
     backends: HashMap<String, Box<dyn AgentBackend>>,
     streams: HashMap<StreamKey, StreamRuntime>,
@@ -530,7 +538,8 @@ impl LoopState {
         let mut runtime = StreamRuntime::new(spec.clone(), self.event_ring);
         let mut out = Vec::new();
         let mut logged_for_disk = Vec::new();
-        match launch_session(&self.backends, &self.tx, &spec, None) {
+        let tool_server = self.tool_server_for(&spec.key);
+        match launch_session(&self.backends, &self.tx, &spec, None, tool_server) {
             Ok(session) => {
                 let token = session.session_token();
                 runtime.session = Some(session);
@@ -565,6 +574,10 @@ impl LoopState {
         Ok(view)
     }
 
+    fn tool_server_for(&self, key: &StreamKey) -> Option<ToolServer> {
+        if self.chief.as_ref() == Some(key) { self.tool_server.clone() } else { None }
+    }
+
     fn persist_record(&self, key: &StreamKey) {
         let (Some(store), Some(runtime)) = (&self.state, self.streams.get(key)) else {
             return;
@@ -589,6 +602,7 @@ impl LoopState {
     fn resume_stream(&mut self, key: &StreamKey) {
         let mut out = Vec::new();
         let mut logged_for_disk = Vec::new();
+        let tool_server = self.tool_server_for(key);
         {
             let Some(runtime) = self.streams.get_mut(key) else {
                 return;
@@ -610,7 +624,7 @@ impl LoopState {
                 logged_for_disk.push(failed);
             } else {
                 let resume = if supports_resume { runtime.resume_token() } else { None };
-                match launch_session(&self.backends, &self.tx, &spec, resume) {
+                match launch_session(&self.backends, &self.tx, &spec, resume, tool_server) {
                     Ok(session) => {
                         let token = session.session_token();
                         runtime.session = Some(session);
@@ -818,6 +832,7 @@ impl LoopState {
 
     fn restart_stream(&mut self, key: &StreamKey) -> Result<StreamView, SupervisorError> {
         let mut out = Vec::new();
+        let tool_server = self.tool_server_for(key);
         let view = {
             let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
             if runtime.status != Status::Crashed {
@@ -829,7 +844,7 @@ impl LoopState {
             let spec = runtime.spec.clone();
             let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
             let resume = if supports_resume { runtime.resume_token() } else { None };
-            let session = launch_session(&self.backends, &self.tx, &spec, resume)?;
+            let session = launch_session(&self.backends, &self.tx, &spec, resume, tool_server)?;
             let token = session.session_token();
             runtime.session = Some(session);
             if token.is_some() {
@@ -974,12 +989,18 @@ fn launch_session(
     tx: &Sender<Message>,
     spec: &StreamSpec,
     resume: Option<String>,
+    tool_server: Option<ToolServer>,
 ) -> Result<Box<dyn AgentSession>, SupervisorError> {
     let backend = backends
         .get(&spec.backend)
         .ok_or_else(|| SupervisorError::new(format!("unknown backend `{}` for stream `{}`", spec.backend, spec.key)))?;
-    let launch_spec =
-        LaunchSpec { key: spec.key.clone(), workdir: spec.workdir.clone(), model: spec.model.clone(), resume };
+    let launch_spec = LaunchSpec {
+        key: spec.key.clone(),
+        workdir: spec.workdir.clone(),
+        model: spec.model.clone(),
+        resume,
+        tool_server,
+    };
     let sink = Arc::new(SupervisorSink { key: spec.key.clone(), tx: Mutex::new(tx.clone()) });
     backend.launch(launch_spec, sink).map_err(|error| {
         SupervisorError::new(format!("could not start backend `{}` for stream `{}`: {error}", spec.backend, spec.key))

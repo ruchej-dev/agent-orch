@@ -37,6 +37,7 @@ supervisor restores streams, logs and permission decisions from
 .IR name ]
 .RB [ \-\-model
 .IR name ]
+.RB [ \-\-no-chief ]
 .RB [ \-\-workdir
 .IR key=path ]...
 Write a local
@@ -55,6 +56,13 @@ name. Repeatable
 (or just
 .IR path )
 skips git entirely and lists the given directories as streams; a missing directory is an error.
+By default a chief stream is also added with its workdir in
+.IR .orch/chief ,
+and the config carries
+.IR "\"chief\": \"chief\"" ;
+pass
+.B \-\-no-chief
+to omit it.
 .TP
 .B serve
 .RB [ \-\-config
@@ -68,6 +76,15 @@ and default socket is
 Each stream's config snapshot, last status, session reference and append-only event log are
 written under
 .IR .orch/ .
+If the config has no chief stream, a default one is added in memory using the first stream's
+backend and model and a gitignored
+.I .orch/chief
+workdir.  When the pi backend launches the chief stream it adds or replaces the
+.I orch
+entry in pi's
+.I ~/.pi/agent/mcp.json
+and ordinary pi streams exclude
+.IR mcp__orch__* .
 .TP
 .B status
 .RB [ \-\-socket

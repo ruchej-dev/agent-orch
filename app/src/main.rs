@@ -14,6 +14,7 @@
     clippy::unreachable
 )]
 
+mod chief;
 mod init;
 mod man;
 mod tui;
@@ -114,11 +115,29 @@ fn run_serve(args: &[String]) -> Result<(), String> {
     let config_path = config_path.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG));
     let root = config_path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let socket_path = socket_path.unwrap_or_else(|| root.join(DEFAULT_SOCKET));
-    let workspace = WorkspaceConfig::load(&config_path).map_err(|error| error.0)?;
+    let abs_socket = std::path::absolute(&socket_path).unwrap_or_else(|_| socket_path.clone());
+    let mut workspace = WorkspaceConfig::load(&config_path).map_err(|error| error.0)?;
+    let root_abs = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    let chief_key = chief::ensure(&mut workspace, &root_abs)
+        .map_err(|error| format!("cannot prepare the chief stream: {error}"))?;
     let state_dir = root.join(".orch");
+    let exe = std::env::current_exe().map_err(|error| format!("cannot locate the orch executable: {error}"))?;
+    let tool_server = orch_supervisor::ToolServer {
+        name: orch_supervisor::TOOL_SERVER_NAME.to_owned(),
+        command: exe,
+        args: vec![
+            "mcp".to_owned(),
+            "--socket".to_owned(),
+            abs_socket.to_string_lossy().into_owned(),
+            "--actor".to_owned(),
+            "chief-agent".to_owned(),
+        ],
+    };
     let config = SupervisorConfig {
         journal: Some(state_dir.join("journal.jsonl")),
         state_dir: Some(state_dir),
+        chief: Some(chief_key),
+        tool_server: Some(tool_server),
         ..SupervisorConfig::default()
     };
     let supervisor = Arc::new(Supervisor::with_config(config).map_err(|error| error.0)?);

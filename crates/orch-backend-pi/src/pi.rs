@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use orch_backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog};
+use orch_backend::{
+    AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog, TOOL_SERVER_NAME, ToolServer,
+};
 use orch_core::json::Json;
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest};
 
@@ -30,17 +32,37 @@ type ExitWaiter = Box<dyn FnOnce() -> Option<i32> + Send>;
 pub struct PiRpc {
     program: String,
     catalog: Mutex<Option<ModelCatalog>>,
+    mcp_config_path: Option<PathBuf>,
 }
 
 impl PiRpc {
     /// Launches the `pi` found on `PATH`.
     pub fn new() -> Self {
-        Self { program: "pi".to_owned(), catalog: Mutex::new(None) }
+        Self { program: "pi".to_owned(), catalog: Mutex::new(None), mcp_config_path: None }
     }
 
     /// Launches another program name or path instead of `pi`; useful for tests and alternate installs.
     pub fn with_program(program: impl Into<String>) -> Self {
-        Self { program: program.into(), catalog: Mutex::new(None) }
+        Self { program: program.into(), catalog: Mutex::new(None), mcp_config_path: None }
+    }
+
+    /// Uses `path` as pi's `mcp.json` instead of the user's agent directory; useful for tests.
+    pub fn with_mcp_config_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.mcp_config_path = Some(path.into());
+        self
+    }
+
+    fn mcp_config_path(&self) -> Result<PathBuf, BackendError> {
+        if let Some(path) = &self.mcp_config_path {
+            return Ok(path.clone());
+        }
+        if let Some(dir) = std::env::var_os("PI_CODING_AGENT_DIR").filter(|value| !value.is_empty()) {
+            return Ok(PathBuf::from(dir).join("mcp.json"));
+        }
+        let home = std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| BackendError::new("cannot find pi's mcp.json: HOME is not set"))?;
+        Ok(PathBuf::from(home).join(".pi").join("agent").join("mcp.json"))
     }
 }
 
@@ -78,6 +100,11 @@ impl AgentBackend for PiRpc {
         command.arg("--model").arg(&spec.model.model);
         if let Some(session) = &spec.resume {
             command.arg("--session-id").arg(session);
+        }
+        if let Some(server) = &spec.tool_server {
+            install_tool_server(server, &self.mcp_config_path()?)?;
+        } else {
+            command.arg("--exclude-tools").arg(format!("mcp__{TOOL_SERVER_NAME}__*"));
         }
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = command.spawn().map_err(|error| {
@@ -316,11 +343,75 @@ impl Drop for PiSession {
     }
 }
 
+/// Adds or replaces one stdio server in pi's `mcp.json`, preserving every other server and field.
+fn install_tool_server(server: &ToolServer, path: &Path) -> Result<(), BackendError> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".to_owned(),
+        Err(error) => {
+            return Err(BackendError::new(format!("cannot read pi MCP config `{}`: {error}", path.display())));
+        }
+    };
+    let root = Json::parse(&existing)
+        .map_err(|error| BackendError::new(format!("pi MCP config `{}` is not valid JSON: {error}", path.display())))?;
+    let Json::Object(fields) = root else {
+        return Err(BackendError::new(format!(
+            "pi MCP config `{}` must be a JSON object, found {}",
+            path.display(),
+            root.kind()
+        )));
+    };
+    let mut preserved: Vec<(String, Json)> = Vec::new();
+    let mut servers: Vec<(String, Json)> = Vec::new();
+    for (name, value) in fields {
+        if name == "mcpServers" {
+            match value {
+                Json::Object(items) => servers = items,
+                other => {
+                    return Err(BackendError::new(format!(
+                        "pi MCP config `{}` has a non-object `mcpServers` field: {}",
+                        path.display(),
+                        other.kind()
+                    )));
+                }
+            }
+        } else {
+            preserved.push((name, value));
+        }
+    }
+    let entry = Json::object(vec![
+        ("command", Json::string(server.command.to_string_lossy().into_owned())),
+        ("args", Json::array(server.args.iter().cloned().map(Json::string).collect())),
+        ("exposure", Json::string("direct")),
+        ("description", Json::string("Orch supervisor tools: watch streams and act only after confirmation.")),
+    ]);
+    if let Some((_, value)) = servers.iter_mut().find(|(name, _)| name == &server.name) {
+        *value = entry;
+    } else {
+        servers.push((server.name.clone(), entry));
+    }
+    preserved.push(("mcpServers".to_owned(), Json::Object(servers)));
+    let mut text = Json::Object(preserved).to_json_string();
+    text.push('\n');
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            BackendError::new(format!("cannot create pi config directory `{}`: {error}", parent.display()))
+        })?;
+    }
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, text)
+        .map_err(|error| BackendError::new(format!("cannot write `{}`: {error}", temp.display())))?;
+    std::fs::rename(&temp, path)
+        .map_err(|error| BackendError::new(format!("cannot replace pi MCP config `{}`: {error}", path.display())))
+}
+
 /// Asks a short-lived `pi --mode rpc` process for its available models and providers.
 fn fetch_catalog(program: &str, workdir: &Path) -> Result<ModelCatalog, BackendError> {
     let mut command = Command::new(program);
     command.current_dir(workdir);
-    command.arg("--mode").arg("rpc").arg("--no-session");
+    command.arg("--mode").arg("rpc").arg("--no-session").arg("--no-mcp");
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = command.spawn().map_err(|error| {
         BackendError::new(format!("could not start `{program} --mode rpc` in `{}`: {error}", workdir.display()))
@@ -1031,6 +1122,90 @@ mod tests {
     }
 
     #[test]
+    fn installing_the_orch_tool_server_preserves_other_pi_mcp_servers() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("orch-pi-mcp-{}-{unique}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("mcp.json");
+        let original = r#"{"mcpServers":{"z3l":{"command":"python3","args":["bridge.py"]}},"theme":"dark"}"#;
+        assert!(std::fs::write(&path, original).is_ok());
+        let server = ToolServer {
+            name: "orch".to_owned(),
+            command: PathBuf::from("/usr/local/bin/orch"),
+            args: vec!["mcp".to_owned(), "--socket".to_owned(), "/tmp/z3l/.orch/orch.sock".to_owned()],
+        };
+        install_tool_server(&server, &path).expect("mcp config is updated");
+        let text = std::fs::read_to_string(&path).expect("mcp config is readable");
+        let parsed = Json::parse(&text).expect("updated config is JSON");
+        assert_eq!(parsed.get("theme").and_then(Json::as_str), Some("dark"), "root fields survive");
+        let servers = parsed.get("mcpServers").and_then(Json::as_object).expect("mcpServers exists");
+        assert!(servers.iter().any(|(name, _)| name == "z3l"), "other servers survive");
+        let orch = parsed.get("mcpServers").and_then(|value| value.get("orch")).expect("orch entry is added");
+        assert_eq!(orch.get("command").and_then(Json::as_str), Some("/usr/local/bin/orch"));
+        assert_eq!(orch.get("exposure").and_then(Json::as_str), Some("direct"));
+        assert_eq!(orch.get("args").and_then(Json::as_array).map(<[Json]>::len), Some(3));
+
+        let broken = dir.join("broken.json");
+        assert!(std::fs::write(&broken, "not json").is_ok());
+        let error = install_tool_server(&server, &broken).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains("not valid JSON"), "malformed config is refused: {error}");
+        assert_eq!(std::fs::read_to_string(&broken).unwrap_or_default(), "not json", "malformed config is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_chief_launch_installs_the_tool_server_without_excluding_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let _script_guard = SCRIPT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("orch-pi-chief-{}-{unique}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let args_file = dir.join("args.txt");
+        let mcp_path = dir.join("mcp.json");
+        assert!(std::fs::write(&mcp_path, r#"{"mcpServers":{"z3l":{"command":"python3","args":["x"]}}}"#).is_ok());
+        let script = dir.join("fake-pi");
+        let body = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{{\"id\":\"orch-1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{{\"sessionId\":\"sess-chief\"}}}}'\n",
+            args_file.display()
+        );
+        assert!(std::fs::write(&script, body).is_ok());
+        if let Ok(mut permissions) = std::fs::metadata(&script).map(|meta| meta.permissions()) {
+            permissions.set_mode(0o755);
+            let _ = std::fs::set_permissions(&script, permissions);
+        }
+        let backend = PiRpc::with_program(script.to_string_lossy().into_owned()).with_mcp_config_path(&mcp_path);
+        let server = ToolServer {
+            name: "orch".to_owned(),
+            command: PathBuf::from("/usr/local/bin/orch"),
+            args: vec!["mcp".to_owned(), "--socket".to_owned(), "/tmp/orch.sock".to_owned()],
+        };
+        let spec = LaunchSpec {
+            key: StreamKey::new("chief").expect("valid key"),
+            workdir: dir.clone(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            resume: None,
+            tool_server: Some(server),
+        };
+        let session = backend.launch(spec, Arc::new(NoopSink)).expect("chief script launches");
+        let args = std::fs::read_to_string(&args_file).expect("script wrote its args");
+        assert!(!args.lines().any(|arg| arg == "--exclude-tools"), "the chief keeps the tools: {args}");
+        let text = std::fs::read_to_string(&mcp_path).expect("mcp config was written");
+        let parsed = Json::parse(&text).expect("mcp config is JSON");
+        assert!(parsed.get("mcpServers").and_then(|value| value.get("z3l")).is_some(), "other server kept");
+        let orch = parsed.get("mcpServers").and_then(|value| value.get("orch")).expect("orch entry is installed");
+        assert_eq!(orch.get("command").and_then(Json::as_str), Some("/usr/local/bin/orch"));
+        drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn catalog_response_names_providers_and_models() {
         let text = r#"{"id":"orch-models","type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"m1","provider":"p2"},{"id":"m2","provider":"p1"},{"id":"m1","provider":"p2"}]}}"#;
         let record = Json::parse(text).expect("fixture parses");
@@ -1105,11 +1280,14 @@ mod tests {
             workdir: dir.clone(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             resume: Some("sess-42".to_owned()),
+            tool_server: None,
         };
         let mut session = backend.launch(spec, Arc::new(NoopSink)).expect("script launches");
         let args = std::fs::read_to_string(&args_file).expect("script wrote its args");
         assert!(args.lines().any(|arg| arg == "--session-id"), "resume launches with --session-id: {args}");
         assert!(args.lines().any(|arg| arg == "sess-42"), "the saved session id is passed: {args}");
+        assert!(args.lines().any(|arg| arg == "--exclude-tools"), "ordinary streams exclude orch MCP tools: {args}");
+        assert!(args.lines().any(|arg| arg == "mcp__orch__*"), "the exclusion names the orch tool namespace: {args}");
         assert_eq!(session.session_token().as_deref(), Some("sess-42"));
         let _ = session.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1123,6 +1301,7 @@ mod tests {
             workdir: std::env::temp_dir(),
             model: ModelChoice { provider: None, model: "m".to_owned() },
             resume: None,
+            tool_server: None,
         };
         let error = backend.launch(spec, Arc::new(NoopSink)).err().map(|error| error.0).unwrap_or_default();
         assert!(error.contains("orch-no-such-program-for-test"), "error names the program: {error}");

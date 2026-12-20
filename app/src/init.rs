@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use orch_core::{ModelChoice, StreamKey};
@@ -24,6 +24,7 @@ Writes orch.json in the current directory (or --config <path>):
   --provider <name>        provider for every stream (omit for none; prompted if no --model)
   --model <name>           model for every stream (prompted with the provider if absent)
   --config <path>          config path to write (default: orch.json)
+  --no-chief               do not add the chief stream in .orch/chief
   --force                  overwrite an existing config
 ";
 
@@ -33,6 +34,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if options.help {
         print!("{INIT_USAGE}");
         return Ok(());
+    }
+    let config_path = options.config.unwrap_or_else(|| PathBuf::from(crate::DEFAULT_CONFIG));
+    if config_path.exists() && !options.force {
+        return Err(format!("`{}` already exists; pass `--force` to overwrite it", config_path.display()));
     }
     let mut provider = options.provider;
     let mut model = options.model;
@@ -50,19 +55,30 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let model = ModelChoice { provider, model };
 
-    let streams = if options.workdirs.is_empty() {
+    let mut streams = if options.workdirs.is_empty() {
         let worktrees = git_worktrees()?;
         streams_from_worktrees(worktrees, &options.backend, &model)?
     } else {
         let worktrees = explicit_worktrees(&options.workdirs)?;
         streams_from_worktrees(worktrees, &options.backend, &model)?
     };
-
-    let config_path = options.config.unwrap_or_else(|| PathBuf::from(crate::DEFAULT_CONFIG));
-    if config_path.exists() && !options.force {
-        return Err(format!("`{}` already exists; pass `--force` to overwrite it", config_path.display()));
-    }
-    let workspace = WorkspaceConfig { streams };
+    let chief = if options.no_chief {
+        None
+    } else {
+        let mut used: HashSet<String> = streams.iter().map(|spec| spec.key.as_str().to_owned()).collect();
+        let chief_key = StreamKey::new(&unique_key("chief", &mut used)).map_err(|error| error.0)?;
+        let base =
+            config_path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let chief_dir = base.join(".orch").join("chief");
+        std::fs::create_dir_all(&chief_dir)
+            .map_err(|error| format!("cannot create the chief workdir `{}`: {error}", chief_dir.display()))?;
+        let chief_dir = std::fs::canonicalize(&chief_dir).unwrap_or(chief_dir);
+        streams.push(
+            StreamSpec::new(chief_key.clone(), chief_dir, &options.backend, model.clone()).with_label("chief agent"),
+        );
+        Some(chief_key)
+    };
+    let workspace = WorkspaceConfig { streams, chief };
     workspace.save(&config_path).map_err(|error| error.0)?;
     println!("wrote {} stream(s) to {}", workspace.streams.len(), config_path.display());
     for spec in &workspace.streams {
@@ -80,6 +96,7 @@ struct InitOptions {
     provider_given: bool,
     model: Option<String>,
     workdirs: Vec<String>,
+    no_chief: bool,
     help: bool,
 }
 
@@ -92,6 +109,7 @@ fn parse_options(args: &[String]) -> Result<InitOptions, String> {
         provider_given: false,
         model: None,
         workdirs: Vec::new(),
+        no_chief: false,
         help: false,
     };
     let mut index = 0;
@@ -103,6 +121,10 @@ fn parse_options(args: &[String]) -> Result<InitOptions, String> {
             }
             Some("--force") => {
                 options.force = true;
+                index += 1;
+            }
+            Some("--no-chief") => {
+                options.no_chief = true;
                 index += 1;
             }
             Some("--config") => {

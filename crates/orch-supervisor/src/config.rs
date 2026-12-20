@@ -62,6 +62,8 @@ impl StreamSpec {
 pub struct WorkspaceConfig {
     /// Every stream in config order.
     pub streams: Vec<StreamSpec>,
+    /// The stream that acts as the chief agent and receives the supervisor tools, when configured.
+    pub chief: Option<StreamKey>,
 }
 
 impl WorkspaceConfig {
@@ -82,11 +84,15 @@ impl WorkspaceConfig {
             }
         };
         let mut streams_value = None;
+        let mut chief_value = None;
         for (name, value) in root {
             match name.as_str() {
                 "streams" => streams_value = Some(value),
+                "chief" => chief_value = Some(value),
                 other => {
-                    return Err(ConfigError::new(format!("unknown field `{other}` in the config (allowed: streams)")));
+                    return Err(ConfigError::new(format!(
+                        "unknown field `{other}` in the config (allowed: chief, streams)"
+                    )));
                 }
             }
         }
@@ -107,13 +113,37 @@ impl WorkspaceConfig {
             seen.push(spec.key.clone());
             streams.push(spec);
         }
-        Ok(Self { streams })
+        let chief = match chief_value {
+            None | Some(Json::Null) => None,
+            Some(Json::String(text)) => Some(
+                StreamKey::new(&text)
+                    .map_err(|error| ConfigError::new(format!("config `chief` is invalid: {error}")))?,
+            ),
+            Some(other) => {
+                return Err(ConfigError::new(format!(
+                    "`chief` must be a stream key string or null, found {}",
+                    other.kind()
+                )));
+            }
+        };
+        if let Some(key) = &chief
+            && !streams.iter().any(|spec| &spec.key == key)
+        {
+            return Err(ConfigError::new(format!(
+                "config `chief` names stream `{key}`, which is not in the `streams` list"
+            )));
+        }
+        Ok(Self { streams, chief })
     }
 
     /// The workspace config as a JSON text that [`WorkspaceConfig::parse`] reads back unchanged.
     pub fn to_json_string(&self) -> String {
         let streams = self.streams.iter().map(stream_spec_to_json).collect();
-        Json::object(vec![("streams", Json::array(streams))]).to_json_string()
+        let mut fields = vec![("streams", Json::array(streams))];
+        if let Some(chief) = &self.chief {
+            fields.push(("chief", Json::string(chief.as_str())));
+        }
+        Json::object(fields).to_json_string()
     }
 
     /// Writes the config to `path`, creating its parent directory when needed.
