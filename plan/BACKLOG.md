@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **C2** orch init builds orch.json from git worktrees or explicit workdirs
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **C2** orch init builds orch.json from git worktrees or explicit workdirs
   Why: Setting up a workspace by hand means listing every worktree and repeating the same
    provider/model.
   Shape: Add orch init: discover git worktrees via git worktree list --porcelain, prompt for
@@ -29,13 +34,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: orch init writes a valid orch.json with one stream per worktree/branch and asks for
    provider/model; --workdir builds streams without reading git; existing config is refused
    unless --force; README/USAGE and tests cover it; cargo test and cargo xtask plan are green.
-  `files: app/src,PROJECT.md`
+  `files: app/src,PROJECT.md` — `bdc7f9a`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **D2** A stream survives a supervisor restart: its record and log are on disk, and the stream reattaches or relaunches its agent
   Why: Closing the console must not kill the agents, and restarting the supervisor (an update,
    a crash) must not lose which streams existed, what they were doing or the permission
