@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **C8** Chief role prompt, project policy and watch/notify tools
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **C8** Chief role prompt, project policy and watch/notify tools
   Why: The chief stream currently has tools but no role instructions, no project-level
    permission policy or rules, no way to watch changes, and no explicit notice to attract the
    owner when it delegates a question.
@@ -33,13 +38,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    instructions/policy/rules and policy ask refuses self-answering; wait_for_change,
    get_last_message and notify_owner work over the socket; notices are journaled, broadcast and
    shown in the TUI banner; tests and cargo xtask plan are green.
-  `files: crates,app/src,README.md`
+  `files: crates,app/src,README.md` — `eaed111`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **C7** Show image paths in the log and open them on click
   Why: When an agent reads an image, pi shows the image attachment; the Orch console drops the
    image block and the owner cannot tell which image was read or open it.
