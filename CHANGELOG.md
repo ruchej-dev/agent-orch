@@ -31,3 +31,5 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   rows (C2).
 - `orch man` shows the embedded `man/man1/orch.1` manual page through `man -l`, and `orch man
   --print` prints the roff text (C3).
+- `scripts/install.sh` builds the release binary and installs `orch` and its man page into the local
+  prefix (`/usr/local` by default, `--user` for `~/.local`) (C4).

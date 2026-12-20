@@ -17,6 +17,19 @@ cargo build --release
 
 `pi` must be on `PATH` for the `pi` backend.
 
+## Install
+
+```sh
+./scripts/install.sh            # release build; installs /usr/local/bin/orch and its man page
+./scripts/install.sh --user     # same into ~/.local/bin and ~/.local/share/man/man1
+./scripts/install.sh --prefix /opt/orch
+./scripts/install.sh --no-build # install an already built target/release/orch
+```
+
+The script uses `sudo`-style permission when installing into `/usr/local` (run it with `sudo` if
+needed) and prints a hint to use `--user` or `--prefix` when the target is not writable. Run
+`./scripts/install.sh --help` for all options.
+
 ## Initial config
 
 Run from a repository or a directory containing your worktrees:

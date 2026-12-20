@@ -754,3 +754,15 @@ fn man_prints_the_embedded_page_and_help_lists_it() -> TestResult {
     assert!(usage.contains("man [--print]"), "help lists the man command: {usage}");
     Ok(())
 }
+
+#[test]
+fn install_script_help_and_syntax_are_valid() -> TestResult {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/install.sh");
+    let syntax = Command::new("sh").args(["-n", &script.to_string_lossy()]).output()?;
+    assert!(syntax.status.success(), "install script syntax failed: {}", String::from_utf8_lossy(&syntax.stderr));
+    let help = Command::new("sh").args([&script.to_string_lossy(), "--help"]).output()?;
+    assert!(help.status.success(), "install --help failed: {}", String::from_utf8_lossy(&help.stderr));
+    let text = String::from_utf8(help.stdout)?;
+    assert!(text.contains("--user") && text.contains("--prefix") && text.contains("--no-build"), "got `{text}`");
+    Ok(())
+}

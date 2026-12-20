@@ -20,6 +20,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **C4** Add an install script for the release binary and man page
+  Why: Installing by hand means repeating the release build, copying the binary and remembering
+   the man page location.
+  Shape: Add scripts/install.sh: cargo build --release, install target/release/orch into
+   /usr/local/bin and man/man1/orch.1 into /share/man/man1; --user selects ~/.local, --prefix
+   and PREFIX override the root, --no-build skips cargo, and permission errors explain sudo
+   versus --user.
+  Done: scripts/install.sh builds the release binary and installs orch and its man page into
+   the chosen local prefix, with --help, --user, --prefix, --no-build and clear permission
+   hints; README and map mention it; shell syntax and a temp-prefix install are checked; cargo
+   test and cargo xtask plan are green.
+  `files: scripts,README.md`
+
 ## Bugs
 
 ## Next

@@ -832,6 +832,10 @@ mod tests {
         }
     }
 
+    /// Serializes tests that write an executable script and spawn a child, so a fork in one test
+    /// cannot inherit the other test's still-open script fd and trip ETXTBSY.
+    static SCRIPT_LOCK: Mutex<()> = Mutex::new(());
+
     fn written_lines(written: &Mutex<Vec<u8>>) -> Vec<Json> {
         let bytes = lock(written).clone();
         let text = String::from_utf8(bytes).expect("written lines are UTF-8");
@@ -1050,7 +1054,12 @@ mod tests {
     #[test]
     fn pi_rpc_reports_the_catalog_from_a_child_process() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("orch-pi-catalog-{}", std::process::id()));
+        let _script_guard = SCRIPT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("orch-pi-catalog-{}-{unique}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("fake-pi");
         let body = "#!/bin/sh\nprintf '%s\\n' '{\"id\":\"orch-models\",\"type\":\"response\",\"command\":\"get_available_models\",\"success\":true,\"data\":{\"models\":[{\"id\":\"m1\",\"provider\":\"acme\"}]}}'\n";
@@ -1070,7 +1079,12 @@ mod tests {
     #[test]
     fn launch_passes_a_resume_token_as_the_session_id_and_reports_the_session_token() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("orch-pi-launch-{}", std::process::id()));
+        let _script_guard = SCRIPT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("orch-pi-launch-{}-{unique}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
         let args_file = dir.join("args.txt");
