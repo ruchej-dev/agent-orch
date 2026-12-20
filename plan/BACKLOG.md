@@ -19,19 +19,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **A2** pi is the first backend: the trait AgentBackend/AgentSession and an adapter over a child pi --mode rpc in the stream worktree
-  Why: Every agent program must be replaceable behind one trait (ADR 0002); pi speaks JSONL on
-   stdin/stdout in RPC mode, the documented integration path.
-  Shape: Define the backend traits and LaunchSpec in orch-core or a crates/orch-backend crate;
-   implement PiRpc: spawn pi --mode rpc with the stream's workdir, provider and model, strict
-   JSONL framing on a byte reader split on LF, commands prompt, steer, abort, set_model and
-   extension_ui_response, and map session events to AgentEvent; an extension_ui_request dialog
-   becomes PermissionRequest; a failed spawn and an unexpected exit become Failed/Exited.
-  Done: A recorded fixture of pi RPC records replays through PiRpc into the documented
-   AgentEvent sequence, including a permission dialog and its answer and a process exit; the pi
-   name appears in no module outside the adapter; launching a real pi is a manual check noted
-   in the task note; cargo test and cargo xtask plan are green.
-  `files: crates,app/src/main.rs`
 
 ## Bugs
 
@@ -121,6 +108,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates,app/src/main.rs,PROJECT.md`
 
 ## Done
+- `[x]` **A2** pi is the first backend: the trait AgentBackend/AgentSession and an adapter over a child pi --mode rpc in the stream worktree
+  Why: Every agent program must be replaceable behind one trait (ADR 0002); pi speaks JSONL on
+   stdin/stdout in RPC mode, the documented integration path.
+  Shape: Define the backend traits and LaunchSpec in orch-core or a crates/orch-backend crate;
+   implement PiRpc: spawn pi --mode rpc with the stream's workdir, provider and model, strict
+   JSONL framing on a byte reader split on LF, commands prompt, steer, abort, set_model and
+   extension_ui_response, and map session events to AgentEvent; an extension_ui_request dialog
+   becomes PermissionRequest; a failed spawn and an unexpected exit become Failed/Exited.
+  Done: A recorded fixture of pi RPC records replays through PiRpc into the documented
+   AgentEvent sequence, including a permission dialog and its answer and a process exit; the pi
+   name appears in no module outside the adapter; launching a real pi is a manual check noted
+   in the task note; cargo test and cargo xtask plan are green.
+  `files: crates,app/src/main.rs` — `9e35cc4`
+
 - `[x]` **A1** A stream record is owned by one supervisor: its config row, status, model and recent events are queryable, and two streams move independently over a fake backend
   Why: The first promise is one owner for all stream state (ADR 0001). Built against a fake
    backend first, so the state machine is tested before any agent program's wire is involved
