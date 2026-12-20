@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X11** Log stream lifecycle lines from orch serve
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X11** Log stream lifecycle lines from orch serve
   Why: orch serve only prints its startup line, so when it runs in a terminal the owner cannot
    tell which stream started, finished a turn, asked a permission, crashed or ran a command
    without opening the TUI.
@@ -32,13 +37,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: orch serve logs concise lifecycle lines to stderr with timestamps, noisy agent events
    stay out, tests cover the formatter/filtering, and README/man/CHANGELOG describe the serve
    log lines.
-  `files: app/src/main.rs,README.md,man/man1/orch.1`
+  `files: app/src/main.rs,README.md,man/man1/orch.1` — `940e945`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **X10** Show per-stream agent CPU and memory usage
   Why: The console and status show token usage and model but nothing about the resources each
    stream's agent process consumes, so the owner cannot see which stream is loading the CPU or
