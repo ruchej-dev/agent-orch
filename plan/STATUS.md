@@ -1,14 +1,15 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=4342664 updated=2026-12-20
+STATE: milestone=M1 phase=A task=- state=idle base=af105a5 updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
 ## Where we are
 
-Orch 0.3.1: the supervisor owns stream state and agents over a Unix socket, the TUI shows the board,
+Orch 0.4.0: the supervisor owns stream state and agents over a Unix socket, the TUI shows the board,
 scrolling stream list with a pinned chief row, transcript with person prompts, a separate
-green-framed ANSI-colored block for local terminal commands, split permission popup and models, pi
+green-framed ANSI-colored block for local terminal commands, split permission popup, searchable
+model and thinking-level pickers, and Space toggling between the chief and the last stream, pi
 runs as the first backend, the chief watches through MCP, and streams survive a supervisor restart.
 
 ## Next
