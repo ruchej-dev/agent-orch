@@ -1,0 +1,12 @@
+[package]
+name = "orch-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The vocabulary of the orchestrator: streams, agent events and permission questions"
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "orch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "A terminal console over several agent streams"
+
+[dependencies]
+orch-core = { path = "../crates/orch-core" }
+
+[lints]
+workspace = true

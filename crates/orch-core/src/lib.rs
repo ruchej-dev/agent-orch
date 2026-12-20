@@ -1,0 +1,196 @@
+//! The vocabulary the rest of the orchestrator speaks: a stream, an agent event, a permission
+//! question.
+//!
+//! The crate is data and rules only: no process, no socket, no terminal, no clock. The supervisor
+//! owns the running agents; a backend owns the wire to one agent program; a client renders what the
+//! supervisor reports. Nothing in this crate names a particular agent, model or provider.
+
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unimplemented,
+    clippy::todo,
+    clippy::unreachable
+)]
+
+use std::fmt;
+
+/// The error a rule of this crate returns, in a sentence a reader can act on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleError(pub String);
+
+impl fmt::Display for RuleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RuleError {}
+
+/// The key that names one stream: lowercase letters, digits and `-`, starting with a letter.
+///
+/// It names the stream's config entry, its log file and its session note, so it is validated once
+/// at the edge and carried as a type after that.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StreamKey(String);
+
+impl StreamKey {
+    /// Validates and wraps a key; a key that could escape a path or confuse a row is refused.
+    pub fn new(text: &str) -> Result<Self, RuleError> {
+        let mut chars = text.chars();
+        let starts_right = chars.next().is_some_and(|ch| ch.is_ascii_lowercase());
+        let rest_right = chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
+        if starts_right && rest_right {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(RuleError(format!("`{text}` is not a stream key: lowercase letters, digits and `-`")))
+        }
+    }
+
+    /// The key as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for StreamKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What a stream is doing right now, as the supervisor sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// No turn is running; the agent process may be alive and waiting for a prompt.
+    Idle,
+    /// The agent is working a turn.
+    Working,
+    /// The agent asked a question and the run cannot continue until the person answers it.
+    WaitingForPermission,
+    /// The agent process is gone, by its own exit or the supervisor's failure to start it.
+    Crashed,
+}
+
+impl Status {
+    /// The word the interface shows for this status.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Working => "working",
+            Self::WaitingForPermission => "waiting",
+            Self::Crashed => "crashed",
+        }
+    }
+}
+
+/// Which agent program and model a stream runs, with the provider left open so a second provider
+/// costs a config row and no code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelChoice {
+    /// The provider the model is reached through, when the backend needs it named.
+    pub provider: Option<String>,
+    /// The model the agent answers with.
+    pub model: String,
+}
+
+/// One question an agent asks the person before it continues.
+///
+/// It is the supervisor's record, not the backend's: every agent program that can ask for a
+/// permission or an answer produces one of these, and an answer always names the request it answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionRequest {
+    /// Identifies the request within its stream; an answer repeats it.
+    pub id: String,
+    /// One line: what is being asked.
+    pub title: String,
+    /// What the agent wants to do, in its own words.
+    pub detail: String,
+    /// The choices offered, in the order the agent gave them.
+    pub options: Vec<String>,
+}
+
+/// What the person answered to a [`PermissionRequest`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionAnswer {
+    /// The request this answers.
+    pub request_id: String,
+    /// The chosen option, verbatim from the request.
+    pub choice: String,
+}
+
+impl PermissionRequest {
+    /// Refuses an answer that names another request or an option the request did not offer.
+    pub fn accepts(&self, answer: &PermissionAnswer) -> Result<(), RuleError> {
+        if answer.request_id != self.id {
+            return Err(RuleError(format!(
+                "the answer names request `{}`, the open request is `{}`",
+                answer.request_id, self.id
+            )));
+        }
+        if !self.options.iter().any(|option| option == &answer.choice) {
+            return Err(RuleError(format!(
+                "`{}` is not one of the offered options: {}",
+                answer.choice,
+                self.options.join(", ")
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// What one agent does, normalised across agent programs.
+///
+/// A backend turns its wire's records into these; the supervisor logs and forwards them, and a
+/// client draws them. Nothing above the backend names a wire format.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentEvent {
+    /// The agent process started; `detail` names the session or process identity the backend knows.
+    Started { detail: String },
+    /// The agent said something to the person or the conversation.
+    Message { text: String },
+    /// The agent called one tool.
+    ToolCall { name: String, summary: String },
+    /// A tool call finished.
+    ToolResult { name: String, ok: bool, summary: String },
+    /// The agent asked a question and waits for an answer.
+    Permission(PermissionRequest),
+    /// One turn finished; the agent is ready for the next prompt.
+    TurnEnded,
+    /// The agent reported a failure.
+    Failed { message: String },
+    /// The agent process exited.
+    Exited { code: Option<i32> },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_names_a_stream_and_cannot_escape_a_path() {
+        assert_eq!(StreamKey::new("dev").map(|key| key.as_str().to_owned()).ok().as_deref(), Some("dev"));
+        assert_eq!(StreamKey::new("agent-2").map(|key| key.as_str().to_owned()).ok().as_deref(), Some("agent-2"));
+        for bad in ["", "Dev", "../dev", "2dev", "dev/x"] {
+            assert!(StreamKey::new(bad).is_err(), "`{bad}` must be refused");
+        }
+    }
+
+    #[test]
+    fn an_answer_must_name_its_own_request_and_an_offered_option() {
+        let request = PermissionRequest {
+            id: "r1".to_owned(),
+            title: "Run a command?".to_owned(),
+            detail: "cargo xtask ci".to_owned(),
+            options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+        };
+        let ok = PermissionAnswer { request_id: "r1".to_owned(), choice: "Allow once".to_owned() };
+        assert!(request.accepts(&ok).is_ok());
+        let wrong_request = PermissionAnswer { request_id: "r2".to_owned(), choice: "Deny".to_owned() };
+        assert!(request.accepts(&wrong_request).is_err());
+        let invented = PermissionAnswer { request_id: "r1".to_owned(), choice: "Always".to_owned() };
+        assert!(request.accepts(&invented).is_err());
+    }
+}
