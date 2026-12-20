@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B5** Move stream model to the info line and brighten stream status colors
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **B5** Move stream model to the info line and brighten stream status colors
   Why: The left stream cards repeat the provider/model on every row instead of showing the
    selected stream's profile in the info line, and status colors are too muted to tell working,
    waiting and finished streams apart.
@@ -32,13 +37,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    selected stream's model/provider; working/waiting/idle cards use distinct bright colors;
    snapshot and style tests cover the layout and colors; cargo test and cargo xtask plan are
    green.
-  `files: app/src,README.md`
+  `files: app/src,README.md` — `844a539`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **B4** Highlight the focused TUI pane on Tab
   Why: Pressing Tab moves focus between streams, log and permissions, but only the small banner
    text changes, so the owner cannot see which pane is active.
