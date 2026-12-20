@@ -2,21 +2,119 @@
 
 A local console over several coding agents working in parallel, each in its own working directory
 (usually a git worktree), with its own agent process and model. It works with any project and knows
-none of them. The supervisor owns the agent processes, one window shows every stream, their
-logs and results, and every permission question an agent asks lands in one queue. An agent program
-is replaceable: `pi` is the first backend, not the definition of the tool.
+none of them: a stream is a config row, and everything else comes from the agent's own events.
+`pi` is the first backend, not the definition of the tool.
 
 Status lives in `plan/STATUS.md`; the owner's brief is `BRIEF.md`; the design is `PROJECT.md`; the
 rules are `AGENTS.md`.
 
-## Build and run
+## Build
 
 ```sh
-cargo build
-cargo test -p orch-core --lib --tests
-./target/debug/orch help
-cargo xtask status
+cargo build --release
+# binary: ./target/release/orch
 ```
 
-The bootstrap binary only prints its usage: the supervisor (`orch serve`) and the terminal console
-(`orch tui`) are the first tasks of the plan.
+`pi` must be on `PATH` for the `pi` backend.
+
+## Initial config
+
+Run from a repository or a directory containing your worktrees:
+
+```sh
+orch init
+```
+
+It asks for the provider and model (`Provider (blank for none):`, `Model:`) and writes
+`orch.json` with one stream per git worktree, keyed by branch (`feature/x` becomes `feature-x`,
+with `-2` suffixes for collisions). Main, linked and detached worktrees are included; bare
+repositories are skipped.
+
+To skip git entirely, pass workdirs by hand:
+
+```sh
+orch init --workdir dev=/path/to/main --workdir feature-x=/path/to/worktree \
+  --provider opencode-go-2 --model deepseek-v4.1-flash
+```
+
+Without `key=`, the stream key comes from the directory name. Other flags: `--backend <name>`
+(default `pi`), `--config <path>` (default `orch.json`), `--force` to overwrite an existing config.
+The config is local to the project (`orch.json` in the root); `.orch/` holds generated runtime files
+and is gitignored.
+
+## Run
+
+Terminal 1:
+
+```sh
+./target/release/orch serve --config orch.json
+```
+
+The socket defaults to `<config dir>/.orch/orch.sock`. CLI and TUI clients look for
+`.orch/orch.sock` in the current directory unless `--socket <path>` is passed.
+
+Terminal 2 (from the same directory):
+
+```sh
+orch status
+orch tui
+```
+
+Closing `orch tui` never stops agents; closing `orch serve` shuts the sessions down and a later
+`orch serve` restores streams, logs and journals from `.orch/`.
+
+## CLI
+
+```sh
+orch status                              # stream cards: key, status, model, label, workdir
+orch prompt <stream> <text>              # send a prompt and print its events until turn end
+orch permissions                         # open permission requests across all streams
+orch answer <stream> <id> <choice>       # answer one request
+orch models <stream>                     # providers and models the backend reports
+orch model <stream> <model> [--provider <name>]  # switch a stream's model profile
+orch mcp [--socket <path>] [--actor <name>]      # MCP stdio server for the chief agent
+orch tui [--socket <path>]               # terminal console
+orch help
+```
+
+Model switches are refused with the backend's reason and leave the old model in place.
+
+## TUI keys
+
+- `Tab` — cycle focus: streams / log / permissions
+- `j` / `k` — move in the focused list, or scroll the log
+- `i` or `Enter` — input line: `Enter` prompt, `Ctrl+S` steer, `Esc` cancel
+- `x` — abort the selected stream's turn
+- `m` — open model picker, `Enter` switch
+- `a` / `f` / `d` — answer selected request allow-once / allow-for-stream / deny
+- `1`..`9` — answer with the numbered offered option
+- `r` — refresh, `q` — quit
+
+A banner says `supervisor unavailable — reconnecting…` while `orch serve` is absent and disappears
+when the console reconnects and reloads the board.
+
+## Chief agent over MCP
+
+The chief is an ordinary stream in `orch.json`. Give it this MCP server command (via `pi mcp` or
+another MCP client):
+
+```sh
+orch mcp --socket .orch/orch.sock --actor chief-agent
+```
+
+Tools: `list_streams`, `list_permissions`, `get_stream_status`, `get_stream_log` (read-only) and
+`send_prompt`, `answer_permission` (require `"confirmed": true`). Every chief action is journaled
+with its actor.
+
+## Runtime files
+
+Under `<config dir>/.orch/`:
+
+- `orch.sock` — supervisor Unix socket
+- `streams/<key>.json` — config snapshot, status, exit code, session reference, order
+- `logs/<key>.jsonl` — append-only event log
+- `journal.jsonl` — permission decisions and non-person actions
+
+On restart restored streams show `resuming` until the agent's first event; a backend that supports
+resuming receives `--session-id <saved id>` (pi), others relaunch fresh. A stream whose workdir no
+longer exists becomes `crashed` with a named error while other streams keep working.

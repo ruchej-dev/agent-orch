@@ -14,6 +14,7 @@
     clippy::unreachable
 )]
 
+mod init;
 mod tui;
 
 use std::path::{Path, PathBuf};
@@ -34,6 +35,7 @@ const USAGE: &str = "\
 usage: orch <command>
 
 commands:
+  init [options]                              write orch.json from git worktrees or --workdir rows
   serve [--config <path>] [--socket <path>]   run the supervisor that owns the agent streams
   status [--socket <path>]                    print each stream's status and model
   prompt [--socket <path>] <stream> <text>    send a prompt and print its events
@@ -54,6 +56,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("help" | "--help" | "-h") => print!("{USAGE}"),
         Some("--version" | "-V") => println!("{VERSION}"),
+        Some("init") => finish(init::run(&args[1..])),
         Some("serve") => finish(run_serve(&args[1..])),
         Some("status") => finish(run_status(&args[1..])),
         Some("prompt") => finish(run_prompt(&args[1..])),

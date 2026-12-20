@@ -61,6 +61,9 @@ Three parts, one boundary each:
 
 Rules the architecture keeps:
 
+- `orch init` is a setup-only helper that may call `git worktree list --porcelain` to propose stream
+  rows and prompts for provider/model; the supervisor, console, backends and socket never read
+  project files or call project tools.
 - The supervisor is the only owner of agent processes and stream state; a client never spawns an
   agent and never writes another stream's session.
 - Closing the console leaves the agents running; reopening it reattaches to the state on disk and

@@ -11,7 +11,7 @@ use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, St
 use orch_supervisor::fake::{FakeBackend, FakeCall};
 use orch_supervisor::{
     AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, SendCommand, SocketServer, StreamSpec, Supervisor,
-    SupervisorConfig,
+    SupervisorConfig, WorkspaceConfig,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -603,5 +603,140 @@ fn the_mcp_binary_serves_a_scripted_chief_that_uses_only_the_socket() -> TestRes
     drop(stdin);
     let status = child.wait()?;
     assert!(status.success(), "the MCP server exits cleanly when stdin closes");
+    Ok(())
+}
+
+fn run_orch_in(dir: &Path, args: &[&str]) -> Result<Output, Box<dyn Error>> {
+    Ok(Command::new(env!("CARGO_BIN_EXE_orch")).current_dir(dir).args(args).output()?)
+}
+
+fn run_orch_with_input(dir: &Path, args: &[&str], input: &str) -> Result<Output, Box<dyn Error>> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_orch"))
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input.as_bytes())?;
+        stdin.flush()?;
+    }
+    Ok(child.wait_with_output()?)
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> Result<(), Box<dyn Error>> {
+    let output = Command::new("git").current_dir(dir).args(args).output()?;
+    if !output.status.success() {
+        return Err(
+            std::io::Error::other(format!("git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr))).into()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn init_writes_config_from_git_worktrees_and_prompts_for_provider_and_model() -> TestResult {
+    let temp = TempSocket::new("init-git")?;
+    let repo = temp.dir();
+    run_git(repo, &["init", "-q"])?;
+    run_git(repo, &["symbolic-ref", "HEAD", "refs/heads/dev"])?;
+    run_git(
+        repo,
+        &[
+            "-c",
+            "user.name=Orch",
+            "-c",
+            "user.email=orch@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            "init",
+        ],
+    )?;
+    let linked = repo.join("linked");
+    run_git(repo, &["worktree", "add", "-q", "-b", "feature/one", &linked.to_string_lossy(), "HEAD"])?;
+    let config_path = repo.join("orch.json");
+
+    let output =
+        run_orch_with_input(repo, &["init", "--config", &config_path.to_string_lossy()], "test-provider\nm1\n")?;
+    assert!(output.status.success(), "init failed: {}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("Provider") && stdout.contains("Model"), "init prompts for provider/model: {stdout}");
+    assert!(stdout.contains("wrote 2 stream(s)"), "init reports both worktrees: {stdout}");
+
+    let config = WorkspaceConfig::load(&config_path)?;
+    assert_eq!(config.streams.len(), 2);
+    let dev = config.streams.iter().find(|spec| spec.key.as_str() == "dev").ok_or("missing dev stream")?;
+    let feature =
+        config.streams.iter().find(|spec| spec.key.as_str() == "feature-one").ok_or("missing feature-one stream")?;
+    assert_eq!(dev.workdir, std::fs::canonicalize(repo)?);
+    assert_eq!(dev.label.as_deref(), Some("dev"));
+    assert_eq!(feature.workdir, std::fs::canonicalize(&linked)?);
+    assert_eq!(feature.label.as_deref(), Some("feature/one"));
+    for spec in &config.streams {
+        assert_eq!(spec.backend, "pi");
+        assert_eq!(spec.model, ModelChoice { provider: Some("test-provider".to_owned()), model: "m1".to_owned() });
+    }
+
+    let refused =
+        run_orch_in(repo, &["init", "--config", &config_path.to_string_lossy(), "--provider", "p", "--model", "m2"])?;
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8(refused.stderr)?;
+    assert!(stderr.contains("already exists") && stderr.contains("--force"), "got `{stderr}`");
+
+    let forced = run_orch_in(
+        repo,
+        &["init", "--config", &config_path.to_string_lossy(), "--force", "--provider", "p", "--model", "m2"],
+    )?;
+    assert!(forced.status.success(), "forced init failed: {}", String::from_utf8_lossy(&forced.stderr));
+    let config = WorkspaceConfig::load(&config_path)?;
+    assert_eq!(
+        config.streams.first().map(|spec| spec.model.clone()),
+        Some(ModelChoice { provider: Some("p".to_owned()), model: "m2".to_owned() })
+    );
+    Ok(())
+}
+
+#[test]
+fn init_workdir_flag_skips_git_and_works_outside_a_repository() -> TestResult {
+    let temp = TempSocket::new("init-workdir")?;
+    let root = temp.dir();
+    let first = root.join("first-tree");
+    let second = root.join("second");
+    std::fs::create_dir_all(&first)?;
+    std::fs::create_dir_all(&second)?;
+    let config_path = root.join("orch.json");
+    let first_arg = format!("dev={}", first.display());
+    let output = run_orch_in(
+        root,
+        &[
+            "init",
+            "--config",
+            &config_path.to_string_lossy(),
+            "--provider",
+            "p",
+            "--model",
+            "m1",
+            "--workdir",
+            &first_arg,
+            "--workdir",
+            &second.to_string_lossy(),
+        ],
+    )?;
+    assert!(output.status.success(), "init --workdir failed: {}", String::from_utf8_lossy(&output.stderr));
+    let config = WorkspaceConfig::load(&config_path)?;
+    assert_eq!(config.streams.len(), 2);
+    let dev = config.streams.first().ok_or("missing dev")?;
+    assert_eq!(dev.key, key("dev")?);
+    assert_eq!(dev.workdir, std::fs::canonicalize(&first)?);
+    let second_spec = config.streams.get(1).ok_or("missing second")?;
+    assert_eq!(second_spec.key, key("second")?);
+    assert_eq!(second_spec.workdir, std::fs::canonicalize(&second)?);
+    assert_eq!(second_spec.label.as_deref(), Some("second"));
+    for spec in &config.streams {
+        assert_eq!(spec.model, ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() });
+    }
     Ok(())
 }

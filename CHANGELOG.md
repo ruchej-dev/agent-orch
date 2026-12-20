@@ -26,3 +26,6 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - Streams survive a supervisor restart: their config snapshot, last status, session reference and
   append-only event log live under `.orch/`, restored streams show `resuming` until their agent
   relaunches or resumes, a missing workdir is a named error and the permission journal persists (D2).
+- `orch init` writes `orch.json` from `git worktree list` (one stream per branch/worktree), prompts
+  for provider/model unless flags are given, and skips git with repeatable `--workdir <key>=<path>`
+  rows (C2).

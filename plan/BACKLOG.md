@@ -20,6 +20,17 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **C2** orch init builds orch.json from git worktrees or explicit workdirs
+  Why: Setting up a workspace by hand means listing every worktree and repeating the same
+   provider/model.
+  Shape: Add orch init: discover git worktrees via git worktree list --porcelain, prompt for
+   provider/model when not passed as flags, and write orch.json; --workdir <key>=<path>
+   (repeatable) skips git discovery; refuse to overwrite without --force.
+  Done: orch init writes a valid orch.json with one stream per worktree/branch and asks for
+   provider/model; --workdir builds streams without reading git; existing config is refused
+   unless --force; README/USAGE and tests cover it; cargo test and cargo xtask plan are green.
+  `files: app/src,PROJECT.md`
+
 ## Bugs
 
 ## Next
