@@ -296,6 +296,7 @@ pub struct TuiApp {
     last_error: Option<String>,
     notice: Option<String>,
     refresh_needed: bool,
+    select_mode: bool,
     palette: Palette,
     image_hits: RefCell<Vec<(Rect, String)>>,
 }
@@ -319,6 +320,7 @@ impl TuiApp {
             last_error: None,
             notice: None,
             refresh_needed: false,
+            select_mode: false,
             palette: Palette::truecolor(),
             image_hits: RefCell::new(Vec::new()),
         }
@@ -350,6 +352,11 @@ impl TuiApp {
         let needed = self.refresh_needed;
         self.refresh_needed = false;
         needed
+    }
+
+    /// Whether the terminal should capture mouse clicks (false in select/copy mode).
+    pub fn mouse_capture_enabled(&self) -> bool {
+        !self.select_mode
     }
 
     /// The currently selected stream key, when any stream exists.
@@ -757,6 +764,10 @@ impl TuiApp {
                 let index = ch.to_digit(10).and_then(|digit| usize::try_from(digit).ok())?.checked_sub(1)?;
                 self.answer_option(index)
             }
+            KeyCode::Char('s') => {
+                self.select_mode = !self.select_mode;
+                None
+            }
             KeyCode::Char('r') => {
                 self.refresh_needed = true;
                 None
@@ -1077,7 +1088,11 @@ impl TuiApp {
                 ]
             }
             Mode::Normal => {
-                let hint = "Tab focus · j/k move/scroll · i prompt · x abort · m models · a/f/d answer · 1..9 option · r refresh · q quit";
+                let hint = if self.select_mode {
+                    "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
+                } else {
+                    "Tab focus · j/k move/scroll · i prompt · x abort · m models · a/f/d answer · 1..9 option · s select · r refresh · q quit"
+                };
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
                         let color = self.palette.status_color(view.status);
@@ -1416,6 +1431,7 @@ fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
         .spawn(move || event_thread(thread_socket, thread_tx, thread_stop));
     let mut app = TuiApp::with_system_colors(system_colors);
     let mut client: Option<SocketClient> = None;
+    let mut mouse_captured = true;
     refresh_from_supervisor(&mut app, &mut client, &socket);
     loop {
         while let Ok(message) = net_rx.try_recv() {
@@ -1443,14 +1459,33 @@ fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
         if event::poll(Duration::from_millis(50)).map_err(|error| format!("cannot poll the terminal: {error}"))? {
             match event::read().map_err(|error| format!("cannot read a terminal event: {error}"))? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    let mut quit = false;
                     if let Some(action) = app.handle_key(key)
                         && let Some(true) = dispatch_action(action, &mut app, &mut client, &socket)
                     {
+                        quit = true;
+                    }
+                    let want_capture = app.mouse_capture_enabled();
+                    if want_capture != mouse_captured {
+                        let mut stdout = std::io::stdout();
+                        let toggled = if want_capture {
+                            execute!(stdout, EnableMouseCapture)
+                        } else {
+                            execute!(stdout, DisableMouseCapture)
+                        };
+                        if toggled.is_ok() {
+                            mouse_captured = want_capture;
+                        }
+                        let _ = stdout.flush();
+                    }
+                    if quit {
                         stop.store(true, Ordering::Relaxed);
                         break;
                     }
                 }
-                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                Event::Mouse(mouse)
+                    if app.mouse_capture_enabled() && mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
+                {
                     if let Some(path) = app.click_at(mouse.column, mouse.row)
                         && let Err(error) = open_image(&path)
                     {
@@ -2071,6 +2106,21 @@ mod tests {
         let chief_row = lines.iter().position(|line| line.contains("chief ·")).ok_or("chief row")?;
         let divider_row = lines.get(chief_row.saturating_sub(1)).ok_or("divider row")?;
         assert!(divider_row.contains("────"), "a horizontal divider sits above chief: {snap}");
+        Ok(())
+    }
+    #[test]
+    fn select_mode_releases_mouse_capture_and_shows_a_hint() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        assert!(app.mouse_capture_enabled(), "image clicks capture the mouse by default");
+        let _ = press(&mut app, KeyCode::Char('s'));
+        assert!(!app.mouse_capture_enabled(), "s releases the mouse for terminal selection");
+        let select = snapshot(&app, 110, 20)?;
+        assert!(select.contains("SELECT MODE"), "select mode is named: {select}");
+        assert!(select.contains("drag log text to select"), "select mode hints selection: {select}");
+        let _ = press(&mut app, KeyCode::Char('s'));
+        assert!(app.mouse_capture_enabled(), "s again restores image clicks");
+        let normal = snapshot(&app, 110, 20)?;
+        assert!(!normal.contains("SELECT MODE"), "select hint disappears: {normal}");
         Ok(())
     }
 }

@@ -14,6 +14,8 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   the backend writes an allow rule for the `orch` server into the chief workdir's pi permission
   config (preserving other rules) and launches the chief with `--approve`; ordinary streams are
   untouched (D4).
+- In `orch tui`, `s` toggles select/copy mode: it releases terminal mouse capture so log text can
+  be selected and copied with the terminal shortcut, and `s` again restores image-path clicks (B9).
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.

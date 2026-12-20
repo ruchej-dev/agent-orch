@@ -115,6 +115,8 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `m` — open model picker, `Enter` switch
 - `a` / `f` / `d` — answer selected request allow-once / allow-for-stream / deny
 - `1`..`9` — answer with the numbered offered option
+- `s` — toggle select/copy mode: releases terminal mouse capture so dragging over the log selects
+  text and your terminal's copy shortcut works; press `s` again to restore image-path clicks
 - `r` — refresh, `q` — quit
 
 Stream cards on the left show key, label, status and last activity without repeating the
