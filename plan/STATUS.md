@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=A1 state=doing base=bbb603d updated=2026-12-20
+STATE: milestone=M1 phase=A task=- state=idle base=7356f39 updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,8 +12,7 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-A1 is next: A stream record is owned by one supervisor: its config row, status, model and recent
-events are queryable, and two streams move independently over a fake backend
+Nothing is scheduled: 7 open tasks wait in `## Next`.
 
 ## Index
 

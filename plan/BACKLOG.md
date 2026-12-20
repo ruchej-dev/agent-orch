@@ -20,22 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **A1** A stream record is owned by one supervisor: its config row, status, model and recent events are queryable, and two streams move independently over a fake backend
-  Why: The first promise is one owner for all stream state (ADR 0001). Built against a fake
-   backend first, so the state machine is tested before any agent program's wire is involved
-   (ADR 0002).
-  Shape: Add a crates/orch-supervisor crate: StreamSpec from a small workspace config (key,
-   workdir, backend, model profile), StreamRuntime (status, session handle, bounded event
-   ring), Supervisor with add_stream, send(Prompt|Steer|Abort), set_model, answer, subscribe,
-   and a FakeBackend test double; status transitions Idle, Working, WaitingForPermission,
-   Crashed; a crashed session keeps its exit code and can be restarted; no socket yet.
-  Done: A supervisor over the fake backend moves two streams independently through idle,
-   working, waiting and idle; a prompt during a turn is steered or queued by name; status
-   reflects each stream; a crashed session is reported with its exit code and restarts; a test
-   proves one stream's blocked turn does not block the other; cargo test and cargo xtask plan
-   are green.
-  `files: crates,app/src/main.rs`
-
 ## Bugs
 
 ## Next
@@ -137,3 +121,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates,app/src/main.rs,PROJECT.md`
 
 ## Done
+- `[x]` **A1** A stream record is owned by one supervisor: its config row, status, model and recent events are queryable, and two streams move independently over a fake backend
+  Why: The first promise is one owner for all stream state (ADR 0001). Built against a fake
+   backend first, so the state machine is tested before any agent program's wire is involved
+   (ADR 0002).
+  Shape: Add a crates/orch-supervisor crate: StreamSpec from a small workspace config (key,
+   workdir, backend, model profile), StreamRuntime (status, session handle, bounded event
+   ring), Supervisor with add_stream, send(Prompt|Steer|Abort), set_model, answer, subscribe,
+   and a FakeBackend test double; status transitions Idle, Working, WaitingForPermission,
+   Crashed; a crashed session keeps its exit code and can be restarted; no socket yet.
+  Done: A supervisor over the fake backend moves two streams independently through idle,
+   working, waiting and idle; a prompt during a turn is steered or queued by name; status
+   reflects each stream; a crashed session is reported with its exit code and restarts; a test
+   proves one stream's blocked turn does not block the other; cargo test and cargo xtask plan
+   are green.
+  `files: crates,app/src/main.rs` — `7356f39`
+
