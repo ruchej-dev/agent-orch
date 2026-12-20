@@ -13,7 +13,9 @@ use std::path::PathBuf;
 
 use orch_backend::ModelCatalog;
 use orch_core::json::Json;
-use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
+use orch_core::{
+    AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey, UsageSummary,
+};
 
 use crate::runtime::{LoggedEvent, StreamView};
 use crate::supervisor::{OpenPermission, SupervisorEvent};
@@ -131,6 +133,130 @@ pub fn model_catalog_from_json(json: &Json) -> Result<ModelCatalog, ProtocolErro
     Ok(ModelCatalog { providers, models })
 }
 
+/// Serializes an accelerated/backend usage report.
+pub fn agent_usage_to_json(usage: &AgentUsage) -> Json {
+    Json::object(vec![
+        ("input", Json::integer(i64::try_from(usage.input).unwrap_or(i64::MAX))),
+        ("output", Json::integer(i64::try_from(usage.output).unwrap_or(i64::MAX))),
+        ("cache_read", Json::integer(i64::try_from(usage.cache_read).unwrap_or(i64::MAX))),
+        ("cache_write", Json::integer(i64::try_from(usage.cache_write).unwrap_or(i64::MAX))),
+        ("total_tokens", Json::integer(i64::try_from(usage.total_tokens).unwrap_or(i64::MAX))),
+        ("cost_micros", Json::integer(i64::try_from(usage.cost_micros).unwrap_or(i64::MAX))),
+        (
+            "context_window",
+            usage
+                .context_window
+                .map(|value| Json::integer(i64::try_from(value).unwrap_or(i64::MAX)))
+                .unwrap_or(Json::Null),
+        ),
+        ("auto_compact", usage.auto_compact.map(Json::Bool).unwrap_or(Json::Null)),
+    ])
+}
+
+/// Parses a backend usage report.
+pub fn agent_usage_from_json(json: &Json) -> Result<AgentUsage, ProtocolError> {
+    let optional_bool = |field: &str| -> Result<Option<bool>, ProtocolError> {
+        match json.get(field) {
+            None | Some(Json::Null) => Ok(None),
+            Some(Json::Bool(value)) => Ok(Some(*value)),
+            Some(other) => {
+                Err(ProtocolError::new(format!("`{field}` must be a boolean or null, found {}", other.kind())))
+            }
+        }
+    };
+    let optional_u64 = |field: &str| -> Result<Option<u64>, ProtocolError> {
+        match json.get(field) {
+            None | Some(Json::Null) => Ok(None),
+            Some(value) => {
+                let raw = value
+                    .as_i64()
+                    .ok_or_else(|| ProtocolError::new(format!("`{field}` must be a non-negative integer")))?;
+                Ok(Some(
+                    u64::try_from(raw)
+                        .map_err(|_| ProtocolError::new(format!("`{field}` must be a non-negative integer")))?,
+                ))
+            }
+        }
+    };
+    let required_u64 = |field: &str| -> Result<u64, ProtocolError> {
+        optional_u64(field)?.ok_or_else(|| ProtocolError::new(format!("usage is missing `{field}`")))
+    };
+    Ok(AgentUsage {
+        input: required_u64("input")?,
+        output: required_u64("output")?,
+        cache_read: required_u64("cache_read")?,
+        cache_write: required_u64("cache_write")?,
+        total_tokens: required_u64("total_tokens")?,
+        cost_micros: required_u64("cost_micros")?,
+        context_window: optional_u64("context_window")?,
+        auto_compact: optional_bool("auto_compact")?,
+    })
+}
+
+/// Serializes a stream's accumulated usage summary.
+pub fn usage_summary_to_json(summary: &UsageSummary) -> Json {
+    Json::object(vec![
+        ("input", Json::integer(i64::try_from(summary.input).unwrap_or(i64::MAX))),
+        ("output", Json::integer(i64::try_from(summary.output).unwrap_or(i64::MAX))),
+        ("cache_read", Json::integer(i64::try_from(summary.cache_read).unwrap_or(i64::MAX))),
+        ("cache_write", Json::integer(i64::try_from(summary.cache_write).unwrap_or(i64::MAX))),
+        ("cost_micros", Json::integer(i64::try_from(summary.cost_micros).unwrap_or(i64::MAX))),
+        ("context_tokens", Json::integer(i64::try_from(summary.context_tokens).unwrap_or(i64::MAX))),
+        (
+            "context_window",
+            summary
+                .context_window
+                .map(|value| Json::integer(i64::try_from(value).unwrap_or(i64::MAX)))
+                .unwrap_or(Json::Null),
+        ),
+        ("auto_compact", Json::Bool(summary.auto_compact)),
+        (
+            "cache_hit_tenths",
+            summary.cache_hit_tenths.map(|value| Json::integer(i64::from(value))).unwrap_or(Json::Null),
+        ),
+    ])
+}
+
+/// Parses a stream's accumulated usage summary; an old snapshot without one is all zeroes.
+pub fn usage_summary_from_json(json: &Json) -> Result<UsageSummary, ProtocolError> {
+    let optional_u64 = |field: &str| -> Result<Option<u64>, ProtocolError> {
+        match json.get(field) {
+            None | Some(Json::Null) => Ok(None),
+            Some(value) => {
+                let raw = value
+                    .as_i64()
+                    .ok_or_else(|| ProtocolError::new(format!("`{field}` must be a non-negative integer")))?;
+                Ok(Some(
+                    u64::try_from(raw)
+                        .map_err(|_| ProtocolError::new(format!("`{field}` must be a non-negative integer")))?,
+                ))
+            }
+        }
+    };
+    let cache_hit_tenths = match json.get("cache_hit_tenths") {
+        None | Some(Json::Null) => None,
+        Some(value) => {
+            let raw = value
+                .as_i64()
+                .ok_or_else(|| ProtocolError::new("`cache_hit_tenths` must be a non-negative integer or null"))?;
+            let tenths =
+                u16::try_from(raw).map_err(|_| ProtocolError::new("`cache_hit_tenths` is out of range for u16"))?;
+            Some(tenths)
+        }
+    };
+    Ok(UsageSummary {
+        input: optional_u64("input")?.unwrap_or(0),
+        output: optional_u64("output")?.unwrap_or(0),
+        cache_read: optional_u64("cache_read")?.unwrap_or(0),
+        cache_write: optional_u64("cache_write")?.unwrap_or(0),
+        cost_micros: optional_u64("cost_micros")?.unwrap_or(0),
+        context_tokens: optional_u64("context_tokens")?.unwrap_or(0),
+        context_window: optional_u64("context_window")?,
+        auto_compact: json.get("auto_compact").and_then(Json::as_bool).unwrap_or(false),
+        cache_hit_tenths,
+    })
+}
+
 /// Serializes one stream record for `list_streams` responses.
 pub fn stream_view_to_json(view: &StreamView) -> Json {
     Json::object(vec![
@@ -143,6 +269,7 @@ pub fn stream_view_to_json(view: &StreamView) -> Json {
         ("exit_code", view.exit_code.map(|code| Json::integer(i64::from(code))).unwrap_or(Json::Null)),
         ("pending_prompts", Json::integer(i64::try_from(view.pending_prompts).unwrap_or(i64::MAX))),
         ("open_permissions", Json::array(view.open_permissions.iter().map(permission_request_to_json).collect())),
+        ("usage", usage_summary_to_json(&view.usage)),
     ])
 }
 
@@ -178,7 +305,11 @@ pub fn stream_view_from_json(json: &Json) -> Result<StreamView, ProtocolError> {
         Some(_) => return Err(ProtocolError::new("`open_permissions` must be an array")),
         None => Vec::new(),
     };
-    Ok(StreamView { key, workdir, label, backend, model, status, exit_code, pending_prompts, open_permissions })
+    let usage = match json.get("usage") {
+        Some(value) => usage_summary_from_json(value)?,
+        None => UsageSummary::default(),
+    };
+    Ok(StreamView { key, workdir, label, backend, model, status, exit_code, pending_prompts, open_permissions, usage })
 }
 
 /// Serializes a logged agent event with its stream sequence number.
@@ -276,6 +407,13 @@ pub fn agent_event_to_json(event: &AgentEvent) -> Json {
             Json::Object(fields)
         }
         AgentEvent::TurnEnded => Json::object(vec![("type", Json::string("turn_ended"))]),
+        AgentEvent::Usage(usage) => {
+            let mut fields = vec![("type".to_owned(), Json::string("usage"))];
+            if let Json::Object(inner) = agent_usage_to_json(usage) {
+                fields.extend(inner);
+            }
+            Json::Object(fields)
+        }
         AgentEvent::Failed { message } => {
             Json::object(vec![("type", Json::string("failed")), ("message", Json::string(message.clone()))])
         }
@@ -306,6 +444,7 @@ pub fn agent_event_from_json(json: &Json) -> Result<AgentEvent, ProtocolError> {
         }),
         "permission" => Ok(AgentEvent::Permission(permission_request_from_json(json)?)),
         "turn_ended" => Ok(AgentEvent::TurnEnded),
+        "usage" => Ok(AgentEvent::Usage(agent_usage_from_json(json)?)),
         "failed" => Ok(AgentEvent::Failed { message: required_str(json, "message")?.to_owned() }),
         "exited" => {
             let code = match json.get("code") {
@@ -414,6 +553,16 @@ mod tests {
                 options: vec!["Allow".to_owned(), "Deny".to_owned()],
             }),
             AgentEvent::TurnEnded,
+            AgentEvent::Usage(AgentUsage {
+                input: 1_000,
+                output: 2_000,
+                cache_read: 9_000,
+                cache_write: 500,
+                total_tokens: 500_000,
+                cost_micros: 389_000,
+                context_window: Some(1_000_000),
+                auto_compact: Some(true),
+            }),
             AgentEvent::Failed { message: "boom".to_owned() },
             AgentEvent::Exited { code: Some(7) },
             AgentEvent::Exited { code: None },
@@ -444,6 +593,17 @@ mod tests {
                 detail: "ls".to_owned(),
                 options: vec!["Allow".to_owned()],
             }],
+            usage: UsageSummary {
+                input: 1_000,
+                output: 2_000,
+                cache_read: 9_000,
+                cache_write: 500,
+                cost_micros: 389_000,
+                context_tokens: 500_000,
+                context_window: Some(1_000_000),
+                auto_compact: true,
+                cache_hit_tenths: Some(900),
+            },
         };
         let json = stream_view_to_json(&view);
         let text = json.to_json_string();

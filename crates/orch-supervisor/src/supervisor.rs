@@ -160,7 +160,7 @@ enum Command {
 enum Response {
     Unit,
     Outcome(SendOutcome),
-    Stream(StreamView),
+    Stream(Box<StreamView>),
     Streams(Vec<StreamView>),
     Permissions(Vec<OpenPermission>),
     Models(ModelCatalog),
@@ -234,7 +234,7 @@ impl Supervisor {
     /// Adds one stream and launches its agent session.
     pub fn add_stream(&self, spec: StreamSpec) -> Result<StreamView, SupervisorError> {
         match self.request(Command::AddStream(spec))? {
-            Response::Stream(view) => Ok(view),
+            Response::Stream(view) => Ok(*view),
             other => Err(wrong_reply("add_stream", &other)),
         }
     }
@@ -250,7 +250,7 @@ impl Supervisor {
     /// One stream's current record.
     pub fn stream(&self, key: &StreamKey) -> Result<StreamView, SupervisorError> {
         match self.request(Command::Stream(key.clone()))? {
-            Response::Stream(view) => Ok(view),
+            Response::Stream(view) => Ok(*view),
             other => Err(wrong_reply("stream", &other)),
         }
     }
@@ -331,7 +331,7 @@ impl Supervisor {
     /// Relaunches a crashed stream's session and clears its crash record.
     pub fn restart(&self, key: &StreamKey) -> Result<StreamView, SupervisorError> {
         match self.request(Command::Restart(key.clone()))? {
-            Response::Stream(view) => Ok(view),
+            Response::Stream(view) => Ok(*view),
             other => Err(wrong_reply("restart", &other)),
         }
     }
@@ -394,6 +394,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
             event_ring,
             item.record.exit_code,
             item.record.resume_token,
+            item.record.usage,
             item.events,
         );
         order.push(key.clone());
@@ -465,7 +466,7 @@ impl LoopState {
                 }
                 Ok(Response::Unit)
             }
-            Command::AddStream(spec) => self.add_stream(spec).map(Response::Stream),
+            Command::AddStream(spec) => self.add_stream(spec).map(|view| Response::Stream(Box::new(view))),
             Command::Send { key, sent_by, action } => {
                 self.send_to_stream(&key, &sent_by, action).map(Response::Outcome)
             }
@@ -473,7 +474,7 @@ impl LoopState {
             Command::Answer { key, answered_by, answer } => {
                 self.answer_stream(&key, &answered_by, answer).map(|()| Response::Unit)
             }
-            Command::Restart(key) => self.restart_stream(&key).map(Response::Stream),
+            Command::Restart(key) => self.restart_stream(&key).map(|view| Response::Stream(Box::new(view))),
             Command::ListStreams => {
                 let views =
                     self.order.iter().filter_map(|key| self.streams.get(key)).map(StreamRuntime::view).collect();
@@ -492,7 +493,7 @@ impl LoopState {
             }
             Command::Stream(key) => {
                 let runtime = self.streams.get(&key).ok_or_else(|| unknown_stream(&key))?;
-                Ok(Response::Stream(runtime.view()))
+                Ok(Response::Stream(Box::new(runtime.view())))
             }
             Command::AvailableModels(key) => {
                 let runtime = self.streams.get(&key).ok_or_else(|| unknown_stream(&key))?;
@@ -588,6 +589,7 @@ impl LoopState {
             status: runtime.status,
             exit_code: runtime.exit_code,
             resume_token: runtime.resume_token.clone(),
+            usage: runtime.usage.clone(),
             order,
         };
         let _ = store.write_record(&record);
@@ -943,6 +945,9 @@ impl LoopState {
                             }
                         }
                     }
+                }
+                AgentEvent::Usage(usage) => {
+                    runtime.usage.apply(&usage);
                 }
                 AgentEvent::Started { .. }
                 | AgentEvent::Message { .. }

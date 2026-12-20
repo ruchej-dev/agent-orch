@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use orch_core::json::Json;
-use orch_core::{AgentEvent, ModelChoice, PermissionRequest, Status, StreamKey};
+use orch_core::{AgentEvent, AgentUsage, ModelChoice, PermissionRequest, Status, StreamKey};
 use orch_supervisor::fake::{FakeBackend, FakeCall};
 use orch_supervisor::{
     SendCommand, SendOutcome, SocketServer, StreamSpec, Supervisor, SupervisorConfig, WorkspaceConfig,
@@ -152,6 +152,20 @@ fn two_streams_survive_a_restart_with_labels_models_logs_and_resume_or_relaunch(
         },
         "qa log line persisted",
     )?;
+    assert!(resuming_control.emit(
+        &dev,
+        AgentEvent::Usage(AgentUsage {
+            input: 1_000,
+            output: 2_000,
+            cache_read: 9_000,
+            cache_write: 0,
+            total_tokens: 500_000,
+            cost_micros: 389_000,
+            context_window: Some(1_000_000),
+            auto_compact: Some(true),
+        })
+    ));
+    wait_for(|| first.stream(&dev).is_ok_and(|view| view.usage.context_tokens == 500_000), "dev usage persisted")?;
     assert_eq!(journal_records(&journal_path)?.len(), 1, "the permission answer is journaled");
     let dev_log_path = state_dir.join("logs/dev.jsonl");
     let dev_snapshot_path = state_dir.join("streams/dev.json");
@@ -170,6 +184,14 @@ fn two_streams_survive_a_restart_with_labels_models_logs_and_resume_or_relaunch(
     assert_eq!(restored_dev.label.as_deref(), Some("development"));
     assert_eq!(restored_dev.model, switched);
     assert_eq!(restored_dev.status, Status::Resuming);
+    assert_eq!(restored_dev.usage.input, 1_000);
+    assert_eq!(restored_dev.usage.output, 2_000);
+    assert_eq!(restored_dev.usage.cache_read, 9_000);
+    assert_eq!(restored_dev.usage.cache_hit_tenths, Some(900));
+    assert_eq!(restored_dev.usage.context_tokens, 500_000);
+    assert_eq!(restored_dev.usage.context_window, Some(1_000_000));
+    assert!(restored_dev.usage.auto_compact);
+    assert_eq!(restored_dev.usage.cost_micros, 389_000);
     assert_eq!(restored_qa.key, qa);
     assert_eq!(restored_qa.label.as_deref(), Some("qa work"));
     assert_eq!(restored_qa.model, model("q", "m2"));

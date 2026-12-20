@@ -91,6 +91,7 @@ fn next_agent_event(client: &mut SocketClient, want_kind: &str) -> Result<(Strin
             AgentEvent::ToolResult { .. } => "tool_result",
             AgentEvent::Permission(_) => "permission",
             AgentEvent::TurnEnded => "turn_ended",
+            AgentEvent::Usage(_) => "usage",
             AgentEvent::Failed { .. } => "failed",
             AgentEvent::Exited { .. } => "exited",
         };

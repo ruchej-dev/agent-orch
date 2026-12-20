@@ -39,6 +39,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   bottom info line, and statuses use bright working/waiting/idle colors (B5); the TUI uses explicit
   truecolor RGB colors so themes cannot wash them to gray, and every transcript prefix has its own
   color (B6).
+- pi usage records become a stream usage summary (input/output/cache tokens, cache-hit rate, cost,
+  context tokens/window, auto-compaction), persisted across restarts and shown in a bottom metrics
+  line of the TUI like `↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto)` (C6).
 - `orch init` adds a chief stream (`.orch/chief`, `--no-chief` to skip), `orch serve` adds one for
   older configs, and the pi backend registers `orch mcp` in pi's `mcp.json` for the chief stream
   while ordinary streams exclude `mcp__orch__*` (C5).

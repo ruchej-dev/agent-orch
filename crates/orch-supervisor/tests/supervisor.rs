@@ -111,6 +111,7 @@ fn two_streams_move_independently_through_idle_working_waiting_and_idle() -> Tes
         exit_code: _,
         pending_prompts: _,
         open_permissions: _,
+        usage: _,
     } = dev_view.clone();
     assert_eq!(dev_view.label.as_deref(), Some("development"));
     assert_eq!(dev_view.model, ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() });

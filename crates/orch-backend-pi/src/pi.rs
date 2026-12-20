@@ -19,7 +19,7 @@ use orch_backend::{
     AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog, TOOL_SERVER_NAME, ToolServer,
 };
 use orch_core::json::Json;
-use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest};
+use orch_core::{AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest};
 
 use orch_core::jsonl::JsonlReader;
 
@@ -129,7 +129,14 @@ impl AgentBackend for PiRpc {
         });
         let detail = format!("pi rpc pid {pid}");
         let mut session = PiSession::start(Box::new(stdout), Box::new(stdin), events, detail, wait_exit)?;
-        session.session_id = session.query_session_id();
+        let state = session.query_state();
+        session.session_id = state.session_id;
+        if state.context_window.is_some() {
+            *lock(&session.state.context_window) = state.context_window;
+        }
+        if state.auto_compact.is_some() {
+            *lock(&session.state.auto_compact) = state.auto_compact;
+        }
         Ok(Box::new(session))
     }
 }
@@ -144,13 +151,26 @@ enum DialogKind {
     CancellableValue,
 }
 
+#[derive(Clone)]
+struct PiThreadState {
+    pending: Pending,
+    context_window: Arc<Mutex<Option<u64>>>,
+    auto_compact: Arc<Mutex<Option<bool>>>,
+}
+
 struct PiSession {
     writer: Writer,
     dialogs: Dialogs,
-    pending: Pending,
+    state: PiThreadState,
     next_id: Arc<AtomicU64>,
     session_id: Option<String>,
     reader: Option<JoinHandle<()>>,
+}
+
+struct PiState {
+    session_id: Option<String>,
+    context_window: Option<u64>,
+    auto_compact: Option<bool>,
 }
 
 impl PiSession {
@@ -163,19 +183,23 @@ impl PiSession {
     ) -> Result<Self, BackendError> {
         let writer: Writer = Arc::new(Mutex::new(Some(writer)));
         let dialogs: Dialogs = Arc::new(Mutex::new(HashMap::new()));
-        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let state = PiThreadState {
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            context_window: Arc::new(Mutex::new(None)),
+            auto_compact: Arc::new(Mutex::new(None)),
+        };
         let next_id = Arc::new(AtomicU64::new(0));
         let thread_writer = Arc::clone(&writer);
         let thread_dialogs = Arc::clone(&dialogs);
-        let thread_pending = Arc::clone(&pending);
+        let thread_state = state.clone();
         let handle = std::thread::Builder::new()
             .name("orch-pi-rpc".to_owned())
             .spawn(move || {
                 let mut reader = JsonlReader::new(reader);
-                run_reader(&mut reader, &thread_writer, &thread_dialogs, &thread_pending, events, detail, wait_exit);
+                run_reader(&mut reader, &thread_writer, &thread_dialogs, &thread_state, events, detail, wait_exit);
             })
             .map_err(|error| BackendError::new(format!("cannot start the pi reader thread: {error}")))?;
-        Ok(Self { writer, dialogs, pending, next_id, session_id: None, reader: Some(handle) })
+        Ok(Self { writer, dialogs, state, next_id, session_id: None, reader: Some(handle) })
     }
 
     fn command_id(&self) -> String {
@@ -209,38 +233,47 @@ impl PiSession {
     fn request_with_timeout(&self, build: impl FnOnce(&str) -> Json, timeout: Duration) -> Result<Json, BackendError> {
         let id = self.command_id();
         let (sender, receiver) = mpsc::sync_channel(1);
-        lock(&self.pending).insert(id.clone(), sender);
+        lock(&self.state.pending).insert(id.clone(), sender);
         let record = build(&id);
         if let Err(error) = self.write_record(&record) {
-            lock(&self.pending).remove(&id);
+            lock(&self.state.pending).remove(&id);
             return Err(error);
         }
         match receiver.recv_timeout(timeout) {
             Ok(response) => Ok(response),
             Err(_) => {
-                lock(&self.pending).remove(&id);
+                lock(&self.state.pending).remove(&id);
                 let command = record.get("type").and_then(Json::as_str).unwrap_or("command");
                 Err(BackendError::new(format!("pi did not answer `{command}` in time")))
             }
         }
     }
 
-    fn query_session_id(&self) -> Option<String> {
-        let response = self
-            .request_with_timeout(
-                |id| Json::object(vec![("id", Json::string(id)), ("type", Json::string("get_state"))]),
-                Duration::from_secs(2),
-            )
-            .ok()?;
+    fn query_state(&self) -> PiState {
+        let response = self.request_with_timeout(
+            |id| Json::object(vec![("id", Json::string(id)), ("type", Json::string("get_state"))]),
+            Duration::from_secs(2),
+        );
+        let Ok(response) = response else {
+            return PiState { session_id: None, context_window: None, auto_compact: None };
+        };
         if response.get("success").and_then(Json::as_bool) == Some(false) {
-            return None;
+            return PiState { session_id: None, context_window: None, auto_compact: None };
         }
-        response
-            .get("data")
+        let data = response.get("data");
+        let session_id = data
             .and_then(|data| data.get("sessionId"))
             .and_then(Json::as_str)
             .filter(|id| !id.is_empty())
-            .map(str::to_owned)
+            .map(str::to_owned);
+        let context_window = data
+            .and_then(|data| data.get("model"))
+            .and_then(|model| model.get("contextWindow"))
+            .and_then(Json::as_i64)
+            .and_then(|value| u64::try_from(value).ok())
+            .filter(|value| *value > 0);
+        let auto_compact = data.and_then(|data| data.get("autoCompactionEnabled")).and_then(Json::as_bool);
+        PiState { session_id, context_window, auto_compact }
     }
 }
 
@@ -527,7 +560,7 @@ fn run_reader<R: Read>(
     reader: &mut JsonlReader<R>,
     writer: &Writer,
     dialogs: &Dialogs,
-    pending: &Pending,
+    state: &PiThreadState,
     events: Arc<dyn EventSink>,
     detail: String,
     wait_exit: ExitWaiter,
@@ -540,13 +573,15 @@ fn run_reader<R: Read>(
                     && record.get("type").and_then(Json::as_str) == Some("response")
                     && let Some(id) = record.get("id").and_then(Json::as_str)
                 {
-                    let waiting = lock(pending).remove(id);
+                    let waiting = lock(&state.pending).remove(id);
                     if let Some(sender) = waiting {
                         let _ = sender.send(record);
                         continue;
                     }
                 }
-                for event in handle_record(&line, writer, dialogs) {
+                let context = *lock(&state.context_window);
+                let auto = *lock(&state.auto_compact);
+                for event in handle_record(&line, writer, dialogs, context, auto) {
                     events.emit(event);
                 }
             }
@@ -562,7 +597,13 @@ fn run_reader<R: Read>(
     events.emit(AgentEvent::Exited { code });
 }
 
-fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs) -> Vec<AgentEvent> {
+fn handle_record(
+    line: &str,
+    writer: &Writer,
+    dialogs: &Dialogs,
+    context_window: Option<u64>,
+    auto_compact: Option<bool>,
+) -> Vec<AgentEvent> {
     let record = match Json::parse(line) {
         Ok(record) => record,
         Err(error) => {
@@ -582,7 +623,7 @@ fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs) -> Vec<AgentEve
                 Vec::new()
             }
         }
-        "message_end" => handle_message_end(&record),
+        "message_end" => handle_message_end(&record, context_window, auto_compact),
         "tool_execution_start" => {
             let name = record.get("toolName").and_then(Json::as_str).unwrap_or("tool");
             let summary = tool_call_summary(record.get("args"));
@@ -624,7 +665,7 @@ fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs) -> Vec<AgentEve
     }
 }
 
-fn handle_message_end(record: &Json) -> Vec<AgentEvent> {
+fn handle_message_end(record: &Json, context_window: Option<u64>, auto_compact: Option<bool>) -> Vec<AgentEvent> {
     let Some(message) = record.get("message") else {
         return Vec::new();
     };
@@ -652,7 +693,53 @@ fn handle_message_end(record: &Json) -> Vec<AgentEvent> {
         let text = message.get("errorMessage").and_then(Json::as_str).unwrap_or("pi reported an error").to_owned();
         events.push(AgentEvent::Failed { message: text });
     }
+    if let Some(usage) = message.get("usage") {
+        events.push(AgentEvent::Usage(parse_usage(usage, context_window, auto_compact)));
+    }
     events
+}
+
+fn json_u64(value: Option<&Json>) -> u64 {
+    value.and_then(Json::as_i64).and_then(|number| u64::try_from(number).ok()).unwrap_or(0)
+}
+
+fn parse_cost_micros(value: Option<&Json>) -> u64 {
+    let Some(Json::Number(text)) = value else {
+        return 0;
+    };
+    let text = text.trim();
+    if text.starts_with('-') {
+        return 0;
+    }
+    let (whole_text, fraction_text) = text.split_once('.').unwrap_or((text, ""));
+    let whole = whole_text.parse::<u64>().unwrap_or(0);
+    let mut fraction = String::new();
+    for ch in fraction_text.chars().take(6) {
+        if ch.is_ascii_digit() {
+            fraction.push(ch);
+        } else {
+            break;
+        }
+    }
+    while fraction.len() < 6 {
+        fraction.push('0');
+    }
+    let fraction = fraction.parse::<u64>().unwrap_or(0);
+    whole.saturating_mul(1_000_000).saturating_add(fraction)
+}
+
+fn parse_usage(usage: &Json, context_window: Option<u64>, auto_compact: Option<bool>) -> AgentUsage {
+    let input = json_u64(usage.get("input"));
+    let output = json_u64(usage.get("output"));
+    let cache_read = json_u64(usage.get("cacheRead"));
+    let cache_write = json_u64(usage.get("cacheWrite"));
+    let total_tokens = usage
+        .get("totalTokens")
+        .and_then(Json::as_i64)
+        .and_then(|value| u64::try_from(value).ok())
+        .unwrap_or_else(|| input.saturating_add(output).saturating_add(cache_read).saturating_add(cache_write));
+    let cost_micros = parse_cost_micros(usage.get("cost").and_then(|cost| cost.get("total")));
+    AgentUsage { input, output, cache_read, cache_write, total_tokens, cost_micros, context_window, auto_compact }
 }
 
 fn handle_dialog(record: &Json, writer: &Writer, dialogs: &Dialogs) -> Vec<AgentEvent> {
@@ -948,6 +1035,19 @@ mod tests {
         assert_eq!(harness.next_event(), AgentEvent::Message { text: "Let me check.".to_owned() });
         assert_eq!(
             harness.next_event(),
+            AgentEvent::Usage(AgentUsage {
+                input: 10,
+                output: 8,
+                cache_read: 0,
+                cache_write: 0,
+                total_tokens: 18,
+                cost_micros: 0,
+                context_window: None,
+                auto_compact: None,
+            })
+        );
+        assert_eq!(
+            harness.next_event(),
             AgentEvent::ToolCall { name: "read".to_owned(), summary: "README.md".to_owned() }
         );
         assert_eq!(
@@ -980,6 +1080,19 @@ mod tests {
         harness.feed(&format!("{tail}\n"));
         harness.close_input();
         assert_eq!(harness.next_event(), AgentEvent::Message { text: "Done.".to_owned() });
+        assert_eq!(
+            harness.next_event(),
+            AgentEvent::Usage(AgentUsage {
+                input: 20,
+                output: 3,
+                cache_read: 0,
+                cache_write: 0,
+                total_tokens: 23,
+                cost_micros: 0,
+                context_window: None,
+                auto_compact: None,
+            })
+        );
         assert_eq!(harness.next_event(), AgentEvent::TurnEnded);
         assert_eq!(harness.next_event(), AgentEvent::Exited { code: Some(7) });
     }
@@ -1203,6 +1316,30 @@ mod tests {
         assert_eq!(orch.get("command").and_then(Json::as_str), Some("/usr/local/bin/orch"));
         drop(session);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usage_maps_pi_tokens_cost_and_context() {
+        let usage = Json::parse(
+            r#"{"input":1000,"output":2000,"cacheRead":9000,"cacheWrite":500,"totalTokens":12500,"cost":{"total":0.389}}"#,
+        )
+        .expect("usage parses");
+        let parsed = parse_usage(&usage, Some(1_000_000), Some(true));
+        assert_eq!(
+            parsed,
+            AgentUsage {
+                input: 1_000,
+                output: 2_000,
+                cache_read: 9_000,
+                cache_write: 500,
+                total_tokens: 12_500,
+                cost_micros: 389_000,
+                context_window: Some(1_000_000),
+                auto_compact: Some(true),
+            }
+        );
+        assert_eq!(parse_cost_micros(Json::parse("1.000001").ok().as_ref()), 1_000_001);
+        assert_eq!(parse_cost_micros(Json::parse("0").ok().as_ref()), 0);
     }
 
     #[test]

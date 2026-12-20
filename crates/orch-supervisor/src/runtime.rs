@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use orch_core::{AgentEvent, ModelChoice, PermissionRequest, Status, StreamKey};
+use orch_core::{AgentEvent, ModelChoice, PermissionRequest, Status, StreamKey, UsageSummary};
 
 use crate::config::StreamSpec;
 use orch_backend::AgentSession;
@@ -63,6 +63,8 @@ pub struct StreamView {
     pub pending_prompts: usize,
     /// The permission requests this stream waits on, in arrival order.
     pub open_permissions: Vec<PermissionRequest>,
+    /// Accumulated token/cache/cost/context usage of the stream's session.
+    pub usage: UsageSummary,
 }
 
 /// The live state of one stream owned by the supervisor.
@@ -72,6 +74,7 @@ pub(crate) struct StreamRuntime {
     pub(crate) exit_code: Option<i32>,
     pub(crate) resume_token: Option<String>,
     pub(crate) session: Option<Box<dyn AgentSession>>,
+    pub(crate) usage: UsageSummary,
     pub(crate) events: EventRing,
     next_seq: u64,
     pending_prompts: VecDeque<String>,
@@ -88,6 +91,7 @@ impl StreamRuntime {
             exit_code: None,
             resume_token: None,
             session: None,
+            usage: UsageSummary::default(),
             events: EventRing::new(ring_capacity),
             next_seq: 0,
             pending_prompts: VecDeque::new(),
@@ -103,12 +107,14 @@ impl StreamRuntime {
         ring_capacity: usize,
         exit_code: Option<i32>,
         resume_token: Option<String>,
+        usage: UsageSummary,
         events: Vec<LoggedEvent>,
     ) -> Self {
         let mut runtime = Self::new(spec, ring_capacity);
         runtime.status = Status::Resuming;
         runtime.exit_code = exit_code;
         runtime.resume_token = resume_token;
+        runtime.usage = usage;
         for logged in events {
             runtime.next_seq = runtime.next_seq.max(logged.seq);
             runtime.events.push(logged);
@@ -226,6 +232,7 @@ impl StreamRuntime {
             exit_code: self.exit_code,
             pending_prompts: self.pending_prompts.len(),
             open_permissions: self.open_permissions.clone(),
+            usage: self.usage.clone(),
         }
     }
 }

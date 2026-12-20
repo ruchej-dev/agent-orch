@@ -147,6 +147,75 @@ impl PermissionRequest {
     }
 }
 
+/// One usage report from a backend: token counts, cost and optional context metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentUsage {
+    /// Prompt tokens sent (uncached).
+    pub input: u64,
+    /// Completion tokens produced.
+    pub output: u64,
+    /// Prompt tokens served from the prompt cache.
+    pub cache_read: u64,
+    /// Prompt tokens written to the prompt cache.
+    pub cache_write: u64,
+    /// Tokens in the request's context after this response.
+    pub total_tokens: u64,
+    /// Cost in millionths of a dollar.
+    pub cost_micros: u64,
+    /// The model's context window, when the backend reports it.
+    pub context_window: Option<u64>,
+    /// Whether automatic compaction is enabled, when the backend reports it.
+    pub auto_compact: Option<bool>,
+}
+
+/// The accumulated session metrics of one stream, as the console shows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UsageSummary {
+    /// Sum of uncached prompt tokens across the session.
+    pub input: u64,
+    /// Sum of completion tokens across the session.
+    pub output: u64,
+    /// Sum of prompt-cache read tokens across the session.
+    pub cache_read: u64,
+    /// Sum of prompt-cache write tokens across the session.
+    pub cache_write: u64,
+    /// Sum of cost in millionths of a dollar.
+    pub cost_micros: u64,
+    /// Context tokens of the latest response.
+    pub context_tokens: u64,
+    /// The model's context window, when reported.
+    pub context_window: Option<u64>,
+    /// Whether automatic compaction is enabled.
+    pub auto_compact: bool,
+    /// Latest cache-hit rate in tenths of a percent (0..=1000).
+    pub cache_hit_tenths: Option<u16>,
+}
+
+impl UsageSummary {
+    /// Folds one usage report into the session totals and latest context figures.
+    pub fn apply(&mut self, usage: &AgentUsage) {
+        self.input = self.input.saturating_add(usage.input);
+        self.output = self.output.saturating_add(usage.output);
+        self.cache_read = self.cache_read.saturating_add(usage.cache_read);
+        self.cache_write = self.cache_write.saturating_add(usage.cache_write);
+        self.cost_micros = self.cost_micros.saturating_add(usage.cost_micros);
+        let prompt = usage.input.saturating_add(usage.cache_read).saturating_add(usage.cache_write);
+        match usage.cache_read.saturating_mul(1000).checked_div(prompt) {
+            Some(tenths) => self.cache_hit_tenths = Some(u16::try_from(tenths.min(1000)).unwrap_or(1000)),
+            None => self.cache_hit_tenths = Some(0),
+        }
+        if usage.total_tokens > 0 {
+            self.context_tokens = usage.total_tokens;
+        }
+        if usage.context_window.is_some() {
+            self.context_window = usage.context_window;
+        }
+        if let Some(auto) = usage.auto_compact {
+            self.auto_compact = auto;
+        }
+    }
+}
+
 /// What one agent does, normalised across agent programs.
 ///
 /// A backend turns its wire's records into these; the supervisor logs and forwards them, and a
@@ -165,6 +234,8 @@ pub enum AgentEvent {
     Permission(PermissionRequest),
     /// One turn finished; the agent is ready for the next prompt.
     TurnEnded,
+    /// The agent reported token/cache/cost usage for a response.
+    Usage(AgentUsage),
     /// The agent reported a failure.
     Failed { message: String },
     /// The agent process exited.
@@ -182,6 +253,41 @@ mod tests {
         for bad in ["", "Dev", "../dev", "2dev", "dev/x"] {
             assert!(StreamKey::new(bad).is_err(), "`{bad}` must be refused");
         }
+    }
+
+    #[test]
+    fn usage_summary_accumulates_totals_and_latest_cache_context() {
+        let mut summary = UsageSummary::default();
+        summary.apply(&AgentUsage {
+            input: 1_000,
+            output: 2_000,
+            cache_read: 9_000,
+            cache_write: 0,
+            total_tokens: 500_000,
+            cost_micros: 389_000,
+            context_window: Some(1_000_000),
+            auto_compact: Some(true),
+        });
+        assert_eq!((summary.input, summary.output, summary.cache_read), (1_000, 2_000, 9_000));
+        assert_eq!(summary.cache_hit_tenths, Some(900));
+        assert_eq!(summary.context_tokens, 500_000);
+        assert_eq!(summary.context_window, Some(1_000_000));
+        assert!(summary.auto_compact);
+        assert_eq!(summary.cost_micros, 389_000);
+        summary.apply(&AgentUsage {
+            input: 100,
+            output: 50,
+            cache_read: 0,
+            cache_write: 0,
+            total_tokens: 150,
+            cost_micros: 1_000,
+            context_window: None,
+            auto_compact: None,
+        });
+        assert_eq!((summary.input, summary.output, summary.cost_micros), (1_100, 2_050, 390_000));
+        assert_eq!(summary.cache_hit_tenths, Some(0));
+        assert_eq!(summary.context_tokens, 150);
+        assert_eq!(summary.context_window, Some(1_000_000));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
 use orch_core::json::Json;
-use orch_core::{AgentEvent, ModelChoice, Status, StreamKey};
+use orch_core::{AgentEvent, ModelChoice, Status, StreamKey, UsageSummary};
 use orch_supervisor::protocol::{
     logged_event_from_json, model_catalog_from_json, model_from_json, open_permission_from_json, stream_view_from_json,
 };
@@ -223,6 +223,11 @@ impl TuiApp {
                                 view.open_permissions.push(request.clone());
                             }
                             view.status = Status::WaitingForPermission;
+                        }
+                    }
+                    AgentEvent::Usage(usage) => {
+                        if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
+                            view.usage.apply(usage);
                         }
                     }
                     AgentEvent::TurnEnded | AgentEvent::Exited { .. } => {
@@ -667,7 +672,7 @@ impl TuiApp {
         let area = frame.area();
         let chunks = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Min(5), Constraint::Length(5), Constraint::Length(2)])
+            .constraints([Constraint::Length(1), Constraint::Min(5), Constraint::Length(5), Constraint::Length(3)])
             .split(area);
         let banner = chunks.first().copied().unwrap_or(area);
         let body = chunks.get(1).copied().unwrap_or(area);
@@ -873,7 +878,13 @@ impl TuiApp {
                     }
                     None => vec![Span::styled("no stream selected", Style::default().fg(COLOR_MUTED))],
                 };
-                vec![Line::styled(hint, Style::default().fg(COLOR_MUTED)), Line::from(info)]
+                let metrics =
+                    self.streams.get(self.selected).map(|view| format_usage_summary(&view.usage)).unwrap_or_default();
+                vec![
+                    Line::styled(hint, Style::default().fg(COLOR_MUTED)),
+                    Line::from(info),
+                    Line::styled(metrics, Style::default().fg(COLOR_MODEL)),
+                ]
             }
         };
         frame.render_widget(Paragraph::new(Text::from(lines)), area);
@@ -989,6 +1000,52 @@ impl TuiApp {
     }
 }
 
+fn format_tokens(count: u64) -> String {
+    if count < 1_000 {
+        count.to_string()
+    } else if count < 10_000 {
+        let tenths = count.saturating_add(50) / 100;
+        format!("{}.{}k", tenths / 10, tenths % 10)
+    } else if count < 1_000_000 {
+        format!("{}k", count.saturating_add(500) / 1_000)
+    } else if count < 10_000_000 {
+        let tenths = count.saturating_add(50_000) / 100_000;
+        format!("{}.{}M", tenths / 10, tenths % 10)
+    } else {
+        format!("{}M", count.saturating_add(500_000) / 1_000_000)
+    }
+}
+
+fn format_usage_summary(usage: &UsageSummary) -> String {
+    let mut parts = Vec::new();
+    if usage.input > 0 {
+        parts.push(format!("↑{}", format_tokens(usage.input)));
+    }
+    if usage.output > 0 {
+        parts.push(format!("↓{}", format_tokens(usage.output)));
+    }
+    if usage.cache_read > 0 {
+        parts.push(format!("R{}", format_tokens(usage.cache_read)));
+    }
+    if usage.cache_write > 0 {
+        parts.push(format!("W{}", format_tokens(usage.cache_write)));
+    }
+    if (usage.cache_read > 0 || usage.cache_write > 0)
+        && let Some(tenths) = usage.cache_hit_tenths
+    {
+        parts.push(format!("CH{}.{}%", tenths / 10, tenths % 10));
+    }
+    if usage.cost_micros > 0 {
+        parts.push(format!("${}.{:03}", usage.cost_micros / 1_000_000, (usage.cost_micros % 1_000_000) / 1000));
+    }
+    if let Some(window) = usage.context_window.filter(|window| *window > 0) {
+        let tenths = usage.context_tokens.saturating_mul(1000).checked_div(window).unwrap_or(0);
+        let suffix = if usage.auto_compact { " (auto)" } else { "" };
+        parts.push(format!("{}.{}%/{}{}", tenths / 10, tenths % 10, format_tokens(window), suffix));
+    }
+    if parts.is_empty() { "tokens: no usage yet".to_owned() } else { parts.join(" ") }
+}
+
 fn pane_title(focused: bool, title: &str) -> String {
     if focused { format!("* {title}") } else { title.to_owned() }
 }
@@ -1042,6 +1099,7 @@ fn event_lines(event: &AgentEvent) -> Vec<Line<'static>> {
             format!("{} [{}]", request.title, request.options.join(", ")),
         )],
         AgentEvent::TurnEnded => vec![Line::styled("— turn ended —", Style::default().fg(COLOR_MUTED))],
+        AgentEvent::Usage(_) => Vec::new(),
         AgentEvent::Failed { message } => {
             vec![prefixed("failed: ".to_owned(), COLOR_FAILED, message.clone())]
         }
@@ -1090,6 +1148,7 @@ fn event_summary(event: &AgentEvent) -> String {
         }
         AgentEvent::Permission(request) => format!("permission {}: {}", request.id, request.title),
         AgentEvent::TurnEnded => "turn ended".to_owned(),
+        AgentEvent::Usage(_) => "usage updated".to_owned(),
         AgentEvent::Failed { message } => format!("failed: {message}"),
         AgentEvent::Exited { code } => match code {
             Some(code) => format!("exited ({code})"),
@@ -1311,7 +1370,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
 
-    use orch_core::PermissionRequest;
+    use orch_core::{AgentUsage, PermissionRequest};
     use orch_supervisor::fake::{FakeBackend, FakeCall};
     use orch_supervisor::{ModelCatalog, SocketServer, Supervisor, WorkspaceConfig};
     use ratatui::backend::TestBackend;
@@ -1497,6 +1556,29 @@ mod tests {
         let third = snapshot(&app, 100, 30)?;
         assert!(third.contains("agent: hello from agent"), "transcript shows the message: {third}");
 
+        // Usage updates the metrics line live (pi-style footer numbers).
+        assert!(control.emit(
+            &dev,
+            AgentEvent::Usage(AgentUsage {
+                input: 1_000,
+                output: 2_000,
+                cache_read: 9_000,
+                cache_write: 0,
+                total_tokens: 500_000,
+                cost_micros: 389_000,
+                context_window: Some(1_000_000),
+                auto_compact: Some(true),
+            })
+        ));
+        drain_until(&mut event_client, &mut app, |app| {
+            app.streams.iter().any(|view| view.key == dev && view.usage.context_tokens == 500_000)
+        })?;
+        let metrics = snapshot(&app, 100, 30)?;
+        assert!(
+            metrics.contains("↑1.0k ↓2.0k R9.0k CH90.0% $0.389 50.0%/1.0M (auto)"),
+            "metrics line shows tokens, cache, cost and context: {metrics}"
+        );
+
         // A permission request lands in the inbox and one keypress answers it.
         assert!(control.emit(
             &dev,
@@ -1648,5 +1730,27 @@ mod tests {
         assert!(option_matches('f', "Yes, allow bash \"x\" for this session"));
         assert!(option_matches('d', "No"));
         assert!(!option_matches('f', "No, provide reason"));
+    }
+    #[test]
+    fn usage_metrics_format_like_the_pi_footer() {
+        assert_eq!(format_tokens(950), "950");
+        assert_eq!(format_tokens(1_000), "1.0k");
+        assert_eq!(format_tokens(9_000), "9.0k");
+        assert_eq!(format_tokens(268_000), "268k");
+        assert_eq!(format_tokens(1_000_000), "1.0M");
+        assert_eq!(format_tokens(71_000_000), "71M");
+        let usage = UsageSummary {
+            input: 268_000,
+            output: 305_000,
+            cache_read: 71_000_000,
+            cache_write: 0,
+            cost_micros: 435_000,
+            context_tokens: 559_000,
+            context_window: Some(1_000_000),
+            auto_compact: true,
+            cache_hit_tenths: Some(1000),
+        };
+        assert_eq!(format_usage_summary(&usage), "↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto)");
+        assert_eq!(format_usage_summary(&UsageSummary::default()), "tokens: no usage yet");
     }
 }

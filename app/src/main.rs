@@ -483,6 +483,16 @@ fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
             println!("{key}: permission {}: {} [{}]", request.id, request.title, request.options.join(", "));
         }
         AgentEvent::TurnEnded => println!("{key}: turn ended"),
+        AgentEvent::Usage(usage) => println!(
+            "{key}: usage: input {} output {} cache read {} cache write {} total {} cost ${}.{:03}",
+            usage.input,
+            usage.output,
+            usage.cache_read,
+            usage.cache_write,
+            usage.total_tokens,
+            usage.cost_micros / 1_000_000,
+            (usage.cost_micros % 1_000_000) / 1000
+        ),
         AgentEvent::Failed { message } => println!("{key}: failed: {message}"),
         AgentEvent::Exited { code } => match code {
             Some(code) => println!("{key}: exited (code {code})"),

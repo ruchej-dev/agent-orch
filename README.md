@@ -115,7 +115,10 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `r` — refresh, `q` — quit
 
 Stream cards on the left show key, label, status and last activity without repeating the
-provider/model; the selected stream's provider/model and workdir appear in the bottom info line.
+provider/model; the selected stream's provider/model and workdir appear in the bottom info line,
+and the line below it shows its usage metrics like pi's footer:
+`↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto)` (input tokens, output tokens, cache read,
+cache write `W`, latest cache-hit rate, cost, context used/window and auto-compaction).
 Statuses and cards use explicit truecolor RGB colors (working bright yellow, waiting bright red,
 idle/finished bright green, crashed bright magenta, resuming bright cyan) so the palette stays
 vivid regardless of the terminal's ANSI color0-15 theme. Transcript prefixes each have their own

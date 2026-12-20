@@ -11,10 +11,10 @@ use std::path::PathBuf;
 
 use orch_core::json::Json;
 use orch_core::jsonl::JsonlReader;
-use orch_core::{Status, StreamKey};
+use orch_core::{Status, StreamKey, UsageSummary};
 
 use crate::config::{StreamSpec, stream_spec_from_json, stream_spec_to_json};
-use crate::protocol::{logged_event_from_json, logged_event_to_json};
+use crate::protocol::{logged_event_from_json, logged_event_to_json, usage_summary_from_json, usage_summary_to_json};
 use crate::runtime::LoggedEvent;
 use crate::supervisor::SupervisorError;
 
@@ -25,6 +25,7 @@ pub(crate) struct StreamRecord {
     pub(crate) status: Status,
     pub(crate) exit_code: Option<i32>,
     pub(crate) resume_token: Option<String>,
+    pub(crate) usage: UsageSummary,
     pub(crate) order: usize,
 }
 
@@ -76,6 +77,7 @@ impl StateStore {
         ));
         fields
             .push(("resume_token".to_owned(), record.resume_token.as_deref().map(Json::string).unwrap_or(Json::Null)));
+        fields.push(("usage".to_owned(), usage_summary_to_json(&record.usage)));
         fields.push(("order".to_owned(), Json::integer(i64::try_from(record.order).unwrap_or(i64::MAX))));
         let path = self.stream_path(&record.spec.key);
         let temp = self.streams_dir().join(format!("{}.json.tmp", record.spec.key.as_str()));
@@ -199,6 +201,7 @@ fn parse_record(json: &Json) -> Result<StreamRecord, String> {
     let mut status = None;
     let mut exit_code = None;
     let mut resume_token = None;
+    let mut usage = UsageSummary::default();
     let mut order = 0usize;
     for (name, value) in fields {
         match name.as_str() {
@@ -226,6 +229,9 @@ fn parse_record(json: &Json) -> Result<StreamRecord, String> {
                     other => return Err(format!("`resume_token` must be a string or null, found {}", other.kind())),
                 };
             }
+            "usage" => {
+                usage = usage_summary_from_json(value).map_err(|error| error.0)?;
+            }
             "order" => {
                 let raw = value.as_i64().ok_or("`order` must be a non-negative integer")?;
                 order = usize::try_from(raw).map_err(|_| "`order` must be a non-negative integer")?;
@@ -235,7 +241,7 @@ fn parse_record(json: &Json) -> Result<StreamRecord, String> {
     }
     let spec = stream_spec_from_json(&Json::Object(spec_fields)).map_err(|error| error.0)?;
     let status = status.ok_or("missing `status`")?;
-    Ok(StreamRecord { spec, status, exit_code, resume_token, order })
+    Ok(StreamRecord { spec, status, exit_code, resume_token, usage, order })
 }
 
 fn status_from_word(word: &str) -> Option<Status> {

@@ -20,6 +20,21 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **C6** Show token, cache, cost and context usage metrics in the TUI
+  Why: The console shows only status, model and workdir, not the token, cache, cost and context
+   usage the owner sees in pi footer.
+  Shape: Carry a generic AgentEvent::Usage from backend message usage, aggregate a UsageSummary
+   in the stream runtime (totals, latest cache-hit rate, context tokens/window,
+   auto-compaction), persist it in snapshots and StreamView, and render a metrics line in the
+   TUI bottom info area formatted like up-input down-output Rcache CH% cost percent/window
+   (auto).
+  Done: pi message_end usage becomes a Usage event with context window and auto-compaction from
+   get_state; supervisor aggregates and persists it; socket StreamView exposes usage; TUI shows
+   up/down/R/W/CH/cost/context metrics for the selected stream and updates live; tests cover
+   parsing, protocol, restart persistence and snapshot metrics; cargo test and cargo xtask plan
+   are green.
+  `files: crates,app/src`
+
 ## Bugs
 
 ## Next
