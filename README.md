@@ -256,9 +256,10 @@ the input box grows with multi-line prompts and the model picker has a search fi
   busy, `Enter` queues the prompt until the turn ends and the banner says so; `Ctrl+S` delivers a
   message to the running turn and `x` aborts it
 - `!command` in the prompt input runs a terminal command in the selected stream's workdir
-  through its agent backend, streams the output into the transcript and adds it to the model
-  context for the next prompt like pi; `!!command` runs it without putting the output in the
-  model context. Leading `!` switches the input hint into bash mode
+  through its agent backend and streams the output into the transcript as a distinct block framed
+  by green rules, with the command's ANSI colors rendered in the terminal palette; the command and
+  its output are never sent to the agent's context (`!!command` is accepted as an alias). Leading
+  `!` switches the input hint into bash mode
 - `/` in the prompt input opens the command menu: type to filter, `Tab` completes the selected
   command with a space, `Up`/`Down` choose, `Enter` runs it, `Esc` closes the menu before leaving
   the input. Built-in commands: `/model [provider/model]` (open the picker or switch the selected

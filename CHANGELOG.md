@@ -3,6 +3,14 @@
 What a person using Orch notices, newest first. One line per change with its task id. Groups per
 release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edits add no line.
 
+## Unreleased
+
+### Fixed
+
+- A person's `!` terminal command no longer reaches the agent's context: its output renders as a
+  separate block framed by green rules, with the command's ANSI colors mapped to terminal colors
+  and stray escape artifacts removed (B12).
+
 ## 0.3.0 - 2026-12-20
 
 ### Added

@@ -19,6 +19,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
+- `[~]` **B12** Keep terminal commands out of the agent context and render their output as a framed ANSI block
+  Why: A person's ! terminal command is sent to the backend with excludeFromContext=false, so
+   pi records a bashExecution message that the model receives as a user message (Ran `git
+   status`...), and its output is rendered as plain white text with raw ANSI escapes showing up
+   as stray letters.
+  Shape: Make TUI terminal commands always excluded from the agent context, group consecutive
+   CommandOutput events into one block framed by green horizontal rules, parse ANSI SGR
+   sequences in terminal output into terminal ANSI colors while stripping other escapes and
+   controls, and update tests and docs.
+  Done: Terminal commands no longer reach the agent context, output streams in one green-framed
+   ANSI-colored block distinct from agent log lines, raw escape artifacts are gone, and
+   tests/docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Bugs
 

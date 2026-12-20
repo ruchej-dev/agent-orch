@@ -183,6 +183,41 @@ impl Palette {
         }
     }
 
+    /// Renders terminal command output with ANSI SGR colors mapped to the terminal's own palette.
+    fn command_output_lines(&self, text: &str) -> Vec<Line<'static>> {
+        let default_style = Style::default();
+        let mut rows: Vec<Vec<(char, Style)>> = Vec::new();
+        let mut line: Vec<(char, Style)> = Vec::new();
+        let mut style = default_style;
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\n' => rows.push(std::mem::take(&mut line)),
+                '\r' => {
+                    if chars.peek() != Some(&'\n') {
+                        line.clear();
+                    }
+                }
+                '\t' => {
+                    let spaces = 8usize.saturating_sub(line.len() % 8);
+                    for _ in 0..spaces {
+                        line.push((' ', style));
+                    }
+                }
+                '\u{8}' => {
+                    line.pop();
+                }
+                '\u{1b}' => skip_ansi_escape(&mut chars, &mut style, default_style),
+                c if c < ' ' || c == '\u{7f}' => {}
+                c => line.push((c, style)),
+            }
+        }
+        if !line.is_empty() || rows.is_empty() {
+            rows.push(line);
+        }
+        rows.iter().map(|cells| styled_line_from_cells(cells)).collect()
+    }
+
     fn status_color(&self, status: Status) -> Color {
         match status {
             Status::Idle => self.idle,
@@ -240,26 +275,11 @@ impl Palette {
                 ),
                 Span::styled(path.clone(), Style::default().fg(self.image).add_modifier(Modifier::UNDERLINED)),
             ])],
-            AgentEvent::Command { command, exclude_from_context } => {
-                let mut spans = vec![
-                    Span::styled(
-                        if *exclude_from_context { "!! " } else { "$ " }.to_owned(),
-                        Style::default().fg(self.yellow).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(command.clone(), Style::default().fg(self.text)),
-                ];
-                if *exclude_from_context {
-                    spans.push(Span::styled(" (not sent to model)".to_owned(), Style::default().fg(self.muted)));
-                }
-                vec![Line::from(spans)]
-            }
-            AgentEvent::CommandOutput { text } => {
-                if text.is_empty() {
-                    Vec::new()
-                } else {
-                    text.lines().map(|part| prefixed("  ".to_owned(), self.dim, part.to_owned(), self.text)).collect()
-                }
-            }
+            AgentEvent::Command { command, .. } => vec![Line::from(vec![
+                Span::styled("$ ".to_owned(), Style::default().fg(self.yellow).add_modifier(Modifier::BOLD)),
+                Span::styled(command.clone(), Style::default().fg(self.text)),
+            ])],
+            AgentEvent::CommandOutput { text } => self.command_output_lines(text),
             AgentEvent::CommandFinished { exit_code, cancelled } => {
                 if *cancelled {
                     vec![Line::styled("— command cancelled —", Style::default().fg(self.muted))]
@@ -1309,7 +1329,7 @@ impl TuiApp {
                 }
                 "help" => {
                     self.notice = Some(
-                        "/model [provider/model] · /new · /abort · /wake · /sleep · /select · /refresh · /help · /quit · !command runs in the stream workdir · !!command keeps output out of the model context"
+                        "/model [provider/model] · /new · /abort · /wake · /sleep · /select · /refresh · /help · /quit · !command runs in the stream workdir and stays out of the agent context"
                             .to_owned(),
                     );
                     return None;
@@ -1320,11 +1340,7 @@ impl TuiApp {
         }
         let key = self.selected_key()?;
         if text.starts_with('!') {
-            let (command, exclude) = match text.strip_prefix("!!") {
-                Some(rest) => (rest, true),
-                None => (text.strip_prefix('!').unwrap_or_default(), false),
-            };
-            let command = command.trim();
+            let command = text.strip_prefix("!!").or_else(|| text.strip_prefix('!')).unwrap_or_default().trim();
             if command.is_empty() {
                 self.last_error = Some("a terminal command after `!` is empty".to_owned());
                 return None;
@@ -1333,7 +1349,7 @@ impl TuiApp {
                 ("command", Json::string("run_command")),
                 ("stream", Json::string(key.as_str())),
                 ("text", Json::string(command.to_owned())),
-                ("exclude_from_context", Json::Bool(exclude)),
+                ("exclude_from_context", Json::Bool(true)),
             ]);
             return Some(Action::Request { tag: RequestTag::RunCommand(key), command: shell });
         }
@@ -2222,7 +2238,7 @@ impl TuiApp {
                 let hint = if menu_rows > 0 {
                     "Tab complete · Enter run · ↑/↓ choose · Esc close"
                 } else if bash_mode {
-                    "terminal command · Enter runs it in the stream workdir · !! keeps output out of model context · Esc cancel"
+                    "terminal command · Enter runs it in the stream workdir · output stays local, never sent to the agent · Esc cancel"
                 } else if busy {
                     "stream busy · Enter queues prompt · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steers now · Esc cancel"
                 } else {
@@ -2477,7 +2493,32 @@ impl TuiApp {
         let Some(events) = self.logs.get(key) else {
             return lines;
         };
-        for logged in events {
+        let mut index = 0usize;
+        while let Some(logged) = events.get(index) {
+            if matches!(logged.event, AgentEvent::CommandOutput { .. }) {
+                let mut text = String::new();
+                while let Some(output) = events.get(index) {
+                    match &output.event {
+                        AgentEvent::CommandOutput { text: part } => {
+                            text.push_str(part);
+                            index = index.saturating_add(1);
+                        }
+                        _ => break,
+                    }
+                }
+                if !text.is_empty() {
+                    let rule =
+                        Line::from(Span::styled("─".repeat(width.max(1)), Style::default().fg(self.palette.green)));
+                    lines.push((rule.clone(), None));
+                    for line in self.palette.command_output_lines(&text) {
+                        for wrapped in wrap_styled_line(&line, width) {
+                            lines.push((wrapped, None));
+                        }
+                    }
+                    lines.push((rule, None));
+                }
+                continue;
+            }
             let image_path = match &logged.event {
                 AgentEvent::Image { path } => Some(path.clone()),
                 _ => None,
@@ -2487,6 +2528,7 @@ impl TuiApp {
                     lines.push((wrapped, image_path.clone()));
                 }
             }
+            index = index.saturating_add(1);
         }
         lines
     }
@@ -2723,6 +2765,133 @@ fn wrap_styled_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     rows
 }
 
+fn skip_ansi_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, style: &mut Style, default_style: Style) {
+    match chars.next() {
+        None => {}
+        Some('[') => {
+            let mut body = String::new();
+            for ch in chars.by_ref() {
+                if ('@'..='~').contains(&ch) {
+                    if ch == 'm' {
+                        apply_sgr(&body, style, default_style);
+                    }
+                    break;
+                }
+                if body.len() < 128 {
+                    body.push(ch);
+                }
+            }
+        }
+        Some(']') => {
+            while let Some(ch) = chars.next() {
+                if ch == '\u{7}' {
+                    break;
+                }
+                if ch == '\u{1b}' {
+                    if chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                    }
+                    break;
+                }
+            }
+        }
+        Some('(') | Some(')') | Some('*') | Some('+') | Some('-') | Some('.') | Some('/') => {
+            let _ = chars.next();
+        }
+        Some(_) => {}
+    }
+}
+
+fn apply_sgr(body: &str, style: &mut Style, default_style: Style) {
+    let codes: Vec<u16> =
+        if body.is_empty() { vec![0] } else { body.split(';').map(|part| part.parse::<u16>().unwrap_or(0)).collect() };
+    let mut index = 0usize;
+    while let Some(code) = codes.get(index).copied() {
+        index = index.saturating_add(1);
+        match code {
+            0 => *style = default_style,
+            1 => *style = (*style).add_modifier(Modifier::BOLD),
+            2 => *style = (*style).add_modifier(Modifier::DIM),
+            3 => *style = (*style).add_modifier(Modifier::ITALIC),
+            4 => *style = (*style).add_modifier(Modifier::UNDERLINED),
+            7 => *style = (*style).add_modifier(Modifier::REVERSED),
+            8 => *style = (*style).add_modifier(Modifier::HIDDEN),
+            9 => *style = (*style).add_modifier(Modifier::CROSSED_OUT),
+            22 => *style = (*style).remove_modifier(Modifier::BOLD | Modifier::DIM),
+            23 => *style = (*style).remove_modifier(Modifier::ITALIC),
+            24 => *style = (*style).remove_modifier(Modifier::UNDERLINED),
+            27 => *style = (*style).remove_modifier(Modifier::REVERSED),
+            28 => *style = (*style).remove_modifier(Modifier::HIDDEN),
+            29 => *style = (*style).remove_modifier(Modifier::CROSSED_OUT),
+            30..=37 => style.fg = Some(ansi_color(u8::try_from(code - 30).unwrap_or(0))),
+            39 => style.fg = default_style.fg,
+            40..=47 => style.bg = Some(ansi_color(u8::try_from(code - 40).unwrap_or(0))),
+            49 => style.bg = default_style.bg,
+            90..=97 => style.fg = Some(ansi_bright_color(u8::try_from(code - 90).unwrap_or(0))),
+            100..=107 => style.bg = Some(ansi_bright_color(u8::try_from(code - 100).unwrap_or(0))),
+            38 | 48 => {
+                let background = code == 48;
+                let mode = codes.get(index).copied().unwrap_or(0);
+                index = index.saturating_add(1);
+                match mode {
+                    5 => {
+                        let value = codes.get(index).copied().unwrap_or(0);
+                        index = index.saturating_add(1);
+                        if let Ok(value) = u8::try_from(value) {
+                            set_ansi_channel(style, background, Color::Indexed(value));
+                        }
+                    }
+                    2 => {
+                        let r = codes.get(index).copied().unwrap_or(0);
+                        let g = codes.get(index.saturating_add(1)).copied().unwrap_or(0);
+                        let b = codes.get(index.saturating_add(2)).copied().unwrap_or(0);
+                        index = index.saturating_add(3);
+                        if let (Ok(r), Ok(g), Ok(b)) = (u8::try_from(r), u8::try_from(g), u8::try_from(b)) {
+                            set_ansi_channel(style, background, Color::Rgb(r, g, b));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn set_ansi_channel(style: &mut Style, background: bool, color: Color) {
+    if background {
+        style.bg = Some(color);
+    } else {
+        style.fg = Some(color);
+    }
+}
+
+fn ansi_color(index: u8) -> Color {
+    match index {
+        0 => Color::Black,
+        1 => Color::Red,
+        2 => Color::Green,
+        3 => Color::Yellow,
+        4 => Color::Blue,
+        5 => Color::Magenta,
+        6 => Color::Cyan,
+        _ => Color::Gray,
+    }
+}
+
+fn ansi_bright_color(index: u8) -> Color {
+    match index {
+        0 => Color::DarkGray,
+        1 => Color::LightRed,
+        2 => Color::LightGreen,
+        3 => Color::LightYellow,
+        4 => Color::LightBlue,
+        5 => Color::LightMagenta,
+        6 => Color::LightCyan,
+        _ => Color::White,
+    }
+}
+
 fn styled_line_from_cells(cells: &[(char, Style)]) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut current = String::new();
@@ -2820,9 +2989,7 @@ fn event_summary(event: &AgentEvent) -> String {
         AgentEvent::TurnEnded => "turn ended".to_owned(),
         AgentEvent::Usage(_) => "usage updated".to_owned(),
         AgentEvent::Image { path } => format!("image: {path}"),
-        AgentEvent::Command { command, exclude_from_context } => {
-            format!("{}{command}", if *exclude_from_context { "!! " } else { "$ " })
-        }
+        AgentEvent::Command { command, .. } => format!("$ {command}"),
         AgentEvent::CommandOutput { text } => format!("command output: {text}"),
         AgentEvent::CommandFinished { exit_code, cancelled } => {
             if *cancelled {
@@ -3306,7 +3473,7 @@ mod tests {
         let _ = dispatch_action(action, &mut app, &mut request_client, server.path());
         assert_eq!(
             control.calls(&dev).last(),
-            Some(&FakeCall::RunCommand { command: "echo hi".to_owned(), exclude_from_context: false })
+            Some(&FakeCall::RunCommand { command: "echo hi".to_owned(), exclude_from_context: true })
         );
         drain_until(&mut event_client, &mut app, |app| {
             app.logs.get(&dev).is_some_and(|events| {
@@ -3327,9 +3494,10 @@ mod tests {
         let command_snap = snapshot(&app, 100, 30)?;
         assert!(
             command_snap.contains("$ echo hi")
-                && command_snap.contains("  hi")
+                && command_snap.contains("hi")
+                && command_snap.contains("─")
                 && command_snap.contains("— command finished —"),
-            "transcript shows the terminal command, output and finish: {command_snap}"
+            "transcript shows the terminal command, framed output and finish: {command_snap}"
         );
 
         // Usage updates the metrics line live (pi-style footer numbers).
@@ -3717,14 +3885,21 @@ mod tests {
         app.input.insert_text("!ls -la");
         let bash_mode = snapshot(&app, 120, 20)?;
         assert!(bash_mode.contains("terminal command"), "leading ! names bash mode: {bash_mode}");
-        assert!(bash_mode.contains("!! keeps output out of model context"), "bash hint names !!: {bash_mode}");
+        assert!(
+            bash_mode.contains("output stays local, never sent to the agent"),
+            "bash hint says the command stays out of the agent context: {bash_mode}"
+        );
         let action = press(&mut app, KeyCode::Enter).ok_or("! sends run_command")?;
         match action {
             Action::Request { tag: RequestTag::RunCommand(_), command } => {
                 assert_eq!(command.get("command").and_then(Json::as_str), Some("run_command"));
                 assert_eq!(command.get("stream").and_then(Json::as_str), Some("dev"));
                 assert_eq!(command.get("text").and_then(Json::as_str), Some("ls -la"));
-                assert_eq!(command.get("exclude_from_context").and_then(Json::as_bool), Some(false));
+                assert_eq!(
+                    command.get("exclude_from_context").and_then(Json::as_bool),
+                    Some(true),
+                    "a person's terminal command never enters the agent context"
+                );
             }
             other => return Err(format!("expected a run_command request, got {other:?}").into()),
         }
@@ -4173,6 +4348,84 @@ mod tests {
         let _ = snapshot(&app, 100, 24)?;
         assert_eq!(app.permission_scroll, 0, "moving to another request resets the text scroll");
         assert!(app.permission_cursor == 1, "the second request is selected");
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_command_output_is_framed_green_and_ansi_colored() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.logs.insert(
+            dev.clone(),
+            vec![
+                LoggedEvent {
+                    seq: 1,
+                    event: AgentEvent::Command { command: "git diff".to_owned(), exclude_from_context: true },
+                },
+                LoggedEvent {
+                    seq: 2,
+                    event: AgentEvent::CommandOutput {
+                        text: "\u{1b}(B\u{1b}[32m+added\u{1b}[0m\n\tindented\n".to_owned(),
+                    },
+                },
+                LoggedEvent {
+                    seq: 3,
+                    event: AgentEvent::CommandOutput { text: "\u{1b}[31m-removed\u{1b}[m".to_owned() },
+                },
+                LoggedEvent { seq: 4, event: AgentEvent::CommandFinished { exit_code: Some(0), cancelled: false } },
+            ],
+        );
+        let lines = app.transcript_lines(&dev, 24);
+        let texts: Vec<String> =
+            lines.iter().map(|(line, _)| line.spans.iter().map(|span| span.content.as_ref()).collect()).collect();
+        assert!(texts.iter().any(|text| text == "$ git diff"), "command line is shown: {texts:?}");
+        assert!(
+            !texts.iter().any(|text| text.contains('\u{1b}') || text.contains("(B")),
+            "raw ANSI escapes and charset artifacts are stripped: {texts:?}"
+        );
+        assert!(texts.iter().any(|text| text.contains("indented")), "tabs expand to spaces: {texts:?}");
+        let rules: Vec<&Line<'static>> = lines
+            .iter()
+            .map(|(line, _)| line)
+            .filter(|line| {
+                let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+                !text.is_empty() && text.chars().all(|ch| ch == '─')
+            })
+            .collect();
+        assert_eq!(rules.len(), 2, "the output block has one rule above and one below: {texts:?}");
+        for rule in &rules {
+            assert_eq!(
+                rule.spans.first().and_then(|span| span.style.fg),
+                Some(app.palette.green),
+                "the frame rule is green: {texts:?}"
+            );
+        }
+        let color_of = |needle: &str| {
+            lines
+                .iter()
+                .flat_map(|(line, _)| line.spans.iter())
+                .find(|span| span.content.contains(needle))
+                .and_then(|span| span.style.fg)
+        };
+        assert_eq!(color_of("+added"), Some(Color::Green), "SGR green maps to the terminal green");
+        assert_eq!(color_of("-removed"), Some(Color::Red), "SGR red maps to the terminal red");
+        let command_index = texts.iter().position(|text| text == "$ git diff").unwrap_or(0);
+        let rule_indices: Vec<usize> = texts
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| !text.is_empty() && text.chars().all(|ch| ch == '─'))
+            .map(|(index, _)| index)
+            .collect();
+        assert!(rule_indices.first().is_some_and(|index| command_index < *index), "rule follows the command");
+        assert!(
+            texts.iter().position(|text| text.contains("indented")).is_some_and(|index| {
+                rule_indices.first().is_some_and(|first| *first < index)
+                    && rule_indices.get(1).is_some_and(|last| index < *last)
+            }),
+            "output lines sit between the two rules: {texts:?}"
+        );
+        let finish_index = texts.iter().position(|text| text.contains("command finished")).unwrap_or(usize::MAX);
+        assert!(rule_indices.get(1).is_some_and(|last| *last < finish_index), "the bottom rule precedes the finish");
         Ok(())
     }
 

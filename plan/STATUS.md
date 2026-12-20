@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=bd90a1b updated=2026-12-20
+STATE: milestone=M1 phase=A task=B12 state=doing base=bd90a1b updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -13,7 +13,8 @@ supervisor restart.
 
 ## Next
 
-Nothing is scheduled: the backlog holds no open task.
+B12 is next: Keep terminal commands out of the agent context and render their output as a framed
+ANSI block
 
 ## Index
 

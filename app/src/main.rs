@@ -568,9 +568,7 @@ fn format_lifecycle_event(event: &SupervisorEvent) -> Option<String> {
                 Some(code) => format!("stream `{key}` process exited (code {code})"),
                 None => format!("stream `{key}` process exited"),
             }),
-            AgentEvent::Command { command, exclude_from_context } => {
-                Some(format!("stream `{key}` runs {}{command}", if *exclude_from_context { "!! " } else { "$ " }))
-            }
+            AgentEvent::Command { command, .. } => Some(format!("stream `{key}` runs $ {command}")),
             AgentEvent::CommandFinished { exit_code, cancelled } => Some(if *cancelled {
                 format!("stream `{key}` command cancelled")
             } else {
@@ -623,9 +621,7 @@ fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
             (usage.cost_micros % 1_000_000) / 1000
         ),
         AgentEvent::Image { path } => println!("{key}: image: {path}"),
-        AgentEvent::Command { command, exclude_from_context } => {
-            println!("{key}: command: {}{command}", if *exclude_from_context { "!! " } else { "" });
-        }
+        AgentEvent::Command { command, .. } => println!("{key}: command: {command}"),
         AgentEvent::CommandOutput { text } => println!("{key}: command output:\n{text}"),
         AgentEvent::CommandFinished { exit_code, cancelled } => {
             if *cancelled {
@@ -721,7 +717,7 @@ mod tests {
                 event: AgentEvent::Command { command: "ls".to_owned(), exclude_from_context: true },
             })
             .as_deref(),
-            Some("stream `dev` runs !! ls")
+            Some("stream `dev` runs $ ls")
         );
         assert_eq!(
             format_lifecycle_event(&SupervisorEvent::Agent {
