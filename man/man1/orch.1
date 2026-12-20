@@ -25,6 +25,30 @@ backend and model profile. The supervisor owns all agent processes and state; cl
 to it through the socket. Closing the console leaves the agents running, and restarting the
 supervisor restores streams, logs and permission decisions from
 .IR .orch/ .
+.SH ARCHITECTURE
+.nf
+  orch tui      orch status / prompt / answer / model ...
+      |                         |
+      +-----------+-------------+
+                  | JSONL over .orch/orch.sock
+                  v
+         +------------------------------+
+         | orch serve  (supervisor)     |
+         | streams, permission queue,   |
+         | journal, logs, resources     |
+         +------------------------------+
+            |          |            |
+   lazy wake|    lazy wake|    always running
+            v          v            v
+   stream dev    stream core    chief stream
+   /project/A    /project/A-wt  .orch/chief
+                                             ^
+                                             | orch mcp (JSON-RPC stdio)
+                                        chief agent
+.fi
+.PP
+Clients only talk to the supervisor over the local Unix socket; closing a client never kills an
+agent, and the supervisor is the only owner of processes, state and the permission queue.
 .SH COMMANDS
 .TP
 .B init
@@ -314,6 +338,88 @@ fields are optional; an absent optional provider is valid. A stream's unknown pr
 a config error naming the stream.
 Letter shortcuts in the TUI accept both Latin and Russian ЙЦУКЕН keys on the same physical keys
 (in the prompt editor Cyrillic text is still typed unchanged).
+.SH MULTI-PROJECT WORKSPACES
+One workspace can list streams from unrelated projects in different folders; nothing in the
+supervisor assumes they share a repository.  Create a workspace directory and enumerate each
+project (and each of its worktrees) with repeatable
+.BR \-\-workdir :
+.PP
+.nf
+  mkdir -p ~/orch-workspace && cd ~/orch-workspace
+  orch init --provider opencode-go-2 --model deepseek-v4.1-flash \
+    --workdir proj-a-dev=/home/alex/projects/proj-a \
+    --workdir proj-a-feat=/home/alex/projects/proj-a-wt/feat \
+    --workdir proj-b-main=/home/alex/projects/proj-b
+  orch serve --config ~/orch-workspace/orch.json
+  # other terminal, from the same folder:
+  orch tui
+.fi
+.PP
+That gives one board, one chief, one permission inbox and one journal across all projects; each
+stream runs its agent in its own workdir and \(oq!command\(cq runs there.  Use absolute workdirs:
+a relative path in a hand-written config is resolved against the
+.B serve
+working directory, not the config directory.  Prefix keys with the project name and set
+.I label
+in
+.I orch.json
+for a readable card.
+.PP
+Alternatively run a separate
+.B serve
+(and socket, chief and journal) per project for full isolation; a TUI or chief then sees only one
+supervisor at a time.
+.PP
+Limits:
+.B init
+only discovers git worktrees of one repository, so list several projects with
+.BR \-\-workdir .
+There is no project tree/grouping beyond keys and labels, and no live add/remove-stream command
+(edit
+.I orch.json
+and restart
+.BR serve ).
+An existing key is restored from
+.I .orch/streams/<key>.json
+which overrides a changed workdir/label/backend row and survives deleting the row from the config
+\(em stop
+.BR serve ,
+delete that snapshot (keep the log if wanted) and restart to change or remove it.  The chief runs
+in
+.I .orch/chief
+so reading other project folders may ask for pi external-path permission.
+.SH STREAM STATES
+.nf
+  chief:     resuming -> idle <-> working <-> waiting -> idle ...
+  non-chief: sleeping -> idle -> working <-> waiting -> idle -> (30 min) sleeping
+             sleeping -> idle by first prompt/!command/w/start_stream
+             idle -> sleeping by z/stop_stream; crashed -> idle by restart
+.fi
+.PP
+The chief always runs and cannot be stopped.  Other streams start and restore sleeping without
+an agent process (dim gray in the TUI); waking resumes the saved session when the backend
+supports it, and sleeping keeps the resume token.
+.SH TUI OVERVIEW
+.nf
+  +- connected . focus: streams (Tab switches) . q quit -------------------+
+  | * Streams------------------+ + Stream `dev` - transcript -----------+ |
+  | > dev (development) . idle | | agent: task finished                 | |
+  |   stream/agent . sleeping  | | tool call bash: cargo test          | |
+  |   ------------------------ | | -- turn ended --                     | |
+  |   chief agent . working    | | image: /tmp/shot.png                 | |
+  |                            | +--------------------------------------+ |
+  +----------------------------+                                          |
+  + Permissions (0)--------------------------------------------------------+
+  | no open permission requests                                           |
+  +-----------------------------------------------------------------------+
+  Tab focus . j/k move/scroll . i prompt . x abort . w wake . z sleep ...
+  stream dev (development) . idle . model provider/model . /work/dir
+  tokens/cost/context metrics . CPU 12.5% . RAM 128M
+.fi
+.PP
+Sleeping rows are dim gray; working is bright yellow, waiting bright red, crashed bright
+magenta, resuming bright cyan and idle bright green.  Long transcript lines wrap, the prompt
+input wraps and grows with a cursor and history, and the model picker has live search.
 .SH TUI KEYS
 .TP
 .B Tab
@@ -441,16 +547,26 @@ Append-only event log of one stream, rebuilt into the recent event ring on start
 .I journal.jsonl
 Append-only permission decisions and non-person actions, with actor and UTC time.
 .PP
-Restored streams show status
+On restart the chief stream is restored as
 .I resuming
-until their agent's first event. A backend that supports resuming receives the saved session
+until its first agent event; a backend that supports resuming receives the saved session
 reference (pi uses
-.BI \-\-session\-id " id" );
-other backends are relaunched fresh. A stream whose workdir no longer exists becomes
+.BI \-\-session\-id " id" ).
+Non-chief streams are restored as
+.I sleeping
+without a process and wake on their first prompt or manual start, resuming their session when
+supported. A stream whose workdir no longer exists becomes
 .I crashed
 with a named
 .I Failed
-event while other streams keep working.
+event when it tries to start (the chief on restore) while other streams keep working. An
+existing key is restored from its
+.I streams/<key>.json
+snapshot, which overrides a changed workdir/label/backend row in
+.I orch.json ;
+delete that snapshot while
+.B serve
+is stopped to apply such a change or to remove the stream.
 .SH FILES
 .TP
 .I orch.json

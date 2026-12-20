@@ -20,6 +20,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X14** Refresh README and man with diagrams and multi-project guidance
+  Why: README and the manual page grew feature by feature; the sleeping/waking lifecycle,
+   multi-project workspaces, TUI layout and permission/chief flow are hard to picture, and the
+   runtime/restore notes still describe the old eager launch.
+  Shape: Add Markdown Mermaid diagrams (architecture, stream lifecycle, multi-project
+   workspace, permission/chief flow) and an ASCII TUI layout sketch to README; add matching
+   ASCII schemes and a multi-project section to the roff manual; correct restore/runtime and
+   config-snapshot notes in both.
+  Done: README has architecture, lifecycle, multi-project and permission/chief diagrams plus a
+   TUI layout sketch, its runtime/restore text matches sleeping/lazy wake, and the man page has
+   matching ASCII architecture/state/TUI schemes, a multi-project section and corrected runtime
+   notes; man builds/embeds and docs gates are green.
+  `files: README.md,man/man1/orch.1`
+
 ## Bugs
 
 ## Next

@@ -8,6 +8,27 @@ none of them: a stream is a config row, and everything else comes from the agent
 Status lives in `plan/STATUS.md`; the owner's brief is `BRIEF.md`; the design is `PROJECT.md`; the
 rules are `AGENTS.md`.
 
+## How it fits together
+
+```mermaid
+flowchart LR
+  TUI["orch tui"] <-->|"JSONL · .orch/orch.sock"| SUP["orch serve · supervisor"]
+  CLI["orch status / prompt / answer / model …"] <-->|"JSONL"| SUP
+  CHIEF["chief stream · pi + orch MCP"] -->|"orch mcp tools"| SUP
+  SUP -->|"lazy spawn / wake · pi --mode rpc"| A["stream dev → project A"]
+  SUP --> B["stream core → project A / worktree"]
+  SUP --> C["stream b-main → project B"]
+  SUP <-->|"snapshots · logs · journal"| STATE[(".orch/")]
+  SUP -->|"permission inbox + events"| TUI
+```
+
+- **Supervisor** (`orch serve`) is the single owner of agent processes, stream state, the
+  permission queue, the journal and the socket.
+- **Clients** (`orch tui`, CLI commands, `orch mcp` for the chief) only talk to the supervisor over
+  the local Unix socket; closing a client never kills an agent.
+- **Streams** are independent config rows with their own workdir, backend, model, log and process;
+  the chief is one stream that always runs and coordinates the others through its MCP tools.
+
 ## Build
 
 ```sh
@@ -58,6 +79,59 @@ Without `key=`, the stream key comes from the directory name. Other flags: `--ba
 existing config. The config is local to the project (`orch.json` in the root); `.orch/` holds
 generated runtime files and is gitignored.
 
+### Several unrelated projects
+
+One workspace can list streams from **different projects** in unrelated folders; the orchestrator
+never assumes they share a git repository. Use a dedicated workspace directory with its own
+`orch.json` and pass every directory (projects and their worktrees) to `orch init --workdir`:
+
+```mermaid
+flowchart TB
+  W["~/orch-workspace/\norch.json + .orch/"] --> A["proj-a-dev → /home/.../proj-a"]
+  W --> B["proj-a-feat → /home/.../proj-a-wt/feat"]
+  W --> C["proj-b-main → /home/.../proj-b"]
+  W --> D["proj-b-fix → /home/.../proj-b-wt/fix"]
+  W --> CH["chief → .orch/chief · always running"]
+```
+
+```sh
+mkdir -p ~/orch-workspace
+cd ~/orch-workspace
+
+orch init --provider opencode-go-2 --model deepseek-v4.1-flash \
+  --workdir proj-a-dev=/home/alx/projects/proj-a \
+  --workdir proj-a-feat=/home/alx/projects/proj-a-wt/feat \
+  --workdir proj-b-main=/home/alx/projects/proj-b \
+  --workdir proj-b-fix=/home/alx/projects/proj-b-wt/fix
+
+orch serve --config ~/orch-workspace/orch.json
+# in another terminal:
+cd ~/orch-workspace && orch tui
+```
+
+What you get: one board/TUI, one chief, one permission inbox and one journal for all projects;
+`!command` runs in the selected stream's own directory; workdirs are canonicalized by `init` and
+should be absolute (a relative `workdir` in a hand-written config resolves against the `serve`
+working directory, not the config directory). Give keys a project prefix (`proj-a-dev`) and set
+`label` in `orch.json` to a readable name.
+
+The alternative is **one supervisor per project** (each project has its own `.orch/orch.sock`,
+chief and journal): stronger isolation, but a TUI or chief sees only one supervisor at a time.
+
+Current limits to know:
+
+- `orch init` discovers git worktrees of only one repository; for several projects enumerate
+  `--workdir key=path` rows (a small shell script can collect `git worktree list` per repo).
+- There is no project tree/grouping beyond stream keys and labels, and no live add/remove stream
+  command: edit `orch.json` and restart `orch serve`.
+- Existing keys are restored from their snapshot in `.orch/streams/<key>.json`, which wins over a
+  changed `workdir`/`label`/`backend` row in `orch.json`; removing a row from the config does not
+  delete its snapshot. To change or remove such a stream, stop `serve`, delete
+  `.orch/streams/<key>.json` (keep `.orch/logs/<key>.jsonl` if you want the transcript), then
+  restart.
+- The chief runs in `.orch/chief`; reading other project directories may hit the pi permission
+  system and land in the shared inbox — approve it or configure its rules.
+
 ## Run
 
 Terminal 1:
@@ -93,10 +167,36 @@ Closing `orch tui` never stops agents; closing `orch serve` shuts the sessions d
 `orch serve` restores streams, logs and journals from `.orch/`.
 
 `orch serve` also prints one concise timestamped lifecycle line per significant stream event to
-stderr, e.g. `stream \`dev\` started: pi rpc pid 1234`, `stream \`dev\` working`,
-`stream \`dev\` idle`, `stream \`dev\` sleeping`, `stream \`dev\` waiting for permission ...`,
-`stream \`dev\` crashed`, or `stream \`dev\` runs $ ls`. Ordinary agent messages, tool calls, usage updates and resource
-samples are not logged, so the serve terminal stays quiet but shows what is running.
+stderr, e.g. ``stream `dev` started: pi rpc pid 1234``, ``stream `dev` working``,
+``stream `dev` idle``, ``stream `dev` sleeping``, ``stream `dev` waiting for permission ...``,
+``stream `dev` crashed``, or ``stream `dev` runs $ ls``. Ordinary agent messages, tool calls,
+usage updates and resource samples are not logged, so the serve terminal stays quiet but shows
+what is running.
+
+## Stream lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> Sleeping: non-chief added or restored
+  [*] --> Idle: chief added
+  [*] --> Resuming: chief restored
+  Resuming --> Idle: first agent event
+  Sleeping --> Idle: first prompt / !command / w / start_stream
+  Idle --> Working: prompt
+  Working --> WaitingForPermission: permission request
+  WaitingForPermission --> Working: answer accepted
+  Working --> Idle: turn ended
+  Idle --> Sleeping: z / stop_stream / 30 min idle (non-chief)
+  Sleeping --> Sleeping: new session resets log/usage/token
+  Working --> Crashed: process exits
+  Idle --> Crashed: process exits
+  Crashed --> Idle: restart
+```
+
+The chief stream always runs. Every other stream sleeps without an agent process until its first
+prompt or `!command`, a manual wake (`w` / `/wake` / `start_stream`), and falls back to sleeping
+after 30 minutes idle (non-chief only), keeping its resume token so the next wake resumes the
+session. Sleeping rows are dim gray in the TUI and show no CPU/RAM sample.
 
 ## CLI
 
@@ -115,6 +215,29 @@ orch help
 ```
 
 Model switches are refused with the backend's reason and leave the old model in place.
+
+## The console at a glance
+
+```text
+┌─ connected · focus: streams (Tab switches) · q quit ───────────────────────────────────────┐
+│ * Streams──────────────────┐┌ Stream `stream/core` — transcript ──────────────────────────┐ │
+│ > dev (development) · idle ││ agent: Задача T22 выполнена и закрыта.                      │ │
+│   stream/agent · sleeping  ││ tool call bash: cargo test                                  │ │
+│   stream/catalog · sleeping││ tool result bash ok: 42 passed                               │ │
+│   ──────────────────────── ││ — turn ended —                                              │ │
+│   chief agent · working    ││ image: /tmp/shot.png                                        │ │
+└────────────────────────────┘└─────────────────────────────────────────────────────────────┘ │
+┌ Permissions (0)────────────────────────────────────────────────────────────────────────────┐
+│ no open permission requests                                                                │
+└────────────────────────────────────────────────────────────────────────────┘
+Tab focus · j/k move/scroll · i prompt · x abort · w wake · z sleep · m models · n new session · …
+stream stream/core (stream/core) · working · model opencode-go-2/deepseek-v4.1-flash · /work/…
+↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto) · CPU 12.5% · RAM 128M
+```
+
+Sleeping streams are dim gray; working is bright yellow, waiting for permission bright red,
+crashed bright magenta, resuming bright cyan and idle bright green. Long transcript lines wrap;
+the input box grows with multi-line prompts and the model picker has a search field.
 
 ## TUI keys
 
@@ -214,6 +337,29 @@ get `--exclude-tools mcp__orch__*`. It also writes/updates the chief workdir's p
 launches the chief with `--approve`, so the chief's own tool calls do not ask the owner once per
 tool; other permission rules and fields are preserved, and ordinary streams are untouched.
 
+### Permissions and chief wake flow
+
+```mermaid
+sequenceDiagram
+  participant A as Agent stream
+  participant S as Supervisor
+  participant T as orch tui / CLI
+  participant C as Chief via orch mcp
+  A->>S: Permission request {id, title, options}
+  S->>T: inbox entry + status waiting
+  opt chief policy ask
+    S->>C: coalesced wake prompt
+    C->>T: notify_owner(question)
+  end
+  alt person answers
+    T->>S: answer_permission(stream, id, choice)
+  else chief answers (policy auto, confirmed)
+    C->>S: answer_permission(stream, id, choice)
+  end
+  S->>S: validate choice + append journal.jsonl
+  S->>A: answer (turn continues)
+```
+
 For any other MCP client:
 
 ```sh
@@ -258,6 +404,9 @@ Under `<config dir>/.orch/`:
 - `logs/<key>.jsonl` — append-only event log
 - `journal.jsonl` — permission decisions and non-person actions
 
-On restart restored streams show `resuming` until the agent's first event; a backend that supports
-resuming receives `--session-id <saved id>` (pi), others relaunch fresh. A stream whose workdir no
-longer exists becomes `crashed` with a named error while other streams keep working.
+On restart the chief stream is restored as `resuming` until its first agent event and relaunches
+through its resume token when the backend supports it (pi receives `--session-id <saved id>`);
+non-chief streams are restored as `sleeping` without a process and wake on their first prompt or
+manual start, resuming their saved session when supported. A stream whose workdir no longer exists
+becomes `crashed` with a named error when it tries to start (the chief on restore), while other
+streams keep working.
