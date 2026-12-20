@@ -19,7 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[ ]` **B1** orch tui is the terminal console: streams on one side, the selected stream's log and chat, the permission inbox and the model switch
+- `[~]` **B1** orch tui is the terminal console: streams on one side, the selected stream's log and chat, the permission inbox and the model switch
   Why: The owner's window: one place to watch every agent, talk to each and answer every
    request instead of switching terminals.
   Shape: ratatui and crossterm over the socket client: a stream list with key, label, status,

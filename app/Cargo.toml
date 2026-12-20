@@ -11,6 +11,8 @@ orch-core = { path = "../crates/orch-core" }
 orch-supervisor = { path = "../crates/orch-supervisor" }
 orch-backend-pi = { path = "../crates/orch-backend-pi" }
 orch-mcp = { path = "../crates/orch-mcp" }
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+crossterm = { version = "0.28", default-features = false, features = ["events"] }
 
 [lints]
 workspace = true

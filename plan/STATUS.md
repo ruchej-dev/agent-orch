@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=B1 state=idle base=92eb3ac updated=2026-12-20
+STATE: milestone=M1 phase=A task=B1 state=doing base=92eb3ac updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 

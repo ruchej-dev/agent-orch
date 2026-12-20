@@ -14,6 +14,8 @@
     clippy::unreachable
 )]
 
+mod tui;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -40,7 +42,7 @@ commands:
   models [--socket <path>] <stream>           list the providers and models the stream's backend offers
   model [--socket <path>] <stream> <model> [--provider <name>]   switch the stream's model profile
   mcp [--socket <path>] [--actor <name>]      serve the supervisor commands as MCP tools for the chief agent
-  tui                                         open the terminal console against a running supervisor (task B1)
+  tui [--socket <path>]                       open the terminal console against a running supervisor
   help                                        print this text
 ";
 
@@ -60,10 +62,7 @@ fn main() {
         Some("models") => finish(run_models(&args[1..])),
         Some("model") => finish(run_model(&args[1..])),
         Some("mcp") => finish(run_mcp(&args[1..])),
-        Some("tui") => {
-            eprintln!("orch: `tui` is not built yet; the plan files the task that builds it");
-            std::process::exit(1);
-        }
+        Some("tui") => finish(run_tui(&args[1..])),
         Some(other) => {
             eprintln!("orch: unknown command `{other}`\n\n{USAGE}");
             std::process::exit(2);
@@ -369,6 +368,11 @@ fn run_model(args: &[String]) -> Result<(), String> {
         None => println!("{key}: model set to {name}"),
     }
     Ok(())
+}
+
+fn run_tui(args: &[String]) -> Result<(), String> {
+    let socket_path = parse_socket_only(args, "tui")?.unwrap_or_else(default_socket);
+    tui::run(socket_path)
 }
 
 fn run_mcp(args: &[String]) -> Result<(), String> {

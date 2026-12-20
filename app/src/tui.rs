@@ -1,0 +1,1354 @@
+//! The terminal console: streams on the left, the selected stream's transcript on the right, the
+//! permission inbox and the input line below, and a model picker overlay.
+//!
+//! The console is only a client: it reads and mutates state through the supervisor's Unix socket
+//! (`SocketClient`) and renders what the supervisor reports. A background thread owns the subscribed
+//! connection and pushes supervisor events into the UI loop; a second client connection sends
+//! commands, so closing the console leaves every agent running and reopening it reloads the board.
+
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::time::Duration;
+
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
+use orch_core::json::Json;
+use orch_core::{AgentEvent, ModelChoice, Status, StreamKey};
+use orch_supervisor::protocol::{
+    logged_event_from_json, model_catalog_from_json, model_from_json, open_permission_from_json, stream_view_from_json,
+};
+use orch_supervisor::{LoggedEvent, OpenPermission, SocketClient, StreamView};
+use ratatui::Frame;
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Text};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    Streams,
+    Log,
+    Inbox,
+}
+
+impl Focus {
+    fn next(self) -> Self {
+        match self {
+            Self::Streams => Self::Log,
+            Self::Log => Self::Inbox,
+            Self::Inbox => Self::Streams,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Streams => "streams",
+            Self::Log => "log",
+            Self::Inbox => "permissions",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Normal,
+    Input,
+    ModelPicker,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PickerState {
+    key: StreamKey,
+    providers: Vec<String>,
+    models: Vec<ModelChoice>,
+    cursor: usize,
+}
+
+/// The request a TUI action was made for, so the response updates the right pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestTag {
+    ListStreams,
+    ListPermissions,
+    GetLog(StreamKey),
+    ListModels(StreamKey),
+    Prompt(StreamKey),
+    Steer(StreamKey),
+    Abort(StreamKey),
+    SetModel,
+    Answer { stream: StreamKey, request_id: String },
+}
+
+/// One thing the UI loop should do after a key press.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Request { tag: RequestTag, command: Json },
+    Quit,
+}
+
+/// The console's testable state: the board it renders and the keys it understands.
+pub struct TuiApp {
+    streams: Vec<StreamView>,
+    last_activity: HashMap<StreamKey, String>,
+    logs: HashMap<StreamKey, Vec<LoggedEvent>>,
+    permissions: Vec<OpenPermission>,
+    selected: usize,
+    permission_cursor: usize,
+    focus: Focus,
+    scroll: usize,
+    mode: Mode,
+    input_text: String,
+    picker: Option<PickerState>,
+    reconnect: bool,
+    last_error: Option<String>,
+    refresh_needed: bool,
+}
+
+impl TuiApp {
+    /// Creates an empty console before the first supervisor reply.
+    pub fn new() -> Self {
+        Self {
+            streams: Vec::new(),
+            last_activity: HashMap::new(),
+            logs: HashMap::new(),
+            permissions: Vec::new(),
+            selected: 0,
+            permission_cursor: 0,
+            focus: Focus::Streams,
+            scroll: 0,
+            mode: Mode::Normal,
+            input_text: String::new(),
+            picker: None,
+            reconnect: false,
+            last_error: None,
+            refresh_needed: false,
+        }
+    }
+
+    /// Marks the supervisor connection absent and shows the reconnect banner.
+    pub fn mark_disconnected(&mut self, reason: impl Into<String>) {
+        self.reconnect = true;
+        self.last_error = Some(reason.into());
+    }
+
+    /// Marks the supervisor reachable again and clears the reconnect banner.
+    pub fn mark_connected(&mut self) {
+        self.reconnect = false;
+        self.last_error = None;
+    }
+
+    /// Whether the UI loop should reload the board from the supervisor.
+    pub fn take_refresh(&mut self) -> bool {
+        let needed = self.refresh_needed;
+        self.refresh_needed = false;
+        needed
+    }
+
+    /// The currently selected stream key, when any stream exists.
+    pub fn selected_key(&self) -> Option<StreamKey> {
+        self.streams.get(self.selected).map(|view| view.key.clone())
+    }
+
+    /// Feeds one pushed supervisor event record into the board.
+    pub fn apply_event(&mut self, record: &Json) {
+        let Some(kind) = record.get("kind").and_then(Json::as_str) else {
+            return;
+        };
+        let Some(stream_text) = record.get("stream").and_then(Json::as_str) else {
+            return;
+        };
+        let Ok(key) = StreamKey::new(stream_text) else {
+            return;
+        };
+        match kind {
+            "status" => {
+                let word = record.get("status").and_then(Json::as_str).unwrap_or("unknown");
+                let status = status_from_word(word);
+                if let Some(status) = status
+                    && let Some(view) = self.streams.iter_mut().find(|view| view.key == key)
+                {
+                    view.status = status;
+                }
+                self.last_activity.insert(key, format!("status {word}"));
+            }
+            "agent" => {
+                let Ok(logged) = logged_event_from_json(record) else {
+                    return;
+                };
+                let event = logged.event.clone();
+                let summary = event_summary(&event);
+                self.last_activity.insert(key.clone(), summary);
+                match &event {
+                    AgentEvent::Permission(request) => {
+                        let open = OpenPermission { stream: key.clone(), request: request.clone() };
+                        if !self
+                            .permissions
+                            .iter()
+                            .any(|existing| existing.stream == open.stream && existing.request.id == open.request.id)
+                        {
+                            self.permissions.push(open);
+                        }
+                        if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
+                            if !view.open_permissions.iter().any(|existing| existing.id == request.id) {
+                                view.open_permissions.push(request.clone());
+                            }
+                            view.status = Status::WaitingForPermission;
+                        }
+                    }
+                    AgentEvent::TurnEnded | AgentEvent::Exited { .. } => {
+                        self.permissions.retain(|open| open.stream != key);
+                        if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
+                            view.open_permissions.clear();
+                        }
+                    }
+                    _ => {}
+                }
+                let log = self.logs.entry(key).or_default();
+                log.push(logged);
+                if log.len() > 1000 {
+                    log.drain(..log.len().saturating_sub(1000));
+                }
+            }
+            "model" => {
+                if let Some(model_json) = record.get("model")
+                    && let Ok(model) = model_from_json(model_json)
+                {
+                    if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
+                        view.model = model.clone();
+                    }
+                    self.last_activity.insert(key, format!("model {}", format_model(&model)));
+                }
+            }
+            "permission_answered" => {
+                let request_id = record.get("request_id").and_then(Json::as_str).unwrap_or_default().to_owned();
+                self.remove_permission(&key, &request_id);
+            }
+            "stream_added" | "restarted" => {
+                self.refresh_needed = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Applies the supervisor's response to a request the UI made.
+    pub fn apply_response(&mut self, tag: RequestTag, result: Result<Json, String>) {
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.last_error = Some(error);
+                return;
+            }
+        };
+        match tag {
+            RequestTag::ListStreams => {
+                let Some(items) = result.get("streams").and_then(Json::as_array) else {
+                    self.last_error = Some("the supervisor's `list_streams` reply has no `streams` array".to_owned());
+                    return;
+                };
+                let selected_key = self.selected_key();
+                let mut streams = Vec::with_capacity(items.len());
+                for item in items {
+                    match stream_view_from_json(item) {
+                        Ok(view) => {
+                            self.last_activity
+                                .entry(view.key.clone())
+                                .or_insert_with(|| format!("status {}", view.status.word()));
+                            for request in &view.open_permissions {
+                                let open = OpenPermission { stream: view.key.clone(), request: request.clone() };
+                                if !self.permissions.iter().any(|existing| {
+                                    existing.stream == open.stream && existing.request.id == open.request.id
+                                }) {
+                                    self.permissions.push(open);
+                                }
+                            }
+                            streams.push(view);
+                        }
+                        Err(error) => {
+                            self.last_error = Some(error.0);
+                            return;
+                        }
+                    }
+                }
+                self.streams = streams;
+                self.selected =
+                    selected_key.and_then(|key| self.streams.iter().position(|view| view.key == key)).unwrap_or(0);
+                if self.selected >= self.streams.len() {
+                    self.selected = self.streams.len().saturating_sub(1);
+                }
+                self.last_error = None;
+            }
+            RequestTag::ListPermissions => {
+                let Some(items) = result.get("permissions").and_then(Json::as_array) else {
+                    self.last_error = Some("the supervisor's reply has no `permissions` array".to_owned());
+                    return;
+                };
+                let mut permissions = Vec::with_capacity(items.len());
+                for item in items {
+                    match open_permission_from_json(item) {
+                        Ok(open) => permissions.push(open),
+                        Err(error) => {
+                            self.last_error = Some(error.0);
+                            return;
+                        }
+                    }
+                }
+                self.permissions = permissions;
+                if self.permission_cursor >= self.permissions.len() {
+                    self.permission_cursor = self.permissions.len().saturating_sub(1);
+                }
+                self.last_error = None;
+            }
+            RequestTag::GetLog(key) => {
+                let Some(items) = result.get("events").and_then(Json::as_array) else {
+                    self.last_error = Some("the supervisor's reply has no `events` array".to_owned());
+                    return;
+                };
+                let mut events = Vec::with_capacity(items.len());
+                for item in items {
+                    match logged_event_from_json(item) {
+                        Ok(logged) => events.push(logged),
+                        Err(error) => {
+                            self.last_error = Some(error.0);
+                            return;
+                        }
+                    }
+                }
+                if let Some(last) = events.last() {
+                    self.last_activity.insert(key.clone(), event_summary(&last.event));
+                }
+                self.logs.insert(key.clone(), events);
+                if self.selected_key().as_ref() == Some(&key) {
+                    self.scroll = 0;
+                }
+                self.last_error = None;
+            }
+            RequestTag::ListModels(key) => {
+                let catalog = match model_catalog_from_json(&result) {
+                    Ok(catalog) => catalog,
+                    Err(error) => {
+                        self.last_error = Some(error.0);
+                        return;
+                    }
+                };
+                self.picker =
+                    Some(PickerState { key, providers: catalog.providers, models: catalog.models, cursor: 0 });
+                self.mode = Mode::ModelPicker;
+                self.last_error = None;
+            }
+            RequestTag::Prompt(_) | RequestTag::Steer(_) | RequestTag::Abort(_) => {
+                self.last_error = None;
+            }
+            RequestTag::SetModel => {
+                if let Some(model_json) = result.get("model")
+                    && let Ok(model) = model_from_json(model_json)
+                    && let Some(key) = self.selected_key()
+                    && let Some(view) = self.streams.iter_mut().find(|view| view.key == key)
+                {
+                    view.model = model;
+                }
+                self.picker = None;
+                self.mode = Mode::Normal;
+                self.last_error = None;
+            }
+            RequestTag::Answer { stream, request_id } => {
+                self.remove_permission(&stream, &request_id);
+                self.last_error = None;
+            }
+        }
+    }
+
+    fn remove_permission(&mut self, stream: &StreamKey, request_id: &str) {
+        self.permissions.retain(|open| !(open.stream == *stream && open.request.id == request_id));
+        if let Some(view) = self.streams.iter_mut().find(|view| view.key == *stream) {
+            view.open_permissions.retain(|request| request.id != request_id);
+        }
+        if self.permission_cursor >= self.permissions.len() {
+            self.permission_cursor = self.permissions.len().saturating_sub(1);
+        }
+    }
+
+    /// Handles one key press and returns the action the UI loop must execute, if any.
+    pub fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
+        match self.mode {
+            Mode::Input => self.handle_input_key(key),
+            Mode::ModelPicker => self.handle_picker_key(key),
+            Mode::Normal => self.handle_normal_key(key),
+        }
+    }
+
+    fn handle_input_key(&mut self, key: KeyEvent) -> Option<Action> {
+        match key.code {
+            KeyCode::Esc => {
+                self.mode = Mode::Normal;
+                self.input_text.clear();
+                None
+            }
+            KeyCode::Enter => {
+                let text = self.input_text.trim().to_owned();
+                self.input_text.clear();
+                self.mode = Mode::Normal;
+                if text.is_empty() {
+                    self.last_error = Some("an empty prompt is not sent".to_owned());
+                    return None;
+                }
+                let key = self.selected_key()?;
+                let command = Json::object(vec![
+                    ("command", Json::string("prompt")),
+                    ("stream", Json::string(key.as_str())),
+                    ("text", Json::string(text)),
+                ]);
+                Some(Action::Request { tag: RequestTag::Prompt(key), command })
+            }
+            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                let text = self.input_text.trim().to_owned();
+                self.input_text.clear();
+                self.mode = Mode::Normal;
+                if text.is_empty() {
+                    self.last_error = Some("an empty steering message is not sent".to_owned());
+                    return None;
+                }
+                let key = self.selected_key()?;
+                let command = Json::object(vec![
+                    ("command", Json::string("steer")),
+                    ("stream", Json::string(key.as_str())),
+                    ("text", Json::string(text)),
+                ]);
+                Some(Action::Request { tag: RequestTag::Steer(key), command })
+            }
+            KeyCode::Backspace => {
+                self.input_text.pop();
+                None
+            }
+            KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if self.input_text.chars().count() < 4000 {
+                    self.input_text.push(ch);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_picker_key(&mut self, key: KeyEvent) -> Option<Action> {
+        match key.code {
+            KeyCode::Esc => {
+                self.picker = None;
+                self.mode = Mode::Normal;
+                None
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                if let Some(picker) = self.picker.as_mut()
+                    && picker.cursor.saturating_add(1) < picker.models.len()
+                {
+                    picker.cursor = picker.cursor.saturating_add(1);
+                }
+                None
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.cursor = picker.cursor.saturating_sub(1);
+                }
+                None
+            }
+            KeyCode::Enter => {
+                let picker = self.picker.take()?;
+                let model = picker.models.get(picker.cursor)?.clone();
+                self.mode = Mode::Normal;
+                let mut fields = vec![
+                    ("command".to_owned(), Json::string("set_model")),
+                    ("stream".to_owned(), Json::string(picker.key.as_str())),
+                    ("model".to_owned(), Json::string(model.model.clone())),
+                ];
+                if let Some(provider) = &model.provider {
+                    fields.push(("provider".to_owned(), Json::string(provider.clone())));
+                }
+                Some(Action::Request { tag: RequestTag::SetModel, command: Json::Object(fields) })
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_normal_key(&mut self, mut key: KeyEvent) -> Option<Action> {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Some(Action::Quit);
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code != KeyCode::Char('c') {
+            key.modifiers = KeyModifiers::NONE;
+        }
+        match key.code {
+            KeyCode::Char('q') => Some(Action::Quit),
+            KeyCode::Esc => {
+                self.last_error = None;
+                None
+            }
+            KeyCode::Tab => {
+                self.focus = self.focus.next();
+                None
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.move_down();
+                None
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.move_up();
+                None
+            }
+            KeyCode::PageDown => {
+                self.scroll = self.scroll.saturating_sub(10);
+                None
+            }
+            KeyCode::PageUp => {
+                self.scroll = self.scroll.saturating_add(10);
+                None
+            }
+            KeyCode::Char('i') | KeyCode::Enter => {
+                if self.selected_key().is_none() {
+                    self.last_error = Some("no stream is selected".to_owned());
+                    return None;
+                }
+                self.mode = Mode::Input;
+                self.input_text.clear();
+                None
+            }
+            KeyCode::Char('x') => self.abort_action(),
+            KeyCode::Char('m') => self.model_list_action(),
+            KeyCode::Char('a') => self.answer_shortcut('a'),
+            KeyCode::Char('f') => self.answer_shortcut('f'),
+            KeyCode::Char('d') => self.answer_shortcut('d'),
+            KeyCode::Char(ch) if ch.is_ascii_digit() => {
+                let index = ch.to_digit(10).and_then(|digit| usize::try_from(digit).ok())?.checked_sub(1)?;
+                self.answer_option(index)
+            }
+            KeyCode::Char('r') => {
+                self.refresh_needed = true;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn move_down(&mut self) {
+        match self.focus {
+            Focus::Streams => {
+                if self.selected.saturating_add(1) < self.streams.len() {
+                    self.selected = self.selected.saturating_add(1);
+                    self.scroll = 0;
+                    self.refresh_needed = true;
+                }
+            }
+            Focus::Inbox => {
+                if self.permission_cursor.saturating_add(1) < self.permissions.len() {
+                    self.permission_cursor = self.permission_cursor.saturating_add(1);
+                }
+            }
+            Focus::Log => {
+                self.scroll = self.scroll.saturating_sub(1);
+            }
+        }
+    }
+
+    fn move_up(&mut self) {
+        match self.focus {
+            Focus::Streams => {
+                if self.selected > 0 {
+                    self.selected = self.selected.saturating_sub(1);
+                    self.scroll = 0;
+                    self.refresh_needed = true;
+                }
+            }
+            Focus::Inbox => {
+                self.permission_cursor = self.permission_cursor.saturating_sub(1);
+            }
+            Focus::Log => {
+                self.scroll = self.scroll.saturating_add(1);
+            }
+        }
+    }
+
+    fn abort_action(&mut self) -> Option<Action> {
+        let key = match self.selected_key() {
+            Some(key) => key,
+            None => {
+                self.last_error = Some("no stream is selected".to_owned());
+                return None;
+            }
+        };
+        let command = Json::object(vec![("command", Json::string("abort")), ("stream", Json::string(key.as_str()))]);
+        Some(Action::Request { tag: RequestTag::Abort(key), command })
+    }
+
+    fn model_list_action(&mut self) -> Option<Action> {
+        let key = match self.selected_key() {
+            Some(key) => key,
+            None => {
+                self.last_error = Some("no stream is selected".to_owned());
+                return None;
+            }
+        };
+        let command =
+            Json::object(vec![("command", Json::string("list_models")), ("stream", Json::string(key.as_str()))]);
+        Some(Action::Request { tag: RequestTag::ListModels(key), command })
+    }
+
+    fn answer_shortcut(&mut self, shortcut: char) -> Option<Action> {
+        let open = match self.permissions.get(self.permission_cursor) {
+            Some(open) => open.clone(),
+            None => {
+                self.last_error = Some("there is no open permission request to answer".to_owned());
+                return None;
+            }
+        };
+        let found = open.request.options.iter().position(|option| option_matches(shortcut, option));
+        match found {
+            Some(index) => self.make_answer_action(&open, index),
+            None => {
+                self.last_error = Some(format!(
+                    "request `{}` offers no option for `{shortcut}`; use 1..{} to pick one of: {}",
+                    open.request.id,
+                    open.request.options.len(),
+                    open.request.options.join(", ")
+                ));
+                None
+            }
+        }
+    }
+
+    fn answer_option(&mut self, index: usize) -> Option<Action> {
+        let open = self.permissions.get(self.permission_cursor)?.clone();
+        self.make_answer_action(&open, index)
+    }
+
+    fn make_answer_action(&mut self, open: &OpenPermission, index: usize) -> Option<Action> {
+        let choice = open.request.options.get(index)?.clone();
+        let command = Json::object(vec![
+            ("command", Json::string("answer_permission")),
+            ("stream", Json::string(open.stream.as_str())),
+            ("request_id", Json::string(open.request.id.clone())),
+            ("choice", Json::string(choice)),
+        ]);
+        Some(Action::Request {
+            tag: RequestTag::Answer { stream: open.stream.clone(), request_id: open.request.id.clone() },
+            command,
+        })
+    }
+
+    /// Draws the whole console into `frame`.
+    pub fn render(&self, frame: &mut Frame) {
+        let area = frame.area();
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(5), Constraint::Length(5), Constraint::Length(2)])
+            .split(area);
+        let banner = chunks.first().copied().unwrap_or(area);
+        let body = chunks.get(1).copied().unwrap_or(area);
+        let inbox = chunks.get(2).copied().unwrap_or(area);
+        let input = chunks.get(3).copied().unwrap_or(area);
+        self.render_banner(frame, banner);
+        let columns = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(32), Constraint::Percentage(68)])
+            .split(body);
+        let left = columns.first().copied().unwrap_or(body);
+        let right = columns.get(1).copied().unwrap_or(body);
+        self.render_streams(frame, left);
+        self.render_transcript(frame, right);
+        self.render_inbox(frame, inbox);
+        self.render_input(frame, input);
+        if self.mode == Mode::ModelPicker {
+            self.render_picker(frame, area);
+        }
+    }
+
+    fn render_banner(&self, frame: &mut Frame, area: Rect) {
+        let text = if self.reconnect {
+            "supervisor unavailable — reconnecting…".to_owned()
+        } else if let Some(error) = &self.last_error {
+            format!("error: {error}")
+        } else {
+            format!("connected · focus: {} · q quit", self.focus.word())
+        };
+        let style = if self.reconnect || self.last_error.is_some() {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        frame.render_widget(Paragraph::new(Line::from(text)).style(style), area);
+    }
+
+    fn render_streams(&self, frame: &mut Frame, area: Rect) {
+        let items: Vec<ListItem> = self
+            .streams
+            .iter()
+            .enumerate()
+            .map(|(index, view)| {
+                let marker = if index == self.selected { "> " } else { "  " };
+                let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
+                let activity = self.last_activity.get(&view.key).cloned().unwrap_or_default();
+                let head = format!("{marker}{}{label} · {}", view.key, view.status.word());
+                let detail = format!("   {} · {activity}", format_model(&view.model));
+                let style = if index == self.selected {
+                    Style::default().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::default()
+                };
+                ListItem::new(Text::from(vec![Line::from(head), Line::from(detail)])).style(style)
+            })
+            .collect();
+        let title = if self.streams.is_empty() { "Streams (none)".to_owned() } else { "Streams".to_owned() };
+        let list = List::new(items).block(Block::default().borders(Borders::ALL).title(title));
+        frame.render_widget(list, area);
+    }
+
+    fn render_transcript(&self, frame: &mut Frame, area: Rect) {
+        let Some(view) = self.streams.get(self.selected) else {
+            let empty = Paragraph::new(Text::from(vec![Line::from("no streams")]))
+                .block(Block::default().borders(Borders::ALL).title("Transcript"));
+            frame.render_widget(empty, area);
+            return;
+        };
+        let lines = self.transcript_lines(&view.key);
+        let visible = usize::from(area.height).saturating_sub(3).max(1);
+        let end = lines.len().saturating_sub(self.scroll.min(lines.len()));
+        let start = end.saturating_sub(visible);
+        let shown: Vec<Line> = lines.get(start..end).unwrap_or(&[]).iter().cloned().map(Line::from).collect();
+        let title = match &view.label {
+            Some(label) => format!("Stream `{}` ({label}) — transcript", view.key),
+            None => format!("Stream `{}` — transcript", view.key),
+        };
+        let paragraph = Paragraph::new(Text::from(shown)).block(Block::default().borders(Borders::ALL).title(title));
+        frame.render_widget(paragraph, area);
+    }
+
+    fn render_inbox(&self, frame: &mut Frame, area: Rect) {
+        let items: Vec<ListItem> = if self.permissions.is_empty() {
+            vec![ListItem::new(Line::from("no open permission requests"))]
+        } else {
+            self.permissions
+                .iter()
+                .enumerate()
+                .map(|(index, open)| {
+                    let marker = if index == self.permission_cursor { "> " } else { "  " };
+                    let line = format!(
+                        "{marker}{} {}: {} [{}]",
+                        open.stream,
+                        open.request.id,
+                        open.request.title,
+                        open.request.options.join(", ")
+                    );
+                    let style = if index == self.permission_cursor && self.focus == Focus::Inbox {
+                        Style::default().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                    };
+                    ListItem::new(Line::from(line)).style(style)
+                })
+                .collect()
+        };
+        let title = format!("Permissions ({})", self.permissions.len());
+        let list = List::new(items).block(Block::default().borders(Borders::ALL).title(title));
+        frame.render_widget(list, area);
+    }
+
+    fn render_input(&self, frame: &mut Frame, area: Rect) {
+        let lines = match self.mode {
+            Mode::Input => vec![
+                Line::from(format!("> {}_", self.input_text)),
+                Line::from("Enter send · Ctrl+S steer · Esc cancel"),
+            ],
+            Mode::ModelPicker => {
+                vec![Line::from("model picker: j/k choose · Enter switch · Esc cancel"), Line::from("")]
+            }
+            Mode::Normal => {
+                let hint = "Tab focus · j/k move/scroll · i prompt · x abort · m models · a/f/d answer · 1..9 option · r refresh · q quit";
+                let second = self
+                    .permissions
+                    .get(self.permission_cursor)
+                    .map(|open| {
+                        format!("selected permission: {} {} — {}", open.stream, open.request.id, open.request.detail)
+                    })
+                    .unwrap_or_default();
+                vec![Line::from(hint), Line::from(second)]
+            }
+        };
+        frame.render_widget(Paragraph::new(Text::from(lines)), area);
+    }
+
+    fn render_picker(&self, frame: &mut Frame, area: Rect) {
+        let Some(picker) = &self.picker else {
+            return;
+        };
+        let width = area.width.saturating_sub(4).clamp(20, 64);
+        let height = area.height.saturating_sub(4).clamp(6, 14);
+        let x = area.x.saturating_add(area.width.saturating_sub(width) / 2);
+        let y = area.y.saturating_add(area.height.saturating_sub(height) / 2);
+        let popup = Rect::new(x, y, width, height);
+        frame.render_widget(Clear, popup);
+        let items: Vec<ListItem> = if picker.models.is_empty() {
+            vec![ListItem::new(Line::from("no models reported by the backend"))]
+        } else {
+            picker
+                .models
+                .iter()
+                .enumerate()
+                .map(|(index, model)| {
+                    let marker = if index == picker.cursor { "> " } else { "  " };
+                    let style = if index == picker.cursor {
+                        Style::default().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                    };
+                    ListItem::new(Line::from(format!("{marker}{}", format_model(model)))).style(style)
+                })
+                .collect()
+        };
+        let providers = if picker.providers.is_empty() { "none".to_owned() } else { picker.providers.join(", ") };
+        let title = format!("Models for `{}` · providers: {providers}", picker.key);
+        let list = List::new(items).block(Block::default().borders(Borders::ALL).title(title));
+        frame.render_widget(list, popup);
+    }
+
+    fn transcript_lines(&self, key: &StreamKey) -> Vec<String> {
+        let mut lines = Vec::new();
+        let Some(events) = self.logs.get(key) else {
+            return lines;
+        };
+        for logged in events {
+            match &logged.event {
+                AgentEvent::Started { detail } => lines.push(format!("• started: {detail}")),
+                AgentEvent::Message { text } => {
+                    for part in text.lines() {
+                        lines.push(format!("agent: {part}"));
+                    }
+                }
+                AgentEvent::ToolCall { name, summary } => lines.push(format!("tool call {name}: {summary}")),
+                AgentEvent::ToolResult { name, ok, summary } => {
+                    let status = if *ok { "ok" } else { "error" };
+                    lines.push(format!("tool result {name} {status}: {summary}"));
+                }
+                AgentEvent::Permission(request) => {
+                    lines.push(format!(
+                        "permission {}: {} [{}]",
+                        request.id,
+                        request.title,
+                        request.options.join(", ")
+                    ));
+                }
+                AgentEvent::TurnEnded => lines.push("— turn ended —".to_owned()),
+                AgentEvent::Failed { message } => lines.push(format!("failed: {message}")),
+                AgentEvent::Exited { code } => match code {
+                    Some(code) => lines.push(format!("exited (code {code})")),
+                    None => lines.push("exited".to_owned()),
+                },
+            }
+        }
+        lines
+    }
+}
+
+impl Default for TuiApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn format_model(model: &ModelChoice) -> String {
+    match &model.provider {
+        Some(provider) => format!("{provider}/{}", model.model),
+        None => model.model.clone(),
+    }
+}
+
+fn status_from_word(word: &str) -> Option<Status> {
+    match word {
+        "idle" => Some(Status::Idle),
+        "working" => Some(Status::Working),
+        "waiting" => Some(Status::WaitingForPermission),
+        "crashed" => Some(Status::Crashed),
+        _ => None,
+    }
+}
+
+fn event_summary(event: &AgentEvent) -> String {
+    let raw = match event {
+        AgentEvent::Started { detail } => format!("started: {detail}"),
+        AgentEvent::Message { text } => format!("message: {text}"),
+        AgentEvent::ToolCall { name, summary } => format!("tool call {name}: {summary}"),
+        AgentEvent::ToolResult { name, ok, summary } => {
+            let status = if *ok { "ok" } else { "error" };
+            format!("tool result {name} {status}: {summary}")
+        }
+        AgentEvent::Permission(request) => format!("permission {}: {}", request.id, request.title),
+        AgentEvent::TurnEnded => "turn ended".to_owned(),
+        AgentEvent::Failed { message } => format!("failed: {message}"),
+        AgentEvent::Exited { code } => match code {
+            Some(code) => format!("exited ({code})"),
+            None => "exited".to_owned(),
+        },
+    };
+    truncate(&raw, 80)
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() { format!("{head}…") } else { head }
+}
+
+fn option_matches(shortcut: char, option: &str) -> bool {
+    let lower = option.to_lowercase();
+    match shortcut {
+        'a' => {
+            lower.contains("allow once")
+                || lower == "allow"
+                || lower == "yes"
+                || (lower.contains("allow") && !lower.contains("stream") && !lower.contains("always"))
+        }
+        'f' => lower.contains("stream") || lower.contains("always") || lower.contains("project"),
+        'd' => lower.contains("deny") || lower == "no" || lower == "reject" || lower == "cancel",
+        _ => false,
+    }
+}
+
+enum NetMsg {
+    Connected,
+    Event(Json),
+    Disconnected(String),
+}
+
+/// Runs the terminal console against the supervisor socket until the person quits.
+pub fn run(socket: PathBuf) -> Result<(), String> {
+    let result = run_inner(socket);
+    let _ = disable_raw_mode();
+    let mut stdout = std::io::stdout();
+    let _ = execute!(stdout, LeaveAlternateScreen, crossterm::cursor::Show);
+    let _ = stdout.flush();
+    result
+}
+
+fn run_inner(socket: PathBuf) -> Result<(), String> {
+    enable_raw_mode().map_err(|error| format!("cannot put the terminal in raw mode: {error}"))?;
+    let mut stdout = std::io::stdout();
+    if let Err(error) = execute!(stdout, EnterAlternateScreen, crossterm::cursor::Hide) {
+        let _ = disable_raw_mode();
+        return Err(format!("cannot open the alternate screen: {error}"));
+    }
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend).map_err(|error| format!("cannot start the terminal: {error}"))?;
+    let (net_tx, net_rx) = mpsc::channel::<NetMsg>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let thread_tx = net_tx.clone();
+    let thread_socket = socket.clone();
+    let _ = std::thread::Builder::new()
+        .name("orch-tui-events".to_owned())
+        .spawn(move || event_thread(thread_socket, thread_tx, thread_stop));
+    let mut app = TuiApp::new();
+    let mut client: Option<SocketClient> = None;
+    refresh_from_supervisor(&mut app, &mut client, &socket);
+    loop {
+        while let Ok(message) = net_rx.try_recv() {
+            match message {
+                NetMsg::Connected => {
+                    app.mark_connected();
+                    refresh_from_supervisor(&mut app, &mut client, &socket);
+                }
+                NetMsg::Event(record) => app.apply_event(&record),
+                NetMsg::Disconnected(reason) => app.mark_disconnected(reason),
+            }
+        }
+        if app.take_refresh() {
+            refresh_from_supervisor(&mut app, &mut client, &socket);
+        }
+        terminal.draw(|frame| app.render(frame)).map_err(|error| format!("cannot draw the console: {error}"))?;
+        if event::poll(Duration::from_millis(50)).map_err(|error| format!("cannot poll the terminal: {error}"))?
+            && let Event::Key(key) = event::read().map_err(|error| format!("cannot read a key: {error}"))?
+            && key.kind == KeyEventKind::Press
+            && let Some(action) = app.handle_key(key)
+            && let Some(true) = dispatch_action(action, &mut app, &mut client, &socket)
+        {
+            stop.store(true, Ordering::Relaxed);
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn dispatch_action(action: Action, app: &mut TuiApp, client: &mut Option<SocketClient>, socket: &Path) -> Option<bool> {
+    match action {
+        Action::Quit => Some(true),
+        Action::Request { tag, command } => {
+            perform_request(tag, command, app, client, socket);
+            None
+        }
+    }
+}
+
+fn refresh_from_supervisor(app: &mut TuiApp, client: &mut Option<SocketClient>, socket: &Path) {
+    perform_request(
+        RequestTag::ListStreams,
+        Json::object(vec![("command", Json::string("list_streams"))]),
+        app,
+        client,
+        socket,
+    );
+    perform_request(
+        RequestTag::ListPermissions,
+        Json::object(vec![("command", Json::string("list_permissions"))]),
+        app,
+        client,
+        socket,
+    );
+    if let Some(key) = app.selected_key() {
+        let command =
+            Json::object(vec![("command", Json::string("get_stream_log")), ("stream", Json::string(key.as_str()))]);
+        perform_request(RequestTag::GetLog(key), command, app, client, socket);
+    }
+}
+
+fn perform_request(tag: RequestTag, command: Json, app: &mut TuiApp, client: &mut Option<SocketClient>, socket: &Path) {
+    match request_json(client, socket, command) {
+        Ok(result) => {
+            app.mark_connected();
+            app.apply_response(tag, Ok(result));
+        }
+        Err(error) => {
+            if is_disconnect(&error) {
+                *client = None;
+                app.mark_disconnected(error);
+            } else {
+                app.apply_response(tag, Err(error));
+            }
+        }
+    }
+}
+
+fn request_json(client: &mut Option<SocketClient>, socket: &Path, command: Json) -> Result<Json, String> {
+    if client.is_none() {
+        *client = Some(SocketClient::connect(socket).map_err(|error| error.0)?);
+    }
+    let first = match client.as_mut() {
+        Some(connection) => connection.request(command.clone()),
+        None => return Err(format!("no connection to `{}`", socket.display())),
+    };
+    match first {
+        Ok(result) => Ok(result),
+        Err(first) => {
+            *client = None;
+            match SocketClient::connect(socket) {
+                Ok(mut fresh) => match fresh.request(command) {
+                    Ok(result) => {
+                        *client = Some(fresh);
+                        Ok(result)
+                    }
+                    Err(error) => Err(error.0),
+                },
+                Err(error) => Err(format!("{} ({})", error.0, first.0)),
+            }
+        }
+    }
+}
+
+fn is_disconnect(error: &str) -> bool {
+    error.contains("no supervisor is listening")
+        || error.contains("cannot read from")
+        || error.contains("closed the connection")
+        || error.contains("cannot write to the supervisor")
+}
+
+fn event_thread(socket: PathBuf, tx: Sender<NetMsg>, stop: Arc<AtomicBool>) {
+    while !stop.load(Ordering::Relaxed) {
+        match SocketClient::connect(&socket) {
+            Ok(mut client) => {
+                if let Err(error) = client.subscribe() {
+                    let _ = tx.send(NetMsg::Disconnected(error.0));
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+                let _ = tx.send(NetMsg::Connected);
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    match client.next_event() {
+                        Ok(event) => {
+                            if tx.send(NetMsg::Event(event)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            let _ = tx.send(NetMsg::Disconnected(error.0));
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = tx.send(NetMsg::Disconnected(error.0));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    use orch_core::PermissionRequest;
+    use orch_supervisor::fake::{FakeBackend, FakeCall};
+    use orch_supervisor::{ModelCatalog, SocketServer, Supervisor, WorkspaceConfig};
+    use ratatui::backend::TestBackend;
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(name: &str) -> Result<Self, Box<dyn std::error::Error>> {
+            let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("orch-tui-{name}-{}-{unique}", std::process::id()));
+            std::fs::create_dir_all(&path)?;
+            Ok(Self { path })
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn key(text: &str) -> Result<StreamKey, Box<dyn std::error::Error>> {
+        Ok(StreamKey::new(text)?)
+    }
+
+    fn press(app: &mut TuiApp, code: KeyCode) -> Option<Action> {
+        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn type_text(app: &mut TuiApp, text: &str) -> Option<Action> {
+        for ch in text.chars() {
+            let _ = press(app, KeyCode::Char(ch));
+        }
+        press(app, KeyCode::Enter)
+    }
+
+    fn snapshot(app: &TuiApp, width: u16, height: u16) -> Result<String, Box<dyn std::error::Error>> {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("test terminal starts");
+        terminal.draw(|frame| app.render(frame)).expect("test frame draws");
+        let buffer = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                if let Some(cell) = buffer.cell((x, y)) {
+                    text.push_str(cell.symbol());
+                }
+            }
+            text.push('\n');
+        }
+        Ok(text)
+    }
+
+    fn wait_started(supervisor: &Supervisor, key: &StreamKey) -> Result<(), Box<dyn std::error::Error>> {
+        for _ in 0..400 {
+            if supervisor
+                .recent_events(key, None)?
+                .iter()
+                .any(|logged| matches!(logged.event, AgentEvent::Started { .. }))
+            {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err(std::io::Error::other("timed out waiting for a stream to start").into())
+    }
+
+    fn drain_until(
+        client: &mut SocketClient,
+        app: &mut TuiApp,
+        condition: impl Fn(&TuiApp) -> bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if condition(app) {
+            return Ok(());
+        }
+        for _ in 0..50 {
+            let record = client.next_event()?;
+            app.apply_event(&record);
+            if condition(app) {
+                return Ok(());
+            }
+        }
+        Err(std::io::Error::other("timed out waiting for a pushed event").into())
+    }
+
+    #[test]
+    fn a_driven_terminal_snapshot_follows_streams_prompts_permissions_and_models()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = TempDir::new("drive")?;
+        let supervisor = Arc::new(Supervisor::new()?);
+        let (backend, control) = FakeBackend::new();
+        control.set_catalog(ModelCatalog {
+            providers: vec!["p".to_owned(), "q".to_owned()],
+            models: vec![
+                ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() },
+                ModelChoice { provider: Some("q".to_owned()), model: "m2".to_owned() },
+            ],
+        });
+        supervisor.register_backend("fake", Box::new(backend))?;
+        let workspace = WorkspaceConfig::parse(
+            r#"{ "streams": [
+                { "key": "dev", "workdir": "/tmp/dev", "label": "development", "backend": "fake", "model": { "provider": "p", "model": "m1" } },
+                { "key": "qa", "workdir": "/tmp/qa", "backend": "fake", "model": { "provider": "q", "model": "m2" } }
+            ] }"#,
+        )?;
+        supervisor.add_streams(&workspace)?;
+        let dev = key("dev")?;
+        let qa = key("qa")?;
+        wait_started(&supervisor, &dev)?;
+        wait_started(&supervisor, &qa)?;
+        let server = SocketServer::start(temp.path().join("orch.sock"), Arc::clone(&supervisor))?;
+        let mut request_client = Some(SocketClient::connect(server.path())?);
+        let mut event_client = SocketClient::connect(server.path())?;
+        event_client.subscribe()?;
+        let mut app = TuiApp::new();
+        refresh_from_supervisor(&mut app, &mut request_client, server.path());
+
+        let first = snapshot(&app, 100, 30)?;
+        assert!(first.contains("dev (development)"), "stream card shows key and label: {first}");
+        assert!(first.contains("idle") && first.contains("p/m1"), "card shows status and model: {first}");
+        assert!(first.contains("qa") && first.contains("q/m2"), "both streams are listed: {first}");
+        assert!(first.contains("started: fake session for `dev`"), "selected stream transcript is loaded: {first}");
+
+        // j/k select another stream and reload its log.
+        let _ = press(&mut app, KeyCode::Char('j'));
+        assert!(app.take_refresh());
+        refresh_from_supervisor(&mut app, &mut request_client, server.path());
+        assert_eq!(app.selected_key(), Some(qa.clone()));
+        let second = snapshot(&app, 100, 30)?;
+        assert!(second.contains("fake session for `qa`"), "selecting shows that stream's events: {second}");
+        let _ = press(&mut app, KeyCode::Char('k'));
+        let _ = app.take_refresh();
+        refresh_from_supervisor(&mut app, &mut request_client, server.path());
+        assert_eq!(app.selected_key(), Some(dev.clone()));
+
+        // Prompt through the input line and watch the pushed events arrive.
+        let _ = press(&mut app, KeyCode::Char('i'));
+        let action = type_text(&mut app, "hello").ok_or("Enter sends a prompt action")?;
+        assert!(matches!(action, Action::Request { tag: RequestTag::Prompt(_), .. }));
+        let _ = dispatch_action(action, &mut app, &mut request_client, server.path());
+        assert_eq!(control.calls(&dev).last(), Some(&FakeCall::Prompt("hello".to_owned())));
+        assert!(control.emit(&dev, AgentEvent::Message { text: "hello from agent".to_owned() }));
+        assert!(control.emit(&dev, AgentEvent::TurnEnded));
+        drain_until(&mut event_client, &mut app, |app| {
+            app.logs.get(&dev).is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|logged| matches!(&logged.event, AgentEvent::Message { text } if text == "hello from agent"))
+            }) && app
+                .logs
+                .get(&dev)
+                .is_some_and(|events| events.iter().any(|logged| logged.event == AgentEvent::TurnEnded))
+        })?;
+        let third = snapshot(&app, 100, 30)?;
+        assert!(third.contains("agent: hello from agent"), "transcript shows the message: {third}");
+
+        // A permission request lands in the inbox and one keypress answers it.
+        assert!(control.emit(
+            &dev,
+            AgentEvent::Permission(PermissionRequest {
+                id: "r1".to_owned(),
+                title: "Run a command?".to_owned(),
+                detail: "cargo test".to_owned(),
+                options: vec!["Allow once".to_owned(), "Allow for stream".to_owned(), "Deny".to_owned()],
+            })
+        ));
+        drain_until(&mut event_client, &mut app, |app| !app.permissions.is_empty())?;
+        let inbox = snapshot(&app, 100, 30)?;
+        assert!(inbox.contains("Permissions (1)") && inbox.contains("r1"), "inbox lists the request: {inbox}");
+        let action = press(&mut app, KeyCode::Char('a')).ok_or("a key answers allow once")?;
+        assert!(matches!(action, Action::Request { tag: RequestTag::Answer { .. }, .. }));
+        let _ = dispatch_action(action, &mut app, &mut request_client, server.path());
+        assert_eq!(
+            control.calls(&dev).last(),
+            Some(&FakeCall::Answer(orch_core::PermissionAnswer {
+                request_id: "r1".to_owned(),
+                choice: "Allow once".to_owned(),
+            }))
+        );
+        let after_answer = snapshot(&app, 100, 30)?;
+        assert!(after_answer.contains("Permissions (0)"), "answering unblocks the inbox: {after_answer}");
+        assert!(
+            after_answer.contains("no open permission requests"),
+            "the inbox is empty after the answer: {after_answer}"
+        );
+
+        // Model picker calls set_model and the card shows the switched model.
+        let action = press(&mut app, KeyCode::Char('m')).ok_or("m asks for the models")?;
+        let _ = dispatch_action(action, &mut app, &mut request_client, server.path());
+        assert_eq!(app.mode, Mode::ModelPicker);
+        let picker = snapshot(&app, 100, 30)?;
+        assert!(
+            picker.contains("Models for `dev`") && picker.contains("p/m1") && picker.contains("q/m2"),
+            "picker shows catalog: {picker}"
+        );
+        let _ = press(&mut app, KeyCode::Char('j'));
+        let action = press(&mut app, KeyCode::Enter).ok_or("Enter switches the model")?;
+        assert!(matches!(action, Action::Request { tag: RequestTag::SetModel, .. }));
+        let _ = dispatch_action(action, &mut app, &mut request_client, server.path());
+        assert_eq!(
+            supervisor.stream(&dev)?.model,
+            ModelChoice { provider: Some("q".to_owned()), model: "m2".to_owned() }
+        );
+        drain_until(&mut event_client, &mut app, |app| {
+            app.streams.iter().any(|view| view.key == dev && view.model.model == "m2")
+        })?;
+        let switched = snapshot(&app, 100, 30)?;
+        assert!(switched.contains("q/m2"), "the card shows the switched model: {switched}");
+
+        // Scroll the log with Tab focus and k/j.
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Log);
+        let _ = press(&mut app, KeyCode::Char('k'));
+        assert!(app.scroll > 0, "k scrolls back through the log");
+        let _ = press(&mut app, KeyCode::Char('j'));
+
+        // Reconnect banner appears and clears.
+        app.mark_disconnected("no supervisor is listening");
+        let banner = snapshot(&app, 100, 30)?;
+        assert!(banner.contains("supervisor unavailable"), "reconnect banner is visible: {banner}");
+        app.mark_connected();
+        let cleared = snapshot(&app, 100, 30)?;
+        assert!(!cleared.contains("supervisor unavailable"), "reconnect banner clears: {cleared}");
+
+        // Closing and reopening the console loses nothing: the supervisor still has the board and log.
+        drop(app);
+        let mut reopened = TuiApp::new();
+        refresh_from_supervisor(&mut reopened, &mut request_client, server.path());
+        assert_eq!(reopened.streams.len(), 2);
+        assert_eq!(reopened.streams.get(1).map(|view| view.label.clone()), Some(None));
+        assert_eq!(
+            reopened.streams.first().map(|view| view.model.clone()),
+            Some(ModelChoice { provider: Some("q".to_owned()), model: "m2".to_owned() })
+        );
+        let again = snapshot(&reopened, 100, 30)?;
+        assert!(
+            again.contains("q/m2") && again.contains("hello from agent"),
+            "reopened console shows model and log: {again}"
+        );
+        Ok(())
+    }
+}

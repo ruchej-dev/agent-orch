@@ -20,3 +20,6 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - The chief agent reaches the supervisor through `orch mcp`, an MCP stdio server whose tools map to
   socket commands; prompt and permission actions require confirmation and every chief action is
   journaled with its actor (D1).
+- `orch tui` is the terminal console: stream cards with status, model and last activity, the
+  selected stream's transcript with prompt/steer/abort, a one-keypress permission inbox, a model
+  picker calling `set_model`, j/k navigation and a reconnect banner (B1).
