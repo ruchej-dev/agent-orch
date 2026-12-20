@@ -73,3 +73,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - `scripts/install.sh` builds the release binary as the invoking user and installs `orch` and its
   man page into the local prefix (`/usr/local` by default, `--user` for `~/.local`), using sudo only
   for the install steps when needed (C4, X1).
+
+### Changed
+
+- Wake events that arrive while the chief is busy are merged into one supervisor prompt delivered
+  when its turn ends, and the chief is told to end its turn after prompting streams instead of
+  polling them (D5).

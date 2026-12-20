@@ -356,9 +356,10 @@ The chief does not poll for changes: the supervisor sends it a short prompt when
 finishes its turn and settles idle, asks for a permission or crashes. The chief inspects that
 stream through the read tools, acts or notifies the owner through
 .BR notify_owner ,
-and ends its turn; wake prompts are journaled under
-.I supervisor
-and queued like any prompt while the chief is busy.
+and ends its turn. Wake events that arrive while the chief is busy are merged into one prompt
+delivered when its turn ends; wake prompts are journaled under
+.IR supervisor .
+The chief is also told to end its turn after sending prompts instead of polling those streams.
 .SH RUNTIME FILES
 Under
 .IR <config\ dir>/.orch/ :

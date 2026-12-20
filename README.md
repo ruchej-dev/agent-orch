@@ -177,10 +177,11 @@ Tools: `list_streams`, `list_permissions`, `get_stream_status`, `get_stream_log`
 The chief does not poll: the supervisor sends it a short `[supervisor]` prompt when another stream
 finishes its turn and settles idle, asks for a permission or crashes; the chief reads that stream
 with `get_stream_status`/`get_stream_log`/`get_last_message` and answers or acts, or ends its turn
-when nothing needs attention, so it spends no tokens while no stream needs it. Wake prompts are
-journaled under `supervisor` and queued like any prompt while the chief is busy.
-`notify_owner` shows a bold `NOTICE from chief-agent: ...` banner in the TUI (and rings the bell)
-and is journaled. `new_session` (confirmed) starts a fresh session in an idle stream like pi
+when nothing needs attention, so it spends no tokens while no stream needs it. The chief is told
+to end its turn after `send_prompt` instead of polling the streams it prompted. Wake events that
+arrive while the chief is busy are merged into one prompt delivered when its turn ends and are
+journaled under `supervisor`. `notify_owner` shows a bold `NOTICE from chief-agent: ...` banner in
+the TUI (and rings the bell) and is journaled. `new_session` (confirmed) starts a fresh session in an idle stream like pi
 `/new`: the agent's context is reset, usage and the transcript ring are cleared, the old log is
 archived and the resume token is replaced, while the stream config and the journal stay. Every
 chief action is journaled with its actor.

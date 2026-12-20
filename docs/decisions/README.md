@@ -11,3 +11,4 @@ superseded, never rewritten — add a new record and mark the old one `Supersede
 | [0004](0004-the-plan-gate-is-the-state-contract-crate.md) | The plan gate is the `state-contract` crate | Accepted |
 | [0005](0005-the-orchestrator-knows-no-project.md) | The orchestrator knows no project: a stream is a config entry and no project file is read | Accepted |
 | [0006](0006-the-supervisor-wakes-the-chief-on-significant-events.md) | The supervisor wakes the chief on significant events instead of polling | Accepted |
+| [0007](0007-busy-time-chief-wakes-are-merged-into-one-prompt.md) | Busy-time chief wakes are merged into one prompt | Accepted |

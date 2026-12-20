@@ -663,11 +663,11 @@ fn the_supervisor_wakes_the_chief_on_worker_turn_end_permission_and_crash() -> T
     wait_for_calls(&control, &chief, 3)?;
     assert!(control.emit(&dev, AgentEvent::Exited { code: Some(7) }));
     wait_for_status(&events, &dev, Status::Crashed)?;
-    assert_eq!(supervisor.stream(&chief)?.pending_prompts, 1, "a wake during the chief's turn is queued");
-    assert_eq!(prompts(&control, &chief).len(), 3, "the queued wake waits for the turn to end");
+    assert_eq!(supervisor.stream(&chief)?.pending_prompts, 0, "wakes are held apart from queued prompts");
+    assert_eq!(prompts(&control, &chief).len(), 3, "the held wake waits for the turn to end");
     assert!(control.emit(&chief, AgentEvent::TurnEnded));
     wait_for_chief_prompt(&control, &chief, "crashed: the agent process exited with code 7")?;
-    assert_eq!(supervisor.stream(&chief)?.pending_prompts, 0);
+    assert_eq!(prompts(&control, &chief).len(), 4, "the held wake goes out once when the chief settles");
     assert!(control.emit(&chief, AgentEvent::TurnEnded));
     wait_for_status(&events, &chief, Status::Idle)?;
 
@@ -704,5 +704,44 @@ fn a_turn_that_starts_a_queued_prompt_does_not_wake_the_chief() -> TestResult {
     wait_for_chief_prompt(&control, &chief, "finished its turn and is idle")?;
     let wake = prompts(&control, &chief).into_iter().next().unwrap_or_default();
     assert!(wake.contains("stream `dev`"), "the settled turn wakes the chief once: {wake}");
+    Ok(())
+}
+
+#[test]
+fn wakes_queued_while_the_chief_is_busy_are_coalesced_into_one_prompt() -> TestResult {
+    let chief = key("chief")?;
+    let dev = key("dev")?;
+    let qa = key("qa")?;
+    let config = SupervisorConfig { chief: Some(chief.clone()), ..SupervisorConfig::default() };
+    let (supervisor, control) = setup(config)?;
+    let events = supervisor.subscribe()?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    supervisor.add_stream(spec("qa", "/tmp/qa", "m2")?)?;
+    supervisor.add_stream(spec("chief", "/tmp/chief", "m3")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    wait_for_agent_seq(&events, &qa, 1)?;
+    wait_for_agent_seq(&events, &chief, 1)?;
+
+    assert_eq!(supervisor.send(&chief, SendCommand::Prompt("owner question".to_owned()))?, SendOutcome::Started);
+    wait_for_calls(&control, &chief, 1)?;
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("work".to_owned()))?, SendOutcome::Started);
+    assert_eq!(supervisor.send(&qa, SendCommand::Prompt("work".to_owned()))?, SendOutcome::Started);
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    assert!(control.emit(&qa, AgentEvent::Permission(permission("r1", "cargo test"))));
+    wait_for_status(&events, &qa, Status::WaitingForPermission)?;
+    assert_eq!(prompts(&control, &chief).len(), 1, "no wake interrupts the chief's running turn");
+    assert_eq!(supervisor.stream(&chief)?.pending_prompts, 0, "wakes are held outside the prompt queue");
+
+    assert!(control.emit(&chief, AgentEvent::TurnEnded));
+    wait_for_chief_prompt(&control, &chief, "waiting for a permission request `r1`")?;
+    let chief_prompts = prompts(&control, &chief);
+    assert_eq!(chief_prompts.len(), 2, "busy-time wakes become one prompt: {chief_prompts:?}");
+    let merged = chief_prompts.get(1).cloned().unwrap_or_default();
+    assert!(merged.contains("stream `dev` finished its turn"), "the settle event is merged: {merged}");
+    assert!(
+        merged.contains("stream `qa` is waiting for a permission request `r1`"),
+        "the permission event is merged: {merged}"
+    );
+    assert!(merged.starts_with("[supervisor]"), "the merged prompt is a supervisor wake: {merged}");
     Ok(())
 }

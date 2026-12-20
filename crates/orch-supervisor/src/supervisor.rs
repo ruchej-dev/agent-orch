@@ -457,6 +457,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         journal: Journal::new(journal),
         state: state_dir.map(StateStore::new),
         chief,
+        pending_wakes: Vec::new(),
         tool_server,
         chief_instructions,
         tx,
@@ -483,6 +484,7 @@ struct LoopState {
     journal: Journal,
     state: Option<StateStore>,
     chief: Option<StreamKey>,
+    pending_wakes: Vec<String>,
     tool_server: Option<ToolServer>,
     chief_instructions: Option<String>,
     tx: Sender<Message>,
@@ -681,6 +683,7 @@ impl LoopState {
         }
         self.persist_record(key);
         broadcast(&mut self.subscribers, SupervisorEvent::SessionReset { key: key.clone() });
+        self.flush_pending_wakes();
         Ok(())
     }
 
@@ -971,6 +974,7 @@ impl LoopState {
         for event in out {
             broadcast(&mut self.subscribers, event);
         }
+        self.flush_pending_wakes();
         Ok(view)
     }
 
@@ -1086,18 +1090,56 @@ impl LoopState {
         if let Some(text) = wake {
             self.wake_chief(text);
         }
+        self.flush_pending_wakes();
     }
 
     /// Tells the chief stream what happened elsewhere; the chief acts through its tools and ends
-    /// its turn, so it costs nothing while no stream needs attention.
+    /// its turn, so it costs nothing while no stream needs attention. While the chief is busy the
+    /// events are held and go out as one prompt when its turn ends.
     fn wake_chief(&mut self, event: String) {
         let Some(chief) = self.chief.clone() else {
             return;
         };
+        let status = match self.streams.get(&chief) {
+            Some(runtime) => runtime.status,
+            None => return,
+        };
+        if status == Status::Idle {
+            self.send_wake(&chief, vec![event]);
+            return;
+        }
+        const MAX_PENDING_WAKES: usize = 16;
+        if self.pending_wakes.len() < MAX_PENDING_WAKES {
+            self.pending_wakes.push(event);
+        } else if let Some(last) = self.pending_wakes.last_mut()
+            && !last.ends_with("More events arrived; inspect the board.")
+        {
+            last.push_str(" More events arrived; inspect the board.");
+        }
+    }
+
+    /// Sends the chief one prompt for every wake event held while its turn was running.
+    fn flush_pending_wakes(&mut self) {
+        let Some(chief) = self.chief.clone() else {
+            return;
+        };
+        if self.pending_wakes.is_empty() {
+            return;
+        }
+        let idle = self.streams.get(&chief).is_some_and(|runtime| runtime.status == Status::Idle);
+        if !idle {
+            return;
+        }
+        let events = std::mem::take(&mut self.pending_wakes);
+        self.send_wake(&chief, events);
+    }
+
+    fn send_wake(&mut self, chief: &StreamKey, events: Vec<String>) {
+        let joined = events.join(" ");
         let prompt = format!(
-            "[supervisor] {event} Use your orch tools to inspect it, then act or call notify_owner as your role requires; if nothing needs your attention, end your turn."
+            "[supervisor] {joined} Use your orch tools to inspect it, then act or call notify_owner as your role requires; if nothing needs your attention, end your turn."
         );
-        let _ = self.send_to_stream(&chief, "supervisor", SendCommand::Prompt(prompt));
+        let _ = self.send_to_stream(chief, "supervisor", SendCommand::Prompt(prompt));
     }
 
     fn shutdown_sessions(&mut self) {
