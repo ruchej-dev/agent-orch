@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X2** TUI prompt input wraps and accepts multiple lines
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X2** TUI prompt input wraps and accepts multiple lines
   Why: The prompt input is a single fixed 3-line field: long text is clipped horizontally and a
    prompt cannot contain line breaks, so the owner cannot see or write a multi-line
    instruction.
@@ -30,13 +35,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: Input mode wraps long lines, grows and scrolls its box, accepts multi-line text and
    pasted newlines, Enter still sends and Ctrl+S still steers; tests cover wrapping, newlines
    and the render; README and man page name the keys.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+  `files: app/src/tui.rs,README.md,man/man1/orch.1` — `fe116a0`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **B10** Start a fresh stream session from the TUI
   Why: Starting a fresh session for a stream required running orch new-session from a terminal
    in the project directory; in the TUI the owner cannot clear a stream's context and
