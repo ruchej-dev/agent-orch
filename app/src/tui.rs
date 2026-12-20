@@ -684,7 +684,10 @@ impl TuiApp {
                 Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
             )
         } else {
-            (format!("connected · focus: {} · q quit", self.focus.word()), Style::default().fg(Color::Green))
+            (
+                format!("connected · focus: {} (Tab switches) · q quit", self.focus.word()),
+                Style::default().fg(Color::Green),
+            )
         };
         frame.render_widget(Paragraph::new(Line::from(text)).style(style), area);
     }
@@ -723,17 +726,24 @@ impl TuiApp {
                 ListItem::new(Text::from(vec![head, detail]))
             })
             .collect();
-        let title = if self.streams.is_empty() { "Streams (none)".to_owned() } else { "Streams".to_owned() };
-        let block =
-            Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::DarkGray)).title(title);
+        let focused = self.focus == Focus::Streams;
+        let title = if self.streams.is_empty() { "Streams (none)" } else { "Streams" };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(pane_border_style(focused))
+            .title(pane_title(focused, title));
         let list = List::new(items).block(block);
         frame.render_widget(list, area);
     }
 
     fn render_transcript(&self, frame: &mut Frame, area: Rect) {
+        let focused = self.focus == Focus::Log;
         let Some(view) = self.streams.get(self.selected) else {
-            let empty = Paragraph::new(Text::from(vec![Line::from("no streams")]))
-                .block(Block::default().borders(Borders::ALL).title("Transcript"));
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_style(pane_border_style(focused))
+                .title(pane_title(focused, "Transcript"));
+            let empty = Paragraph::new(Text::from(vec![Line::from("no streams")])).block(block);
             frame.render_widget(empty, area);
             return;
         };
@@ -746,8 +756,10 @@ impl TuiApp {
             Some(label) => format!("Stream `{}` ({label}) — transcript", view.key),
             None => format!("Stream `{}` — transcript", view.key),
         };
-        let block =
-            Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::DarkGray)).title(title);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(pane_border_style(focused))
+            .title(pane_title(focused, &title));
         let paragraph = Paragraph::new(Text::from(shown)).block(block);
         frame.render_widget(paragraph, area);
     }
@@ -781,9 +793,17 @@ impl TuiApp {
                 })
                 .collect()
         };
+        let focused = self.focus == Focus::Inbox;
         let title = format!("Permissions ({})", self.permissions.len());
-        let border = if self.permissions.is_empty() { Color::DarkGray } else { Color::Red };
-        let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(border)).title(title);
+        let border_style = if focused {
+            pane_border_style(true)
+        } else if !self.permissions.is_empty() {
+            Style::default().fg(Color::Red)
+        } else {
+            pane_border_style(false)
+        };
+        let block =
+            Block::default().borders(Borders::ALL).border_style(border_style).title(pane_title(focused, &title));
         let list = List::new(items).block(block);
         frame.render_widget(list, area);
     }
@@ -933,6 +953,18 @@ impl TuiApp {
             lines.extend(event_lines(&logged.event));
         }
         lines
+    }
+}
+
+fn pane_title(focused: bool, title: &str) -> String {
+    if focused { format!("* {title}") } else { title.to_owned() }
+}
+
+fn pane_border_style(focused: bool) -> Style {
+    if focused {
+        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::DarkGray)
     }
 }
 
@@ -1370,6 +1402,7 @@ mod tests {
         refresh_from_supervisor(&mut app, &mut request_client, server.path());
 
         let first = snapshot(&app, 100, 30)?;
+        assert!(first.contains("* Streams"), "the focused streams pane has a title marker: {first}");
         assert!(first.contains("dev (development)"), "stream card shows key and label: {first}");
         assert!(first.contains("idle") && first.contains("p/m1"), "card shows status and model: {first}");
         assert!(first.contains("qa") && first.contains("q/m2"), "both streams are listed: {first}");
@@ -1474,12 +1507,21 @@ mod tests {
         let switched = snapshot(&app, 100, 30)?;
         assert!(switched.contains("q/m2"), "the card shows the switched model: {switched}");
 
-        // Scroll the log with Tab focus and k/j.
+        // Tab moves focus and the focused pane border/title marker follows it.
         let _ = press(&mut app, KeyCode::Tab);
         assert_eq!(app.focus, Focus::Log);
+        let log_focus = snapshot(&app, 100, 30)?;
+        assert!(log_focus.contains("* Stream `dev`"), "the focused transcript title is marked: {log_focus}");
+        assert!(!log_focus.contains("* Streams"), "the streams pane is unfocused: {log_focus}");
         let _ = press(&mut app, KeyCode::Char('k'));
         assert!(app.scroll > 0, "k scrolls back through the log");
         let _ = press(&mut app, KeyCode::Char('j'));
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Inbox);
+        let inbox_focus = snapshot(&app, 100, 30)?;
+        assert!(inbox_focus.contains("* Permissions (0)"), "the focused inbox title is marked: {inbox_focus}");
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Streams);
 
         // Reconnect banner appears and clears.
         app.mark_disconnected("no supervisor is listening");
@@ -1513,6 +1555,10 @@ mod tests {
         assert_eq!(status_color(Status::WaitingForPermission), Color::Red);
         assert_eq!(status_color(Status::Crashed), Color::Magenta);
         assert_eq!(status_color(Status::Resuming), Color::Cyan);
+        assert_eq!(pane_title(true, "Streams"), "* Streams");
+        assert_eq!(pane_title(false, "Streams"), "Streams");
+        assert_eq!(pane_border_style(true).fg, Some(Color::Yellow));
+        assert_eq!(pane_border_style(false).fg, Some(Color::DarkGray));
         let call = event_lines(&AgentEvent::ToolCall { name: "read".to_owned(), summary: "a.rs".to_owned() });
         assert_eq!(call.first().and_then(|line| line.style.fg), Some(Color::Cyan));
         let failed_result =

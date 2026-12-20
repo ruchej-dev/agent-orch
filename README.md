@@ -104,7 +104,8 @@ Model switches are refused with the backend's reason and leave the old model in 
 
 ## TUI keys
 
-- `Tab` — cycle focus: streams / log / permissions
+- `Tab` — cycle focus: streams / log / permissions; the focused pane has a bright yellow bold
+  border and a `* ` title marker (`* Streams`, `* Stream ... — transcript`, `* Permissions (N)`)
 - `j` / `k` — move in the focused list, or scroll the log
 - `i` or `Enter` — input line: `Enter` prompt, `Ctrl+S` steer, `Esc` cancel
 - `x` — abort the selected stream's turn

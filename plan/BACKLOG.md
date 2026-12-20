@@ -20,6 +20,17 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **B4** Highlight the focused TUI pane on Tab
+  Why: Pressing Tab moves focus between streams, log and permissions, but only the small banner
+   text changes, so the owner cannot see which pane is active.
+  Shape: Give the focused pane a bright bold yellow border and a star title marker (* Streams,
+   * Stream ... — transcript, * Permissions (N)); keep the banner focus word and add the Tab
+   hint.
+  Done: The focused pane border and title marker change on every Tab, the driven snapshot
+   asserts streams/log/permissions titles switch focus, README describes it, cargo test and
+   cargo xtask plan are green.
+  `files: app/src,README.md`
+
 ## Bugs
 
 ## Next
