@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X10** Show per-stream agent CPU and memory usage
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X10** Show per-stream agent CPU and memory usage
   Why: The console and status show token usage and model but nothing about the resources each
    stream's agent process consumes, so the owner cannot see which stream is loading the CPU or
    using memory.
@@ -33,13 +38,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    resources and resources events reach clients, the TUI and orch status show memory/CPU when
    available, tests cover the sampler, protocol round trip, supervisor push and TUI render, and
    docs/CHANGELOG mention it.
-  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1`
+  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1` — `618e010`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **X9** Accept Russian keyboard layout shortcuts in the TUI
   Why: With a Russian keyboard layout the TUI's letter shortcuts type Cyrillic characters (о,
    л, ш, ч, ь, т, ы, к, й, а, п, в) and do not navigate, pick models or answer permissions, so
