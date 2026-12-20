@@ -118,7 +118,8 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `r` — refresh, `q` — quit
 
 Stream cards on the left show key, label, status and last activity without repeating the
-provider/model; the selected stream's provider/model and workdir appear in the bottom info line,
+provider/model; a horizontal divider separates the `chief` stream from the worker streams, and
+`started:` lines use their own blue color in the transcript; the selected stream's provider/model and workdir appear in the bottom info line,
 and the line below it shows its usage metrics like pi's footer:
 `↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto)` (input tokens, output tokens, cache read,
 cache write `W`, latest cache-hit rate, cost, context used/window and auto-compaction).

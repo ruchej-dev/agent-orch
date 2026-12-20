@@ -20,9 +20,30 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **B8** Separate chief in the stream list and color started lines
+  Why: In the stream list the chief blends with normal workers, and started lines look the same
+   as other transcript entries.
+  Shape: Draw a muted horizontal divider line above the chief stream card in the left list;
+   give started: lines their own palette color (prefix and detail), both in truecolor and
+   system palettes.
+  Done: The stream list separates the chief with a visible rule above its card; started lines
+   use a distinct color; snapshot/style tests cover both; cargo test and cargo xtask plan are
+   green.
+  `files: app/src,README.md`
+
 ## Bugs
 
 ## Next
+- `[ ]` **C10** Allow chief settings without an explicit chief stream row
+  Why: An existing config should be able to add a chief settings block with stream chief
+   without also hand-editing a chief stream row; serve can create the default chief stream.
+  Shape: Allow config `chief` object to name stream chief even when streams lacks it, and let
+   chief::ensure create the default chief stream in .orch/chief for that key; keep missing
+   non-chief keys an error.
+  Done: Config with chief.stream=chief and no chief row parses; serve/ensure creates the chief
+   stream using the first stream backend/model in .orch/chief; missing custom chief keys still
+   error; tests and cargo xtask plan are green.
+  `files: crates,app/src`
 
 ## Done
 - `[x]` **C9** Add new_session resetting a stream context like pi /new

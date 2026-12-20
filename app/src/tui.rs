@@ -60,6 +60,7 @@ const COLOR_SELECTED_BG: Color = Color::Rgb(36, 62, 78);
 const COLOR_FOCUS_BORDER: Color = Color::Rgb(255, 210, 65);
 const COLOR_UNFOCUSED_BORDER: Color = Color::Rgb(80, 92, 84);
 const COLOR_IMAGE: Color = Color::Rgb(255, 150, 230);
+const COLOR_STARTED: Color = Color::Rgb(120, 170, 225);
 
 #[derive(Clone, Debug)]
 struct Palette {
@@ -82,6 +83,7 @@ struct Palette {
     tool_ok: Color,
     tool_err: Color,
     image: Color,
+    started: Color,
     permission: Color,
     failed: Color,
     selected_bg: Color,
@@ -111,6 +113,7 @@ impl Palette {
             tool_ok: COLOR_TOOL_OK,
             tool_err: COLOR_TOOL_ERR,
             image: COLOR_IMAGE,
+            started: COLOR_STARTED,
             permission: COLOR_PERMISSION,
             failed: COLOR_FAILED,
             selected_bg: COLOR_SELECTED_BG,
@@ -140,6 +143,7 @@ impl Palette {
             tool_ok: Color::Yellow,
             tool_err: Color::Red,
             image: Color::Magenta,
+            started: Color::Blue,
             permission: Color::Yellow,
             failed: Color::Red,
             selected_bg: Color::Blue,
@@ -169,7 +173,7 @@ impl Palette {
     fn event_lines(&self, event: &AgentEvent) -> Vec<Line<'static>> {
         match event {
             AgentEvent::Started { detail } => {
-                vec![prefixed("started: ".to_owned(), self.dim, detail.clone(), self.text)]
+                vec![prefixed("started: ".to_owned(), self.started, detail.clone(), self.started)]
             }
             AgentEvent::Message { text } => text
                 .lines()
@@ -924,35 +928,38 @@ impl TuiApp {
     }
 
     fn render_streams(&self, frame: &mut Frame, area: Rect) {
-        let items: Vec<ListItem> = self
-            .streams
-            .iter()
-            .enumerate()
-            .map(|(index, view)| {
-                let selected = index == self.selected;
-                let marker = if selected { "> " } else { "  " };
-                let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
-                let activity = self.last_activity.get(&view.key).cloned().unwrap_or_default();
-                let base = if selected {
-                    Style::default().bg(self.palette.selected_bg).add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-                let status_style = self.palette.status_color(view.status);
-                let head = Line::from(vec![
-                    Span::styled(marker.to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
-                    Span::styled(view.key.to_string(), base.fg(status_style).add_modifier(Modifier::BOLD)),
-                    Span::styled(label, base.fg(status_style)),
-                    Span::styled(" · ".to_owned(), base.fg(status_style)),
-                    Span::styled(view.status.word().to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
-                ]);
-                let detail = Line::from(vec![
-                    Span::styled("   ".to_owned(), base.fg(status_style)),
-                    Span::styled(activity, base.fg(status_style)),
-                ]);
-                ListItem::new(Text::from(vec![head, detail]))
-            })
-            .collect();
+        let inner_width = usize::from(area.width.saturating_sub(2)).max(1);
+        let mut items: Vec<ListItem> = Vec::new();
+        for (index, view) in self.streams.iter().enumerate() {
+            if view.key.as_str() == "chief" && !items.is_empty() {
+                items.push(ListItem::new(Line::styled(
+                    "─".repeat(inner_width),
+                    Style::default().fg(self.palette.muted),
+                )));
+            }
+            let selected = index == self.selected;
+            let marker = if selected { "> " } else { "  " };
+            let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
+            let activity = self.last_activity.get(&view.key).cloned().unwrap_or_default();
+            let base = if selected {
+                Style::default().bg(self.palette.selected_bg).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let status_style = self.palette.status_color(view.status);
+            let head = Line::from(vec![
+                Span::styled(marker.to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
+                Span::styled(view.key.to_string(), base.fg(status_style).add_modifier(Modifier::BOLD)),
+                Span::styled(label, base.fg(status_style)),
+                Span::styled(" · ".to_owned(), base.fg(status_style)),
+                Span::styled(view.status.word().to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
+            ]);
+            let detail = Line::from(vec![
+                Span::styled("   ".to_owned(), base.fg(status_style)),
+                Span::styled(activity, base.fg(status_style)),
+            ]);
+            items.push(ListItem::new(Text::from(vec![head, detail])));
+        }
         let focused = self.focus == Focus::Streams;
         let title = if self.streams.is_empty() { "Streams (none)" } else { "Streams" };
         let block = Block::default()
@@ -1964,6 +1971,11 @@ mod tests {
         assert_eq!(prefix_text(ok_result.first().expect("ok line")).as_deref(), Some("tool result bash ok: "));
         let message = Palette::truecolor().event_lines(&AgentEvent::Message { text: "hello".to_owned() });
         assert_eq!(prefix_fg(message.first().expect("message line")), Some(COLOR_AGENT));
+        let started = Palette::truecolor().event_lines(&AgentEvent::Started { detail: "pi rpc pid 1".to_owned() });
+        let started_line = started.first().expect("started line");
+        assert_eq!(prefix_fg(started_line), Some(COLOR_STARTED));
+        assert_eq!(prefix_text(started_line).as_deref(), Some("started: "));
+        assert_eq!(started_line.spans.get(1).and_then(|span| span.style.fg), Some(COLOR_STARTED));
         let permission = Palette::truecolor().event_lines(&AgentEvent::Permission(PermissionRequest {
             id: "r1".to_owned(),
             title: "Run?".to_owned(),
@@ -1983,6 +1995,7 @@ mod tests {
         assert_eq!(system.tool_call, Color::Cyan);
         assert_eq!(system.tool_ok, Color::Yellow);
         assert_eq!(system.tool_err, Color::Red);
+        assert_eq!(system.started, Color::Blue);
         assert_eq!(system.text, Color::White);
         assert_ne!(TuiApp::with_system_colors(true).palette.tool_call, COLOR_TOOL_CALL);
         assert_eq!(TuiApp::with_system_colors(false).palette.tool_call, COLOR_TOOL_CALL);
@@ -2035,6 +2048,29 @@ mod tests {
         assert!(app.logs.get(&dev).map(Vec::len).unwrap_or(0) > 0, "old event is in the transcript");
         app.apply_event(&Json::object(vec![("kind", Json::string("session_reset")), ("stream", Json::string("dev"))]));
         assert_eq!(app.logs.get(&dev).map(Vec::len), Some(0), "session reset clears the transcript");
+        Ok(())
+    }
+    #[test]
+    fn the_chief_stream_is_separated_by_a_divider_line() -> Result<(), Box<dyn std::error::Error>> {
+        let view = |name: &str| StreamView {
+            key: StreamKey::new(name).expect("valid key"),
+            workdir: PathBuf::from("/tmp/work"),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+        };
+        let mut app = TuiApp::new();
+        app.streams = vec![view("dev"), view("chief")];
+        let snap = snapshot(&app, 60, 20)?;
+        let lines: Vec<&str> = snap.lines().collect();
+        let chief_row = lines.iter().position(|line| line.contains("chief ·")).ok_or("chief row")?;
+        let divider_row = lines.get(chief_row.saturating_sub(1)).ok_or("divider row")?;
+        assert!(divider_row.contains("────"), "a horizontal divider sits above chief: {snap}");
         Ok(())
     }
 }
