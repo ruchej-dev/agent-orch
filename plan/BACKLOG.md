@@ -19,11 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-
-## Bugs
-
-## Next
-- `[ ]` **A2** pi is the first backend: the trait AgentBackend/AgentSession and an adapter over a child pi --mode rpc in the stream worktree
+- `[~]` **A2** pi is the first backend: the trait AgentBackend/AgentSession and an adapter over a child pi --mode rpc in the stream worktree
   Why: Every agent program must be replaceable behind one trait (ADR 0002); pi speaks JSONL on
    stdin/stdout in RPC mode, the documented integration path.
   Shape: Define the backend traits and LaunchSpec in orch-core or a crates/orch-backend crate;
@@ -36,6 +32,10 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    name appears in no module outside the adapter; launching a real pi is a manual check noted
    in the task note; cargo test and cargo xtask plan are green.
   `files: crates,app/src/main.rs`
+
+## Bugs
+
+## Next
 - `[ ]` **A3** The supervisor serves its state and commands on a local Unix socket, and a CLI client proves the loop from another process
   Why: Clients must reach the supervisor and nothing else (ADR 0001); the socket is the one
    door the console and the chief agent will use.

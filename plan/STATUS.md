@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=7356f39 updated=2026-12-20
+STATE: milestone=M1 phase=A task=A2 state=doing base=7356f39 updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,8 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-Nothing is scheduled: 7 open tasks wait in `## Next`.
+A2 is next: pi is the first backend: the trait AgentBackend/AgentSession and an adapter over a child
+pi --mode rpc in the stream worktree
 
 ## Index
 

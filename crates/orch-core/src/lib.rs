@@ -17,6 +17,8 @@
 
 use std::fmt;
 
+pub mod json;
+
 /// The error a rule of this crate returns, in a sentence a reader can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuleError(pub String);

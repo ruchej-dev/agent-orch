@@ -1,0 +1,14 @@
+[package]
+name = "orch-backend-pi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The pi agent adapter: pi --mode rpc JSONL behind the backend trait"
+
+[dependencies]
+orch-core = { path = "../orch-core" }
+orch-backend = { path = "../orch-backend" }
+
+[lints]
+workspace = true

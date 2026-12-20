@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use orch_core::{AgentEvent, ModelChoice, PermissionRequest, Status, StreamKey};
 
-use crate::backend::AgentSession;
 use crate::config::StreamSpec;
+use orch_backend::AgentSession;
 
 /// One agent event as the supervisor logged it, with the stream's sequence number.
 #[derive(Clone, Debug, PartialEq, Eq)]

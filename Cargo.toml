@@ -1,7 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/orch-core", "crates/orch-supervisor", "app", "xtask", "state-contract"]
-default-members = ["crates/orch-core", "crates/orch-supervisor", "app"]
+members = [
+    "crates/orch-core",
+    "crates/orch-backend",
+    "crates/orch-backend-pi",
+    "crates/orch-supervisor",
+    "app",
+    "xtask",
+    "state-contract",
+]
+default-members = ["crates/orch-core", "crates/orch-backend", "crates/orch-backend-pi", "crates/orch-supervisor", "app"]
 
 [workspace.package]
 version = "0.1.0"

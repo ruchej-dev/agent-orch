@@ -8,6 +8,7 @@ description = "The one owner of agent streams: their config, status, model, even
 
 [dependencies]
 orch-core = { path = "../orch-core" }
+orch-backend = { path = "../orch-backend" }
 
 [lints]
 workspace = true

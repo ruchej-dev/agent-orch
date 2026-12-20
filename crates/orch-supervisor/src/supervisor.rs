@@ -13,9 +13,9 @@ use std::thread::JoinHandle;
 
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, Status, StreamKey};
 
-use crate::backend::{AgentBackend, AgentSession, EventSink, LaunchSpec};
 use crate::config::{StreamSpec, WorkspaceConfig};
 use crate::runtime::{LoggedEvent, StreamRuntime, StreamView};
+use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec};
 
 /// A supervisor command failed, with a sentence a reader can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]

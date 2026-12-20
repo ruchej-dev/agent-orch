@@ -1,0 +1,768 @@
+//! The pi RPC adapter: `pi --mode rpc` through the backend trait.
+//!
+//! The wire lives entirely here. Records arriving on stdout are normalised to
+//! [`orch_core::AgentEvent`], and the supervisor's commands are written as JSONL records on stdin.
+//! Extension UI dialogs become [`orch_core::PermissionRequest`] values and answers become
+//! `extension_ui_response` records.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+
+use orch_backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec};
+use orch_core::json::Json;
+use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest};
+
+use crate::jsonl::JsonlReader;
+
+type Writer = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
+type Dialogs = Arc<Mutex<HashMap<String, DialogKind>>>;
+type ExitWaiter = Box<dyn FnOnce() -> Option<i32> + Send>;
+
+/// The backend that runs a stream's agent as a `pi --mode rpc` child process.
+pub struct PiRpc {
+    program: String,
+}
+
+impl PiRpc {
+    /// Launches the `pi` found on `PATH`.
+    pub fn new() -> Self {
+        Self { program: "pi".to_owned() }
+    }
+
+    /// Launches another program name or path instead of `pi`; useful for tests and alternate installs.
+    pub fn with_program(program: impl Into<String>) -> Self {
+        Self { program: program.into() }
+    }
+}
+
+impl Default for PiRpc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AgentBackend for PiRpc {
+    fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError> {
+        let mut command = Command::new(&self.program);
+        command.current_dir(&spec.workdir);
+        command.arg("--mode").arg("rpc");
+        if let Some(provider) = &spec.model.provider {
+            command.arg("--provider").arg(provider);
+        }
+        command.arg("--model").arg(&spec.model.model);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().map_err(|error| {
+            BackendError::new(format!(
+                "could not start `{} --mode rpc` in `{}`: {error}",
+                self.program,
+                spec.workdir.display()
+            ))
+        })?;
+        let pid = child.id();
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            return Err(BackendError::new(format!("`{}` started without a stdin pipe", self.program)));
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            return Err(BackendError::new(format!("`{}` started without a stdout pipe", self.program)));
+        };
+        let wait_exit: ExitWaiter = Box::new(move || {
+            let mut child = child;
+            child.wait().ok().and_then(|status| status.code())
+        });
+        let detail = format!("pi rpc pid {pid}");
+        let session = PiSession::start(Box::new(stdout), Box::new(stdin), events, detail, wait_exit)?;
+        Ok(Box::new(session))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DialogKind {
+    /// `select`: any offered option becomes the response `value`.
+    Value,
+    /// `confirm`: `Yes`/`No` become `confirmed: true/false`.
+    Confirm,
+    /// `input`/`editor`: `Cancel` cancels, any other offered choice becomes `value`.
+    CancellableValue,
+}
+
+struct PiSession {
+    writer: Writer,
+    dialogs: Dialogs,
+    next_id: Arc<AtomicU64>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl PiSession {
+    fn start(
+        reader: Box<dyn Read + Send>,
+        writer: Box<dyn Write + Send>,
+        events: Arc<dyn EventSink>,
+        detail: String,
+        wait_exit: ExitWaiter,
+    ) -> Result<Self, BackendError> {
+        let writer: Writer = Arc::new(Mutex::new(Some(writer)));
+        let dialogs: Dialogs = Arc::new(Mutex::new(HashMap::new()));
+        let next_id = Arc::new(AtomicU64::new(0));
+        let thread_writer = Arc::clone(&writer);
+        let thread_dialogs = Arc::clone(&dialogs);
+        let handle = std::thread::Builder::new()
+            .name("orch-pi-rpc".to_owned())
+            .spawn(move || {
+                let mut reader = JsonlReader::new(reader);
+                run_reader(&mut reader, &thread_writer, &thread_dialogs, events, detail, wait_exit);
+            })
+            .map_err(|error| BackendError::new(format!("cannot start the pi reader thread: {error}")))?;
+        Ok(Self { writer, dialogs, next_id, reader: Some(handle) })
+    }
+
+    fn command_id(&self) -> String {
+        let previous = self.next_id.fetch_add(1, Ordering::Relaxed);
+        format!("orch-{}", previous.saturating_add(1))
+    }
+
+    fn write_record(&self, record: &Json) -> Result<(), BackendError> {
+        write_record(&self.writer, record)
+    }
+
+    fn close_stdin(&self) {
+        let mut guard = lock(&self.writer);
+        let _ = guard.take();
+    }
+
+    fn write_prompt_like(&self, kind: &str, text: String) -> Result<(), BackendError> {
+        let record = Json::object(vec![
+            ("id", Json::string(self.command_id())),
+            ("type", Json::string(kind)),
+            ("message", Json::string(text)),
+        ]);
+        self.write_record(&record)
+    }
+}
+
+impl AgentSession for PiSession {
+    fn prompt(&mut self, text: String) -> Result<(), BackendError> {
+        self.write_prompt_like("prompt", text)
+    }
+
+    fn steer(&mut self, text: String) -> Result<(), BackendError> {
+        self.write_prompt_like("steer", text)
+    }
+
+    fn abort(&mut self) -> Result<(), BackendError> {
+        let record = Json::object(vec![("id", Json::string(self.command_id())), ("type", Json::string("abort"))]);
+        self.write_record(&record)
+    }
+
+    fn set_model(&mut self, model: ModelChoice) -> Result<(), BackendError> {
+        let (provider, model_id) = pi_model_fields(&model)?;
+        let record = Json::object(vec![
+            ("id", Json::string(self.command_id())),
+            ("type", Json::string("set_model")),
+            ("provider", Json::string(provider)),
+            ("modelId", Json::string(model_id)),
+        ]);
+        self.write_record(&record)
+    }
+
+    fn answer_permission(&mut self, answer: PermissionAnswer) -> Result<(), BackendError> {
+        let kind = lock(&self.dialogs).get(&answer.request_id).copied();
+        let Some(kind) = kind else {
+            return Err(BackendError::new(format!("pi has no open dialog `{}`", answer.request_id)));
+        };
+        let response = match kind {
+            DialogKind::Confirm => {
+                let confirmed = match answer.choice.as_str() {
+                    "Yes" => true,
+                    "No" => false,
+                    other => {
+                        return Err(BackendError::new(format!(
+                            "pi confirm dialog `{}` accepts `Yes` or `No`, not `{other}`",
+                            answer.request_id
+                        )));
+                    }
+                };
+                Json::object(vec![
+                    ("type", Json::string("extension_ui_response")),
+                    ("id", Json::string(answer.request_id.clone())),
+                    ("confirmed", Json::Bool(confirmed)),
+                ])
+            }
+            DialogKind::Value => Json::object(vec![
+                ("type", Json::string("extension_ui_response")),
+                ("id", Json::string(answer.request_id.clone())),
+                ("value", Json::string(answer.choice.clone())),
+            ]),
+            DialogKind::CancellableValue => {
+                if answer.choice == "Cancel" {
+                    Json::object(vec![
+                        ("type", Json::string("extension_ui_response")),
+                        ("id", Json::string(answer.request_id.clone())),
+                        ("cancelled", Json::Bool(true)),
+                    ])
+                } else {
+                    Json::object(vec![
+                        ("type", Json::string("extension_ui_response")),
+                        ("id", Json::string(answer.request_id.clone())),
+                        ("value", Json::string(answer.choice.clone())),
+                    ])
+                }
+            }
+        };
+        self.write_record(&response)?;
+        lock(&self.dialogs).remove(&answer.request_id);
+        Ok(())
+    }
+
+    fn shutdown(&mut self) -> Result<(), BackendError> {
+        self.close_stdin();
+        if let Some(handle) = self.reader.take() {
+            let _ = handle.join();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PiSession {
+    fn drop(&mut self) {
+        self.close_stdin();
+    }
+}
+
+fn pi_model_fields(model: &ModelChoice) -> Result<(String, String), BackendError> {
+    if let Some(provider) = &model.provider {
+        return Ok((provider.clone(), model.model.clone()));
+    }
+    if let Some((provider, id)) = model.model.split_once('/')
+        && !provider.is_empty()
+        && !id.is_empty()
+    {
+        return Ok((provider.to_owned(), id.to_owned()));
+    }
+    Err(BackendError::new(format!(
+        "pi needs a provider for model `{}`; the stream's model profile names none",
+        model.model
+    )))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn write_record(writer: &Writer, record: &Json) -> Result<(), BackendError> {
+    let mut line = record.to_json_string();
+    line.push('\n');
+    let mut guard = lock(writer);
+    let Some(output) = guard.as_mut() else {
+        return Err(BackendError::new("the pi session is already shut down"));
+    };
+    output
+        .write_all(line.as_bytes())
+        .and_then(|()| output.flush())
+        .map_err(|error| BackendError::new(format!("cannot write to pi stdin: {error}")))
+}
+
+fn run_reader<R: Read>(
+    reader: &mut JsonlReader<R>,
+    writer: &Writer,
+    dialogs: &Dialogs,
+    events: Arc<dyn EventSink>,
+    detail: String,
+    wait_exit: ExitWaiter,
+) {
+    events.emit(AgentEvent::Started { detail });
+    loop {
+        match reader.next_record() {
+            Ok(Some(line)) => {
+                for event in handle_record(&line, writer, dialogs) {
+                    events.emit(event);
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                events.emit(AgentEvent::Failed { message: format!("pi RPC stream error: {error}") });
+                break;
+            }
+        }
+    }
+    lock(dialogs).clear();
+    let code = wait_exit();
+    events.emit(AgentEvent::Exited { code });
+}
+
+fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs) -> Vec<AgentEvent> {
+    let record = match Json::parse(line) {
+        Ok(record) => record,
+        Err(error) => {
+            return vec![AgentEvent::Failed { message: format!("malformed pi RPC record: {error}") }];
+        }
+    };
+    let Some(kind) = record.get("type").and_then(Json::as_str) else {
+        return vec![AgentEvent::Failed { message: "pi RPC record has no string `type`".to_owned() }];
+    };
+    match kind {
+        "response" => {
+            if record.get("success").and_then(Json::as_bool) == Some(false) {
+                let command = record.get("command").and_then(Json::as_str).unwrap_or("unknown");
+                let reason = record.get("error").and_then(Json::as_str).unwrap_or("no reason given");
+                vec![AgentEvent::Failed { message: format!("pi command `{command}` failed: {reason}") }]
+            } else {
+                Vec::new()
+            }
+        }
+        "message_end" => handle_message_end(&record),
+        "tool_execution_start" => {
+            let name = record.get("toolName").and_then(Json::as_str).unwrap_or("tool");
+            let summary = tool_call_summary(record.get("args"));
+            vec![AgentEvent::ToolCall { name: name.to_owned(), summary }]
+        }
+        "tool_execution_end" => {
+            let name = record.get("toolName").and_then(Json::as_str).unwrap_or("tool");
+            let ok = !record.get("isError").and_then(Json::as_bool).unwrap_or(false);
+            let summary = tool_result_summary(record.get("result"));
+            vec![AgentEvent::ToolResult { name: name.to_owned(), ok, summary }]
+        }
+        "agent_settled" => vec![AgentEvent::TurnEnded],
+        "extension_ui_request" => handle_dialog(&record, writer, dialogs),
+        "extension_error" => {
+            let error = record.get("error").and_then(Json::as_str).unwrap_or("no message");
+            let event = record.get("event").and_then(Json::as_str).unwrap_or("unknown");
+            vec![AgentEvent::Failed { message: format!("pi extension error on `{event}`: {error}") }]
+        }
+        "agent_start"
+        | "agent_end"
+        | "turn_start"
+        | "turn_end"
+        | "message_start"
+        | "message_update"
+        | "queue_update"
+        | "entry_appended"
+        | "session_info_changed"
+        | "thinking_level_changed"
+        | "compaction_start"
+        | "compaction_end"
+        | "auto_retry_start"
+        | "auto_retry_end"
+        | "summarization_retry_scheduled"
+        | "summarization_retry_attempt_start"
+        | "summarization_retry_finished"
+        | "bash_execution_update"
+        | "session" => Vec::new(),
+        _ => Vec::new(),
+    }
+}
+
+fn handle_message_end(record: &Json) -> Vec<AgentEvent> {
+    let Some(message) = record.get("message") else {
+        return Vec::new();
+    };
+    if message.get("role").and_then(Json::as_str) != Some("assistant") {
+        return Vec::new();
+    }
+    let mut events = Vec::new();
+    match message.get("content") {
+        Some(Json::String(text)) if !text.is_empty() => {
+            events.push(AgentEvent::Message { text: text.clone() });
+        }
+        Some(Json::Array(items)) => {
+            for item in items {
+                if item.get("type").and_then(Json::as_str) == Some("text")
+                    && let Some(text) = item.get("text").and_then(Json::as_str)
+                    && !text.is_empty()
+                {
+                    events.push(AgentEvent::Message { text: text.to_owned() });
+                }
+            }
+        }
+        _ => {}
+    }
+    if message.get("stopReason").and_then(Json::as_str) == Some("error") {
+        let text = message.get("errorMessage").and_then(Json::as_str).unwrap_or("pi reported an error").to_owned();
+        events.push(AgentEvent::Failed { message: text });
+    }
+    events
+}
+
+fn handle_dialog(record: &Json, writer: &Writer, dialogs: &Dialogs) -> Vec<AgentEvent> {
+    let Some(method) = record.get("method").and_then(Json::as_str) else {
+        return vec![AgentEvent::Failed { message: "pi extension_ui_request has no string `method`".to_owned() }];
+    };
+    if !matches!(method, "select" | "confirm" | "input" | "editor") {
+        // notify/setStatus/setWidget/setTitle/set_editor_text are fire-and-forget and need no answer.
+        return Vec::new();
+    }
+    let Some(id) = record.get("id").and_then(Json::as_str).filter(|id| !id.is_empty()) else {
+        return vec![AgentEvent::Failed { message: format!("pi `{method}` dialog has no id") }];
+    };
+    let title = record
+        .get("title")
+        .and_then(Json::as_str)
+        .filter(|title| !title.is_empty())
+        .unwrap_or("pi requests a choice")
+        .to_owned();
+    let (detail, options, kind) = match method {
+        "select" => {
+            let options: Vec<String> = record
+                .get("options")
+                .and_then(Json::as_array)
+                .map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default();
+            if options.is_empty() {
+                let _ = write_record(
+                    writer,
+                    &Json::object(vec![
+                        ("type", Json::string("extension_ui_response")),
+                        ("id", Json::string(id)),
+                        ("cancelled", Json::Bool(true)),
+                    ]),
+                );
+                return vec![AgentEvent::Failed { message: format!("pi select dialog `{id}` offered no options") }];
+            }
+            (String::new(), options, DialogKind::Value)
+        }
+        "confirm" => {
+            let detail = record.get("message").and_then(Json::as_str).unwrap_or("").to_owned();
+            (detail, vec!["Yes".to_owned(), "No".to_owned()], DialogKind::Confirm)
+        }
+        "input" => {
+            let detail = record.get("placeholder").and_then(Json::as_str).unwrap_or("").to_owned();
+            (detail, vec!["Submit".to_owned(), "Cancel".to_owned()], DialogKind::CancellableValue)
+        }
+        "editor" => {
+            let detail = record.get("prefill").and_then(Json::as_str).unwrap_or("").to_owned();
+            (detail, vec!["Save".to_owned(), "Cancel".to_owned()], DialogKind::CancellableValue)
+        }
+        _ => return Vec::new(),
+    };
+    lock(dialogs).insert(id.to_owned(), kind);
+    vec![AgentEvent::Permission(PermissionRequest { id: id.to_owned(), title, detail, options })]
+}
+
+fn tool_call_summary(args: Option<&Json>) -> String {
+    let Some(args) = args else {
+        return String::new();
+    };
+    if let Some(text) = args.get("command").and_then(Json::as_str) {
+        return truncate(text, 160);
+    }
+    if let Some(text) = args.get("path").and_then(Json::as_str) {
+        return truncate(text, 160);
+    }
+    truncate(&args.to_json_string(), 160)
+}
+
+fn tool_result_summary(result: Option<&Json>) -> String {
+    let Some(result) = result else {
+        return String::new();
+    };
+    if let Some(content) = result.get("content") {
+        match content {
+            Json::Array(items) => {
+                let texts: Vec<&str> = items
+                    .iter()
+                    .filter_map(|item| {
+                        if item.get("type").and_then(Json::as_str) == Some("text") {
+                            item.get("text").and_then(Json::as_str)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if !texts.is_empty() {
+                    return truncate(&texts.join("\n"), 160);
+                }
+            }
+            Json::String(text) => return truncate(text, 160),
+            _ => {}
+        }
+    }
+    truncate(&result.to_json_string(), 160)
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() { format!("{head}…") } else { head }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::time::Duration;
+
+    use orch_core::StreamKey;
+
+    struct ChannelSink(Sender<AgentEvent>);
+
+    impl EventSink for ChannelSink {
+        fn emit(&self, event: AgentEvent) {
+            let _ = self.0.send(event);
+        }
+    }
+
+    struct NoopSink;
+
+    impl EventSink for NoopSink {
+        fn emit(&self, _event: AgentEvent) {}
+    }
+
+    struct ChannelReader {
+        receiver: Receiver<Vec<u8>>,
+        pending: Vec<u8>,
+        offset: usize,
+    }
+
+    impl ChannelReader {
+        fn new(receiver: Receiver<Vec<u8>>) -> Self {
+            Self { receiver, pending: Vec::new(), offset: 0 }
+        }
+    }
+
+    impl Read for ChannelReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.offset >= self.pending.len() {
+                let Ok(next) = self.receiver.recv() else {
+                    return Ok(0);
+                };
+                self.pending = next;
+                self.offset = 0;
+            }
+            let available = self.pending.get(self.offset..).unwrap_or(&[]);
+            let count = available.len().min(buf.len());
+            if let (Some(dst), Some(src)) = (buf.get_mut(..count), available.get(..count)) {
+                dst.copy_from_slice(src);
+            }
+            self.offset += count;
+            Ok(count)
+        }
+    }
+
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            lock(&self.0).extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Harness {
+        session: PiSession,
+        lines: Option<Sender<Vec<u8>>>,
+        written: Arc<Mutex<Vec<u8>>>,
+        events: Receiver<AgentEvent>,
+    }
+
+    impl Harness {
+        fn start() -> Self {
+            let (line_tx, line_rx) = mpsc::channel();
+            let (event_tx, event_rx) = mpsc::channel();
+            let written = Arc::new(Mutex::new(Vec::new()));
+            let session = PiSession::start(
+                Box::new(ChannelReader::new(line_rx)),
+                Box::new(SharedWriter(Arc::clone(&written))),
+                Arc::new(ChannelSink(event_tx)),
+                "pi rpc fixture".to_owned(),
+                Box::new(|| Some(7)),
+            )
+            .expect("test session starts");
+            Self { session, lines: Some(line_tx), written, events: event_rx }
+        }
+
+        fn feed(&self, text: &str) {
+            if let Some(lines) = &self.lines {
+                let _ = lines.send(text.as_bytes().to_vec());
+            }
+        }
+
+        fn close_input(&mut self) {
+            self.lines = None;
+        }
+
+        fn next_event(&self) -> AgentEvent {
+            self.events.recv_timeout(Duration::from_secs(2)).expect("an event arrives")
+        }
+    }
+
+    fn written_lines(written: &Mutex<Vec<u8>>) -> Vec<Json> {
+        let bytes = lock(written).clone();
+        let text = String::from_utf8(bytes).expect("written lines are UTF-8");
+        text.lines().filter_map(|line| Json::parse(line).ok()).collect()
+    }
+
+    #[test]
+    fn the_recorded_fixture_replays_into_the_documented_event_sequence() {
+        let fixture = include_str!("../tests/fixtures/rpc-session.jsonl");
+        let lines: Vec<&str> = fixture.lines().collect();
+        let dialog = lines
+            .iter()
+            .position(|line| line.contains("\"type\":\"extension_ui_request\""))
+            .expect("fixture has a permission dialog");
+        let mut harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+
+        harness.feed(&format!("{}\n", lines.get(..=dialog).expect("dialog line").join("\n")));
+        assert_eq!(harness.next_event(), AgentEvent::Message { text: "Let me check.".to_owned() });
+        assert_eq!(
+            harness.next_event(),
+            AgentEvent::ToolCall { name: "read".to_owned(), summary: "README.md".to_owned() }
+        );
+        assert_eq!(
+            harness.next_event(),
+            AgentEvent::ToolResult { name: "read".to_owned(), ok: true, summary: "# Orch".to_owned() }
+        );
+        assert_eq!(
+            harness.next_event(),
+            AgentEvent::Permission(PermissionRequest {
+                id: "ui-1".to_owned(),
+                title: "Allow reading README.md?".to_owned(),
+                detail: String::new(),
+                options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+            })
+        );
+        assert!(lock(&harness.written).is_empty(), "no answer has been written yet");
+
+        harness
+            .session
+            .answer_permission(PermissionAnswer { request_id: "ui-1".to_owned(), choice: "Allow once".to_owned() })
+            .expect("answer is written");
+        let written = written_lines(&harness.written);
+        assert_eq!(written.len(), 1);
+        let response = written.first().expect("one response line");
+        assert_eq!(response.get("type").and_then(Json::as_str), Some("extension_ui_response"));
+        assert_eq!(response.get("id").and_then(Json::as_str), Some("ui-1"));
+        assert_eq!(response.get("value").and_then(Json::as_str), Some("Allow once"));
+
+        let tail = lines.get(dialog + 1..).expect("lines after dialog").join("\n");
+        harness.feed(&format!("{tail}\n"));
+        harness.close_input();
+        assert_eq!(harness.next_event(), AgentEvent::Message { text: "Done.".to_owned() });
+        assert_eq!(harness.next_event(), AgentEvent::TurnEnded);
+        assert_eq!(harness.next_event(), AgentEvent::Exited { code: Some(7) });
+    }
+
+    #[test]
+    fn commands_are_written_as_jsonl_with_unique_ids() {
+        let mut harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        harness.session.prompt("hello".to_owned()).expect("prompt writes");
+        harness.session.steer("wait".to_owned()).expect("steer writes");
+        harness.session.abort().expect("abort writes");
+        harness
+            .session
+            .set_model(ModelChoice { provider: Some("anthropic".to_owned()), model: "claude".to_owned() })
+            .expect("set_model writes");
+        let lines = written_lines(&harness.written);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.first().and_then(|line| line.get("type")).and_then(Json::as_str), Some("prompt"));
+        assert_eq!(lines.first().and_then(|line| line.get("message")).and_then(Json::as_str), Some("hello"));
+        assert_eq!(lines.get(1).and_then(|line| line.get("type")).and_then(Json::as_str), Some("steer"));
+        assert_eq!(lines.get(1).and_then(|line| line.get("message")).and_then(Json::as_str), Some("wait"));
+        assert_eq!(lines.get(2).and_then(|line| line.get("type")).and_then(Json::as_str), Some("abort"));
+        let model_line = lines.get(3).expect("set_model line");
+        assert_eq!(model_line.get("type").and_then(Json::as_str), Some("set_model"));
+        assert_eq!(model_line.get("provider").and_then(Json::as_str), Some("anthropic"));
+        assert_eq!(model_line.get("modelId").and_then(Json::as_str), Some("claude"));
+        let mut ids: Vec<&str> = lines.iter().filter_map(|line| line.get("id").and_then(Json::as_str)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 4, "every command has its own id");
+    }
+
+    #[test]
+    fn a_model_without_provider_splits_provider_slash_model_or_fails() {
+        assert_eq!(
+            pi_model_fields(&ModelChoice { provider: None, model: "acme/model-x".to_owned() }).ok(),
+            Some(("acme".to_owned(), "model-x".to_owned()))
+        );
+        let error = pi_model_fields(&ModelChoice { provider: None, model: "bare".to_owned() })
+            .err()
+            .map(|error| error.0)
+            .unwrap_or_default();
+        assert!(error.contains("provider"), "error names the missing provider: {error}");
+    }
+
+    #[test]
+    fn a_confirm_dialog_maps_to_yes_no_and_confirmed_boolean() {
+        let mut harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        harness.feed(
+            "{\"type\":\"extension_ui_request\",\"id\":\"c1\",\"method\":\"confirm\",\"title\":\"Clear session?\",\"message\":\"All messages will be lost.\"}\n",
+        );
+        assert_eq!(
+            harness.next_event(),
+            AgentEvent::Permission(PermissionRequest {
+                id: "c1".to_owned(),
+                title: "Clear session?".to_owned(),
+                detail: "All messages will be lost.".to_owned(),
+                options: vec!["Yes".to_owned(), "No".to_owned()],
+            })
+        );
+        harness
+            .session
+            .answer_permission(PermissionAnswer { request_id: "c1".to_owned(), choice: "No".to_owned() })
+            .expect("confirm answer writes");
+        let lines = written_lines(&harness.written);
+        let response = lines.first().expect("one response line");
+        assert_eq!(response.get("type").and_then(Json::as_str), Some("extension_ui_response"));
+        assert_eq!(response.get("id").and_then(Json::as_str), Some("c1"));
+        assert_eq!(response.get("confirmed").and_then(Json::as_bool), Some(false));
+        let stale = harness
+            .session
+            .answer_permission(PermissionAnswer { request_id: "c1".to_owned(), choice: "Yes".to_owned() })
+            .err()
+            .map(|error| error.0)
+            .unwrap_or_default();
+        assert!(stale.contains("no open dialog"), "a repeated answer is refused: {stale}");
+    }
+
+    #[test]
+    fn failed_commands_malformed_records_and_stream_errors_become_failed_events() {
+        let mut harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        harness.feed(
+            "{\"type\":\"response\",\"command\":\"set_model\",\"success\":false,\"error\":\"Model not found: bad/model\"}\n",
+        );
+        assert_eq!(
+            harness.next_event(),
+            AgentEvent::Failed { message: "pi command `set_model` failed: Model not found: bad/model".to_owned() }
+        );
+        harness.feed("not json\n");
+        match harness.next_event() {
+            AgentEvent::Failed { message } => assert!(message.contains("malformed pi RPC record"), "got `{message}`"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        harness.feed("{\"type\":\"extension_error\",\"event\":\"tool_call\",\"error\":\"boom\"}\n");
+        assert_eq!(
+            harness.next_event(),
+            AgentEvent::Failed { message: "pi extension error on `tool_call`: boom".to_owned() }
+        );
+        harness.feed("{\"type\":\"agent_settled\",\"aborted\":false}\n");
+        assert_eq!(harness.next_event(), AgentEvent::TurnEnded);
+        harness.close_input();
+        assert_eq!(harness.next_event(), AgentEvent::Exited { code: Some(7) });
+    }
+
+    #[test]
+    fn launching_a_missing_program_is_a_named_backend_error() {
+        let backend = PiRpc::with_program("orch-no-such-program-for-test");
+        let spec = LaunchSpec {
+            key: StreamKey::new("dev").expect("valid key"),
+            workdir: std::env::temp_dir(),
+            model: ModelChoice { provider: None, model: "m".to_owned() },
+        };
+        let error = backend.launch(spec, Arc::new(NoopSink)).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains("orch-no-such-program-for-test"), "error names the program: {error}");
+        assert!(error.contains("--mode rpc"), "error names the launch: {error}");
+    }
+}
