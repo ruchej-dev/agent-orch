@@ -21,8 +21,8 @@ use orch_core::jsonl::JsonlReader;
 use orch_core::{ModelChoice, StreamKey};
 
 use crate::protocol::{
-    error_response, logged_event_to_json, model_to_json, ok_response, permission_answer_from_json, stream_view_to_json,
-    supervisor_event_to_json,
+    error_response, logged_event_to_json, model_to_json, ok_response, open_permission_to_json,
+    permission_answer_from_json, stream_view_to_json, supervisor_event_to_json,
 };
 use crate::supervisor::{SendCommand, SendOutcome, Supervisor, SupervisorEvent};
 
@@ -256,6 +256,11 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             let streams = views.iter().map(stream_view_to_json).collect();
             Ok(Dispatch::Reply(Json::object(vec![("streams", Json::array(streams))])))
         }
+        "list_permissions" => {
+            let permissions = supervisor.open_permissions().map_err(|error| error.0)?;
+            let items = permissions.iter().map(open_permission_to_json).collect();
+            Ok(Dispatch::Reply(Json::object(vec![("permissions", Json::array(items))])))
+        }
         "subscribe" => {
             if *subscribed {
                 return Err("this connection is already subscribed".to_owned());
@@ -310,7 +315,17 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
         "answer_permission" => {
             let key = request_stream(request)?;
             let answer = permission_answer_from_json(request).map_err(|error| error.0)?;
-            supervisor.answer(&key, answer).map_err(|error| error.0)?;
+            let answered_by = match request.get("answered_by") {
+                None | Some(Json::Null) => "person".to_owned(),
+                Some(Json::String(text)) => text.clone(),
+                Some(other) => {
+                    return Err(format!("`answered_by` must be a string or null, found {}", other.kind()));
+                }
+            };
+            if answered_by.trim().is_empty() {
+                return Err("`answered_by` must not be empty".to_owned());
+            }
+            supervisor.answer_by(&key, answered_by, answer).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(Json::object(Vec::new())))
         }
         other => Err(format!("unknown command `{other}`")),

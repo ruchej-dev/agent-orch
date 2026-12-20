@@ -11,3 +11,6 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   questions) and the `orch` binary skeleton.
 - `orch serve` owns the streams on a local Unix socket; `orch status` and `orch prompt <stream> <text>`
   talk to it from another terminal (A3).
+- Every permission request lands in one supervisor queue, answers are validated and journaled to
+  `.orch/journal.jsonl` before the agent continues; `orch permissions` lists the queue and `orch
+  answer` answers one request by id (A4).

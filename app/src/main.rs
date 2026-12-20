@@ -20,8 +20,8 @@ use std::sync::Arc;
 use orch_backend_pi::PiRpc;
 use orch_core::json::Json;
 use orch_core::{AgentEvent, StreamKey};
-use orch_supervisor::protocol::{agent_event_from_json, stream_view_from_json};
-use orch_supervisor::{SocketClient, SocketServer, Supervisor, WorkspaceConfig};
+use orch_supervisor::protocol::{agent_event_from_json, open_permission_from_json, stream_view_from_json};
+use orch_supervisor::{SocketClient, SocketServer, Supervisor, SupervisorConfig, WorkspaceConfig};
 
 /// One line about the program, printed by `--version` and the help.
 const VERSION: &str = concat!("orch ", env!("CARGO_PKG_VERSION"));
@@ -33,6 +33,8 @@ commands:
   serve [--config <path>] [--socket <path>]   run the supervisor that owns the agent streams
   status [--socket <path>]                    print each stream's status and model
   prompt [--socket <path>] <stream> <text>    send a prompt and print its events
+  permissions [--socket <path>]               list every open permission request across streams
+  answer [--socket <path>] <stream> <id> <choice>   answer one open permission request
   tui                                         open the terminal console against a running supervisor (task B1)
   help                                        print this text
 ";
@@ -48,6 +50,8 @@ fn main() {
         Some("serve") => finish(run_serve(&args[1..])),
         Some("status") => finish(run_status(&args[1..])),
         Some("prompt") => finish(run_prompt(&args[1..])),
+        Some("permissions") => finish(run_permissions(&args[1..])),
+        Some("answer") => finish(run_answer(&args[1..])),
         Some("tui") => {
             eprintln!("orch: `tui` is not built yet; the plan files the task that builds it");
             std::process::exit(1);
@@ -98,7 +102,8 @@ fn run_serve(args: &[String]) -> Result<(), String> {
     let root = config_path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let socket_path = socket_path.unwrap_or_else(|| root.join(DEFAULT_SOCKET));
     let workspace = WorkspaceConfig::load(&config_path).map_err(|error| error.0)?;
-    let supervisor = Arc::new(Supervisor::new().map_err(|error| error.0)?);
+    let config = SupervisorConfig { journal: Some(root.join(".orch/journal.jsonl")), ..SupervisorConfig::default() };
+    let supervisor = Arc::new(Supervisor::with_config(config).map_err(|error| error.0)?);
     supervisor.register(Box::new(PiRpc::new())).map_err(|error| error.0)?;
     let views = supervisor.add_streams(&workspace).map_err(|error| error.0)?;
     let server = SocketServer::start(&socket_path, Arc::clone(&supervisor)).map_err(|error| error.0)?;
@@ -220,6 +225,91 @@ fn run_prompt(args: &[String]) -> Result<(), String> {
             _ => {}
         }
     }
+}
+
+fn run_permissions(args: &[String]) -> Result<(), String> {
+    let socket_path = parse_socket_only(args, "permissions")?.unwrap_or_else(default_socket);
+    let mut client = SocketClient::connect(&socket_path).map_err(|error| error.0)?;
+    let result =
+        client.request(Json::object(vec![("command", Json::string("list_permissions"))])).map_err(|error| error.0)?;
+    let permissions = result
+        .get("permissions")
+        .and_then(Json::as_array)
+        .ok_or("the supervisor's `list_permissions` response has no `permissions` array")?;
+    if permissions.is_empty() {
+        println!("no open permissions");
+        return Ok(());
+    }
+    for permission in permissions {
+        let open = open_permission_from_json(permission).map_err(|error| error.0)?;
+        let mut line = format!(
+            "{:<12} {:<10} {} [{}]",
+            open.stream.as_str(),
+            open.request.id,
+            open.request.title,
+            open.request.options.join(", ")
+        );
+        if !open.request.detail.is_empty() {
+            line.push_str(&format!("  {}", open.request.detail));
+        }
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn run_answer(args: &[String]) -> Result<(), String> {
+    let (socket_path, words) = parse_socket_with_words(args, "answer")?;
+    if words.len() != 3 {
+        return Err(format!("`answer` needs a stream key, a request id and a choice\n\n{USAGE}"));
+    }
+    let stream_text = words.first().copied().unwrap_or_default();
+    let request_id = words.get(1).copied().unwrap_or_default();
+    let choice = words.get(2).copied().unwrap_or_default();
+    let key = StreamKey::new(stream_text).map_err(|error| error.0)?;
+    let socket_path = socket_path.unwrap_or_else(default_socket);
+    let mut client = SocketClient::connect(&socket_path).map_err(|error| error.0)?;
+    client
+        .request(Json::object(vec![
+            ("command", Json::string("answer_permission")),
+            ("stream", Json::string(key.as_str())),
+            ("request_id", Json::string(request_id)),
+            ("choice", Json::string(choice)),
+        ]))
+        .map_err(|error| error.0)?;
+    println!("answered `{request_id}` on `{key}`: {choice}");
+    Ok(())
+}
+
+fn parse_socket_only(args: &[String], command: &str) -> Result<Option<PathBuf>, String> {
+    let (socket, words) = parse_socket_with_words(args, command)?;
+    if let Some(other) = words.first() {
+        return Err(format!("`{command}` does not take `{other}`\n\n{USAGE}"));
+    }
+    Ok(socket)
+}
+
+fn parse_socket_with_words<'a>(args: &'a [String], command: &str) -> Result<(Option<PathBuf>, Vec<&'a str>), String> {
+    let mut socket_path = None;
+    let mut words = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args.get(index).map(String::as_str) {
+            Some("--socket") => {
+                let value = args.get(index + 1).ok_or("`--socket` needs a path")?;
+                socket_path = Some(PathBuf::from(value));
+                index += 2;
+            }
+            Some(other) if other.starts_with("--") => {
+                return Err(format!("`{command}` does not take `{other}`\n\n{USAGE}"));
+            }
+            Some(other) => {
+                words.push(other);
+                index += 1;
+            }
+            None => break,
+        }
+    }
+    Ok((socket_path, words))
 }
 
 fn print_agent_event(key: &StreamKey, event: &AgentEvent) {

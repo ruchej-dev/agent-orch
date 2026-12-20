@@ -75,6 +75,7 @@ pub(crate) struct StreamRuntime {
     next_seq: u64,
     pending_prompts: VecDeque<String>,
     open_permissions: Vec<PermissionRequest>,
+    closed_permissions: VecDeque<(String, String)>,
     status_before_wait: Option<Status>,
 }
 
@@ -89,6 +90,7 @@ impl StreamRuntime {
             next_seq: 0,
             pending_prompts: VecDeque::new(),
             open_permissions: Vec::new(),
+            closed_permissions: VecDeque::new(),
             status_before_wait: None,
         }
     }
@@ -123,6 +125,7 @@ impl StreamRuntime {
     }
 
     pub(crate) fn push_permission(&mut self, request: PermissionRequest) {
+        self.closed_permissions.retain(|(id, _)| id != &request.id);
         if self.open_permissions.is_empty() {
             self.status_before_wait = Some(self.status);
         }
@@ -137,12 +140,34 @@ impl StreamRuntime {
         self.open_permissions.iter().position(|request| request.id == request_id)
     }
 
-    pub(crate) fn remove_permission(&mut self, index: usize) -> Option<PermissionRequest> {
+    pub(crate) fn take_permission(&mut self, index: usize, reason: &str) -> Option<PermissionRequest> {
         if index >= self.open_permissions.len() {
             return None;
         }
         let request = self.open_permissions.remove(index);
+        self.remember_closed(request.id.clone(), reason);
         Some(request)
+    }
+
+    pub(crate) fn closed_reason(&self, request_id: &str) -> Option<&str> {
+        self.closed_permissions.iter().find(|(id, _)| id == request_id).map(|(_, reason)| reason.as_str())
+    }
+
+    fn remember_closed(&mut self, request_id: String, reason: &str) {
+        const MAX_CLOSED_PERMISSIONS: usize = 64;
+        self.closed_permissions.push_back((request_id, reason.to_owned()));
+        while self.closed_permissions.len() > MAX_CLOSED_PERMISSIONS {
+            self.closed_permissions.pop_front();
+        }
+    }
+
+    /// Clears every open request, remembering why each one is no longer answerable.
+    pub(crate) fn clear_open_permissions(&mut self, reason: &str) -> Vec<PermissionRequest> {
+        let removed = std::mem::take(&mut self.open_permissions);
+        for request in &removed {
+            self.remember_closed(request.id.clone(), reason);
+        }
+        removed
     }
 
     /// Restores the status the stream had before its first open permission, when the last closes.
@@ -152,8 +177,8 @@ impl StreamRuntime {
         restored
     }
 
-    pub(crate) fn clear_waiting(&mut self) {
-        self.open_permissions.clear();
+    pub(crate) fn clear_waiting(&mut self, reason: &str) {
+        self.clear_open_permissions(reason);
         self.status_before_wait = None;
     }
 

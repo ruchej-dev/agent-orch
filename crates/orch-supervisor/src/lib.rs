@@ -22,6 +22,7 @@
 
 mod client;
 mod config;
+mod journal;
 pub mod protocol;
 mod runtime;
 pub mod server;
@@ -32,4 +33,6 @@ pub use config::{ConfigError, StreamSpec, WorkspaceConfig};
 pub use orch_backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, fake};
 pub use runtime::{LoggedEvent, StreamView};
 pub use server::{ServerError, SocketServer};
-pub use supervisor::{SendCommand, SendOutcome, Supervisor, SupervisorConfig, SupervisorError, SupervisorEvent};
+pub use supervisor::{
+    OpenPermission, SendCommand, SendOutcome, Supervisor, SupervisorConfig, SupervisorError, SupervisorEvent,
+};

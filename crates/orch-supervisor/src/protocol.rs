@@ -15,7 +15,7 @@ use orch_core::json::Json;
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
 
 use crate::runtime::{LoggedEvent, StreamView};
-use crate::supervisor::SupervisorEvent;
+use crate::supervisor::{OpenPermission, SupervisorEvent};
 
 /// A protocol record did not match the schema, in a sentence a reader can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,6 +199,24 @@ pub fn permission_request_from_json(json: &Json) -> Result<PermissionRequest, Pr
     Ok(PermissionRequest { id, title, detail, options })
 }
 
+/// Serializes one open permission request across the queue with its stream key.
+pub fn open_permission_to_json(open: &OpenPermission) -> Json {
+    let mut fields = vec![("stream".to_owned(), Json::string(open.stream.as_str()))];
+    if let Json::Object(inner) = permission_request_to_json(&open.request) {
+        fields.extend(inner);
+    }
+    Json::Object(fields)
+}
+
+/// Parses one entry of the supervisor's permission queue.
+pub fn open_permission_from_json(json: &Json) -> Result<OpenPermission, ProtocolError> {
+    let stream_text = required_str(json, "stream")?;
+    let stream = StreamKey::new(stream_text)
+        .map_err(|error| ProtocolError::new(format!("permission entry has an invalid `stream`: {error}")))?;
+    let request = permission_request_from_json(json)?;
+    Ok(OpenPermission { stream, request })
+}
+
 /// Serializes a normalised agent event for agent pushes and `get_log`.
 pub fn agent_event_to_json(event: &AgentEvent) -> Json {
     match event {
@@ -300,12 +318,13 @@ pub fn supervisor_event_to_json(event: &SupervisorEvent) -> Json {
             ("stream", Json::string(key.as_str())),
             ("model", model_to_json(model)),
         ]),
-        SupervisorEvent::PermissionAnswered { key, answer } => Json::object(vec![
+        SupervisorEvent::PermissionAnswered { key, answer, answered_by } => Json::object(vec![
             ("type", Json::string("event")),
             ("kind", Json::string("permission_answered")),
             ("stream", Json::string(key.as_str())),
             ("request_id", Json::string(answer.request_id.clone())),
             ("choice", Json::string(answer.choice.clone())),
+            ("answered_by", Json::string(answered_by.clone())),
         ]),
         SupervisorEvent::Restarted { key } => Json::object(vec![
             ("type", Json::string("event")),

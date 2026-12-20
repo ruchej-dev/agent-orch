@@ -7,15 +7,17 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, Status, StreamKey};
+use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec};
+use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
 
 use crate::config::{StreamSpec, WorkspaceConfig};
+use crate::journal::Journal;
 use crate::runtime::{LoggedEvent, StreamRuntime, StreamView};
-use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec};
 
 /// A supervisor command failed, with a sentence a reader can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,16 +39,27 @@ impl fmt::Display for SupervisorError {
 impl std::error::Error for SupervisorError {}
 
 /// How the supervisor is configured at start-up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SupervisorConfig {
     /// How many recent events each stream's ring keeps.
     pub event_ring: usize,
+    /// The append-only permission decision journal to write, when configured.
+    pub journal: Option<PathBuf>,
 }
 
 impl Default for SupervisorConfig {
     fn default() -> Self {
-        Self { event_ring: 256 }
+        Self { event_ring: 256, journal: None }
     }
+}
+
+/// One open permission request in the supervisor's single inbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenPermission {
+    /// The stream whose agent asked.
+    pub stream: StreamKey,
+    /// The question the agent waits on.
+    pub request: PermissionRequest,
 }
 
 /// A command sent to one stream.
@@ -112,6 +125,8 @@ pub enum SupervisorEvent {
         key: StreamKey,
         /// The validated answer handed to the backend.
         answer: PermissionAnswer,
+        /// Who answered: the person or a named client such as the chief agent.
+        answered_by: String,
     },
     /// A crashed stream was relaunched.
     Restarted {
@@ -125,9 +140,10 @@ enum Command {
     AddStream(StreamSpec),
     Send { key: StreamKey, action: SendCommand },
     SetModel { key: StreamKey, model: ModelChoice },
-    Answer { key: StreamKey, answer: PermissionAnswer },
+    Answer { key: StreamKey, answered_by: String, answer: PermissionAnswer },
     Restart(StreamKey),
     ListStreams,
+    ListPermissions,
     Stream(StreamKey),
     RecentEvents { key: StreamKey, limit: Option<usize> },
     Subscribe,
@@ -138,6 +154,7 @@ enum Response {
     Outcome(SendOutcome),
     Stream(StreamView),
     Streams(Vec<StreamView>),
+    Permissions(Vec<OpenPermission>),
     Events(Vec<LoggedEvent>),
     Subscription(Receiver<SupervisorEvent>),
 }
@@ -247,10 +264,32 @@ impl Supervisor {
         expect_unit(response, "set_model")
     }
 
-    /// Validates and forwards an answer to one stream's open permission request.
+    /// Validates, journals and forwards the person's answer to one open permission request.
     pub fn answer(&self, key: &StreamKey, answer: PermissionAnswer) -> Result<(), SupervisorError> {
-        let response = self.request(Command::Answer { key: key.clone(), answer })?;
+        self.answer_by(key, "person", answer)
+    }
+
+    /// Answers an open permission request on behalf of a named client.
+    pub fn answer_by(
+        &self,
+        key: &StreamKey,
+        answered_by: impl Into<String>,
+        answer: PermissionAnswer,
+    ) -> Result<(), SupervisorError> {
+        let answered_by = answered_by.into();
+        if answered_by.trim().is_empty() {
+            return Err(SupervisorError::new("an answer needs a non-empty `answered_by`"));
+        }
+        let response = self.request(Command::Answer { key: key.clone(), answered_by, answer })?;
         expect_unit(response, "answer")
+    }
+
+    /// Every open permission request across all streams, in stream and arrival order.
+    pub fn open_permissions(&self) -> Result<Vec<OpenPermission>, SupervisorError> {
+        match self.request(Command::ListPermissions)? {
+            Response::Permissions(permissions) => Ok(permissions),
+            other => Err(wrong_reply("open_permissions", &other)),
+        }
     }
 
     /// Relaunches a crashed stream's session and clears its crash record.
@@ -300,6 +339,7 @@ fn wrong_reply(command: &str, response: &Response) -> SupervisorError {
         Response::Outcome(_) => "an outcome",
         Response::Stream(_) => "a stream",
         Response::Streams(_) => "a stream list",
+        Response::Permissions(_) => "a permission list",
         Response::Events(_) => "events",
         Response::Subscription(_) => "a subscription",
     };
@@ -308,7 +348,8 @@ fn wrong_reply(command: &str, response: &Response) -> SupervisorError {
 
 fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: SupervisorConfig) {
     let mut state = LoopState {
-        config,
+        event_ring: config.event_ring,
+        journal: Journal::new(config.journal),
         tx,
         backends: HashMap::new(),
         streams: HashMap::new(),
@@ -329,7 +370,8 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
 }
 
 struct LoopState {
-    config: SupervisorConfig,
+    event_ring: usize,
+    journal: Journal,
     tx: Sender<Message>,
     backends: HashMap<String, Box<dyn AgentBackend>>,
     streams: HashMap<StreamKey, StreamRuntime>,
@@ -353,12 +395,25 @@ impl LoopState {
             Command::AddStream(spec) => self.add_stream(spec).map(Response::Stream),
             Command::Send { key, action } => self.send_to_stream(&key, action).map(Response::Outcome),
             Command::SetModel { key, model } => self.set_stream_model(&key, model).map(|()| Response::Unit),
-            Command::Answer { key, answer } => self.answer_stream(&key, answer).map(|()| Response::Unit),
+            Command::Answer { key, answered_by, answer } => {
+                self.answer_stream(&key, &answered_by, answer).map(|()| Response::Unit)
+            }
             Command::Restart(key) => self.restart_stream(&key).map(Response::Stream),
             Command::ListStreams => {
                 let views =
                     self.order.iter().filter_map(|key| self.streams.get(key)).map(StreamRuntime::view).collect();
                 Ok(Response::Streams(views))
+            }
+            Command::ListPermissions => {
+                let mut permissions = Vec::new();
+                for stream in &self.order {
+                    if let Some(runtime) = self.streams.get(stream) {
+                        for request in runtime.open_permissions() {
+                            permissions.push(OpenPermission { stream: stream.clone(), request: request.clone() });
+                        }
+                    }
+                }
+                Ok(Response::Permissions(permissions))
             }
             Command::Stream(key) => {
                 let runtime = self.streams.get(&key).ok_or_else(|| unknown_stream(&key))?;
@@ -383,7 +438,7 @@ impl LoopState {
         if !self.backends.contains_key(&spec.backend) {
             return Err(SupervisorError::new(format!("unknown backend `{}` for stream `{}`", spec.backend, spec.key)));
         }
-        let mut runtime = StreamRuntime::new(spec.clone(), self.config.event_ring);
+        let mut runtime = StreamRuntime::new(spec.clone(), self.event_ring);
         let mut out = Vec::new();
         match launch_session(&self.backends, &self.tx, &spec) {
             Ok(session) => runtime.session = Some(session),
@@ -467,6 +522,11 @@ impl LoopState {
                         session.abort().map_err(|error| {
                             SupervisorError::new(format!("stream `{key}` refused the abort: {error}"))
                         })?;
+                        if !runtime.open_permissions().is_empty() {
+                            runtime.clear_open_permissions("cancelled by abort");
+                            let restored = runtime.restore_after_permissions();
+                            out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: restored });
+                        }
                         SendOutcome::Aborted
                     }
                 },
@@ -502,35 +562,42 @@ impl LoopState {
         Ok(())
     }
 
-    fn answer_stream(&mut self, key: &StreamKey, answer: PermissionAnswer) -> Result<(), SupervisorError> {
+    fn answer_stream(
+        &mut self,
+        key: &StreamKey,
+        answered_by: &str,
+        answer: PermissionAnswer,
+    ) -> Result<(), SupervisorError> {
         let mut out = Vec::new();
         {
             let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
             let Some(index) = runtime.find_permission(&answer.request_id) else {
-                return Err(SupervisorError::new(format!(
-                    "stream `{key}` has no open permission request `{}`",
-                    answer.request_id
-                )));
+                return Err(no_open_permission(runtime, key, &answer.request_id));
             };
             let Some(request) = runtime.open_permissions().get(index) else {
-                return Err(SupervisorError::new(format!(
-                    "stream `{key}` has no open permission request `{}`",
-                    answer.request_id
-                )));
+                return Err(no_open_permission(runtime, key, &answer.request_id));
             };
             request
                 .accepts(&answer)
                 .map_err(|error| SupervisorError::new(format!("stream `{key}` refused the answer: {error}")))?;
+            if runtime.session.is_none() {
+                return Err(no_session(key));
+            }
+            self.journal.record_permission_answer(key, &answer.request_id, &answer.choice, answered_by)?;
             let session = runtime.session.as_mut().ok_or_else(|| no_session(key))?;
             session.answer_permission(answer.clone()).map_err(|error| {
                 SupervisorError::new(format!("stream `{key}` did not accept the permission answer: {error}"))
             })?;
-            let _ = runtime.remove_permission(index);
+            let _ = runtime.take_permission(index, "already answered");
             if runtime.open_permissions().is_empty() && runtime.status == Status::WaitingForPermission {
                 let restored = runtime.restore_after_permissions();
                 out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: restored });
             }
-            out.push(SupervisorEvent::PermissionAnswered { key: key.clone(), answer });
+            out.push(SupervisorEvent::PermissionAnswered {
+                key: key.clone(),
+                answer,
+                answered_by: answered_by.to_owned(),
+            });
         }
         for event in out {
             broadcast(&mut self.subscribers, event);
@@ -552,7 +619,7 @@ impl LoopState {
             let session = launch_session(&self.backends, &self.tx, &spec)?;
             runtime.session = Some(session);
             runtime.exit_code = None;
-            runtime.clear_waiting();
+            runtime.clear_waiting("the stream was restarted");
             runtime.clear_pending_prompts();
             runtime.set_status(Status::Idle);
             out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
@@ -588,7 +655,11 @@ impl LoopState {
                 AgentEvent::Exited { code } => {
                     runtime.session = None;
                     runtime.exit_code = code;
-                    runtime.clear_waiting();
+                    let reason = match code {
+                        Some(code) => format!("the agent process exited with code {code}"),
+                        None => "the agent process exited".to_owned(),
+                    };
+                    runtime.clear_waiting(&reason);
                     runtime.clear_pending_prompts();
                     if runtime.set_status(Status::Crashed) {
                         out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
@@ -597,42 +668,36 @@ impl LoopState {
                 AgentEvent::TurnEnded => {
                     if runtime.status != Status::Crashed {
                         if !runtime.open_permissions().is_empty() {
-                            if runtime.set_status(Status::WaitingForPermission) {
-                                out.push(SupervisorEvent::StatusChanged {
-                                    key: key.clone(),
-                                    status: Status::WaitingForPermission,
-                                });
-                            }
-                        } else {
-                            if runtime.set_status(Status::Idle) {
-                                out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
-                            }
-                            if let Some(text) = runtime.pop_pending_prompt() {
-                                let prompt_result = match runtime.session.as_mut() {
-                                    Some(session) => session.prompt(text).map_err(|error| error.0),
-                                    None => Err(format!("stream `{key}` has no running session")),
-                                };
-                                match prompt_result {
-                                    Ok(()) => {
-                                        if runtime.set_status(Status::Working) {
-                                            out.push(SupervisorEvent::StatusChanged {
-                                                key: key.clone(),
-                                                status: Status::Working,
-                                            });
-                                        }
-                                    }
-                                    Err(message) => {
-                                        let failed = runtime.record(AgentEvent::Failed {
-                                            message: format!(
-                                                "could not send the queued prompt on stream `{key}`: {message}"
-                                            ),
-                                        });
-                                        out.push(SupervisorEvent::Agent {
+                            runtime.clear_waiting("the turn ended without an answer");
+                        }
+                        if runtime.set_status(Status::Idle) {
+                            out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
+                        }
+                        if let Some(text) = runtime.pop_pending_prompt() {
+                            let prompt_result = match runtime.session.as_mut() {
+                                Some(session) => session.prompt(text).map_err(|error| error.0),
+                                None => Err(format!("stream `{key}` has no running session")),
+                            };
+                            match prompt_result {
+                                Ok(()) => {
+                                    if runtime.set_status(Status::Working) {
+                                        out.push(SupervisorEvent::StatusChanged {
                                             key: key.clone(),
-                                            seq: failed.seq,
-                                            event: failed.event,
+                                            status: Status::Working,
                                         });
                                     }
+                                }
+                                Err(message) => {
+                                    let failed = runtime.record(AgentEvent::Failed {
+                                        message: format!(
+                                            "could not send the queued prompt on stream `{key}`: {message}"
+                                        ),
+                                    });
+                                    out.push(SupervisorEvent::Agent {
+                                        key: key.clone(),
+                                        seq: failed.seq,
+                                        event: failed.event,
+                                    });
                                 }
                             }
                         }
@@ -697,6 +762,15 @@ fn unknown_stream(key: &StreamKey) -> SupervisorError {
 
 fn no_session(key: &StreamKey) -> SupervisorError {
     SupervisorError::new(format!("stream `{key}` has no running session"))
+}
+
+fn no_open_permission(runtime: &StreamRuntime, key: &StreamKey, request_id: &str) -> SupervisorError {
+    match runtime.closed_reason(request_id) {
+        Some(reason) => SupervisorError::new(format!(
+            "stream `{key}` has no open permission request `{request_id}`; it is stale: {reason}"
+        )),
+        None => SupervisorError::new(format!("stream `{key}` has no open permission request `{request_id}`")),
+    }
 }
 
 fn broadcast(subscribers: &mut Vec<Sender<SupervisorEvent>>, event: SupervisorEvent) {

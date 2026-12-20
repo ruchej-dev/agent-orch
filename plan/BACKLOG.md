@@ -19,11 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-
-## Bugs
-
-## Next
-- `[ ]` **A4** Every permission question from every agent lands in one supervisor queue, and an answer is validated and journaled before the agent is unblocked
+- `[~]` **A4** Every permission question from every agent lands in one supervisor queue, and an answer is validated and journaled before the agent is unblocked
   Why: One inbox replaces approval dialogs scattered across terminals, and one audited answer
    path is what the chief agent will also use (ADR 0003).
   Shape: The supervisor keeps open PermissionRequests per stream; answer_permission names
@@ -36,6 +32,10 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    only its stream and appends one journal record; a cancelled request is refused as stale;
    cargo test and cargo xtask plan are green.
   `files: crates,app/src/main.rs`
+
+## Bugs
+
+## Next
 - `[ ]` **C1** A stream's model and provider are its config profile: any backend model can be chosen per stream, switched at run time
   Why: The owner has one provider today and wants any model or provider later without code
    changes.

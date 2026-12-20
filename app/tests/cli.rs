@@ -5,10 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, StreamKey};
+use orch_core::json::Json;
+use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, StreamKey};
 use orch_supervisor::fake::FakeBackend;
 use orch_supervisor::{
-    AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, SocketServer, StreamSpec, Supervisor,
+    AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, SendCommand, SocketServer, StreamSpec, Supervisor,
+    SupervisorConfig,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -227,5 +229,91 @@ fn serve_refuses_a_missing_config_or_an_unknown_backend_with_a_sentence() -> Tes
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr)?;
     assert!(stderr.contains("no-such-backend"), "got `{stderr}`");
+    Ok(())
+}
+
+#[test]
+fn permissions_and_answer_cli_round_trip() -> TestResult {
+    let temp = TempSocket::new("permissions")?;
+    let journal_path = temp.dir().join(".orch/journal.jsonl");
+    let config = SupervisorConfig { journal: Some(journal_path.clone()), ..SupervisorConfig::default() };
+    let supervisor = Arc::new(Supervisor::with_config(config)?);
+    let (backend, control) = FakeBackend::new();
+    supervisor.register(Box::new(backend))?;
+    let dev = key("dev")?;
+    let qa = key("qa")?;
+    supervisor.add_stream(StreamSpec::new(
+        dev.clone(),
+        "/tmp/dev",
+        "fake",
+        ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() },
+    ))?;
+    supervisor.add_stream(StreamSpec::new(
+        qa.clone(),
+        "/tmp/qa",
+        "fake",
+        ModelChoice { provider: Some("p".to_owned()), model: "m2".to_owned() },
+    ))?;
+    wait_started(&supervisor, &dev)?;
+    wait_started(&supervisor, &qa)?;
+    supervisor.send(&dev, SendCommand::Prompt("work".to_owned()))?;
+    supervisor.send(&qa, SendCommand::Prompt("check".to_owned()))?;
+    assert!(control.emit(
+        &dev,
+        AgentEvent::Permission(PermissionRequest {
+            id: "r1".to_owned(),
+            title: "Run a command?".to_owned(),
+            detail: "cargo test".to_owned(),
+            options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+        })
+    ));
+    assert!(control.emit(
+        &qa,
+        AgentEvent::Permission(PermissionRequest {
+            id: "r2".to_owned(),
+            title: "Clear?".to_owned(),
+            detail: String::new(),
+            options: vec!["Yes".to_owned(), "No".to_owned()],
+        })
+    ));
+    for _ in 0..400 {
+        if supervisor.open_permissions()?.len() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(supervisor.open_permissions()?.len(), 2);
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let socket = server.path().to_string_lossy().into_owned();
+
+    let listed = run_orch(&["permissions", "--socket", &socket])?;
+    assert!(listed.status.success(), "permissions failed: {}", String::from_utf8_lossy(&listed.stderr));
+    let stdout = String::from_utf8(listed.stdout)?;
+    assert!(stdout.contains("dev") && stdout.contains("r1") && stdout.contains("Run a command?"));
+    assert!(stdout.contains("qa") && stdout.contains("r2") && stdout.contains("Clear?"));
+
+    let answered = run_orch(&["answer", "--socket", &socket, "dev", "r1", "Allow once"])?;
+    assert!(answered.status.success(), "answer failed: {}", String::from_utf8_lossy(&answered.stderr));
+    let journal_text = std::fs::read_to_string(&journal_path)?;
+    let records: Vec<&str> = journal_text.lines().collect();
+    assert_eq!(records.len(), 1);
+    let record = Json::parse(records.first().copied().unwrap_or_default())?;
+    assert_eq!(record.get("stream").and_then(Json::as_str), Some("dev"));
+    assert_eq!(record.get("answered_by").and_then(Json::as_str), Some("person"));
+
+    let stale = run_orch(&["answer", "--socket", &socket, "dev", "r1", "Allow once"])?;
+    assert!(!stale.status.success());
+    let stderr = String::from_utf8(stale.stderr)?;
+    assert!(stderr.contains("stale") && stderr.contains("already answered"), "got `{stderr}`");
+
+    let invented = run_orch(&["answer", "--socket", &socket, "qa", "r2", "Always"])?;
+    assert!(!invented.status.success());
+    let stderr = String::from_utf8(invented.stderr)?;
+    assert!(stderr.contains("Always"), "got `{stderr}`");
+
+    let remaining = run_orch(&["permissions", "--socket", &socket])?;
+    assert!(remaining.status.success());
+    let stdout = String::from_utf8(remaining.stdout)?;
+    assert!(stdout.contains("r2") && !stdout.contains("r1"), "only qa's request remains: {stdout}");
     Ok(())
 }
