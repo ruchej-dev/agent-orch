@@ -43,6 +43,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - Each stream's agent process tree is sampled about once a second on Linux: the `orch tui`
   metrics line for the selected stream and `orch status` show CPU percent and resident memory
   (`CPU 12.5% · RAM 128M`) when the backend reports a process id (X10).
+- `orch serve` prints concise timestamped lifecycle lines to stderr for stream add/start/working/
+  idle/crashed, permissions asked/answered, failures, commands, model switches, restarts and new
+  sessions, while skipping messages, tool calls, usage and resource samples (X11).
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.

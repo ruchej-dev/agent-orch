@@ -20,6 +20,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X11** Log stream lifecycle lines from orch serve
+  Why: orch serve only prints its startup line, so when it runs in a terminal the owner cannot
+   tell which stream started, finished a turn, asked a permission, crashed or ran a command
+   without opening the TUI.
+  Shape: Have orch serve subscribe to the supervisor and print one concise timestamped
+   lifecycle line per significant event to stderr: stream added, agent started,
+   working/idle/crashed/resuming, permission asked/answered, failure, command start/finish,
+   model switch, restart, new session and notice; skip messages, tool calls, usage and resource
+   samples.
+  Done: orch serve logs concise lifecycle lines to stderr with timestamps, noisy agent events
+   stay out, tests cover the formatter/filtering, and README/man/CHANGELOG describe the serve
+   log lines.
+  `files: app/src/main.rs,README.md,man/man1/orch.1`
+
 ## Bugs
 
 ## Next

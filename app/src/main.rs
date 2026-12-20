@@ -21,14 +21,16 @@ mod tui;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use orch_backend_pi::PiRpc;
 use orch_core::json::Json;
-use orch_core::{AgentEvent, StreamKey};
+use orch_core::{AgentEvent, Status, StreamKey};
 use orch_supervisor::protocol::{
     agent_event_from_json, model_catalog_from_json, open_permission_from_json, stream_view_from_json,
 };
-use orch_supervisor::{SocketClient, SocketServer, Supervisor, SupervisorConfig, WorkspaceConfig};
+use orch_supervisor::{SocketClient, SocketServer, Supervisor, SupervisorConfig, SupervisorEvent, WorkspaceConfig};
 
 /// One line about the program, printed by `--version` and the help.
 const VERSION: &str = concat!("orch ", env!("CARGO_PKG_VERSION"));
@@ -147,6 +149,7 @@ fn run_serve(args: &[String]) -> Result<(), String> {
         ..SupervisorConfig::default()
     };
     let supervisor = Arc::new(Supervisor::with_config(config).map_err(|error| error.0)?);
+    let lifecycle = supervisor.subscribe().map_err(|error| error.0)?;
     supervisor.register(Box::new(PiRpc::new())).map_err(|error| error.0)?;
     let restored = supervisor.list_streams().map_err(|error| error.0)?;
     for spec in &workspace.streams {
@@ -157,6 +160,7 @@ fn run_serve(args: &[String]) -> Result<(), String> {
     let views = supervisor.list_streams().map_err(|error| error.0)?;
     let server = SocketServer::start(&socket_path, Arc::clone(&supervisor)).map_err(|error| error.0)?;
     eprintln!("orch: serving {} stream(s) on {}", views.len(), server.path().display());
+    spawn_lifecycle_logger(lifecycle);
     loop {
         std::thread::park();
     }
@@ -527,6 +531,72 @@ fn parse_socket_with_words<'a>(args: &'a [String], command: &str) -> Result<(Opt
     Ok((socket_path, words))
 }
 
+fn spawn_lifecycle_logger(events: Receiver<SupervisorEvent>) {
+    let _ = std::thread::Builder::new().name("orch-serve-log".to_owned()).spawn(move || {
+        while let Ok(event) = events.recv() {
+            if let Some(line) = format_lifecycle_event(&event) {
+                eprintln!("[{}] {line}", utc_clock());
+            }
+        }
+    });
+}
+
+fn utc_clock() -> String {
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map(|duration| duration.as_secs()).unwrap_or(0);
+    format!("{:02}:{:02}:{:02}Z", (seconds / 3600) % 24, (seconds / 60) % 60, seconds % 60)
+}
+
+/// One concise serve-log line for a significant lifecycle event; noisy events return `None`.
+fn format_lifecycle_event(event: &SupervisorEvent) -> Option<String> {
+    match event {
+        SupervisorEvent::StreamAdded { key } => Some(format!("stream `{key}` added")),
+        SupervisorEvent::StatusChanged { key, status } => match status {
+            Status::Working => Some(format!("stream `{key}` working")),
+            Status::Idle => Some(format!("stream `{key}` idle")),
+            Status::Crashed => Some(format!("stream `{key}` crashed")),
+            Status::Resuming => Some(format!("stream `{key}` resuming")),
+            Status::WaitingForPermission => None,
+        },
+        SupervisorEvent::Agent { key, event, .. } => match event {
+            AgentEvent::Started { detail } => Some(format!("stream `{key}` started: {detail}")),
+            AgentEvent::Permission(request) => {
+                Some(format!("stream `{key}` waiting for permission {}: {}", request.id, request.title))
+            }
+            AgentEvent::Failed { message } => Some(format!("stream `{key}` failed: {message}")),
+            AgentEvent::Exited { code } => Some(match code {
+                Some(code) => format!("stream `{key}` process exited (code {code})"),
+                None => format!("stream `{key}` process exited"),
+            }),
+            AgentEvent::Command { command, exclude_from_context } => {
+                Some(format!("stream `{key}` runs {}{command}", if *exclude_from_context { "!! " } else { "$ " }))
+            }
+            AgentEvent::CommandFinished { exit_code, cancelled } => Some(if *cancelled {
+                format!("stream `{key}` command cancelled")
+            } else {
+                match exit_code {
+                    Some(code) => format!("stream `{key}` command exited ({code})"),
+                    None => format!("stream `{key}` command finished"),
+                }
+            }),
+            _ => None,
+        },
+        SupervisorEvent::ModelChanged { key, model } => {
+            let name = match &model.provider {
+                Some(provider) => format!("{provider}/{}", model.model),
+                None => model.model.clone(),
+            };
+            Some(format!("stream `{key}` model switched to {name}"))
+        }
+        SupervisorEvent::PermissionAnswered { key, answer, answered_by } => {
+            Some(format!("stream `{key}` permission {} answered: {} ({answered_by})", answer.request_id, answer.choice))
+        }
+        SupervisorEvent::Restarted { key } => Some(format!("stream `{key}` restarted")),
+        SupervisorEvent::SessionReset { key } => Some(format!("stream `{key}` new session")),
+        SupervisorEvent::Notice { from, message } => Some(format!("notice from {from}: {message}")),
+        SupervisorEvent::ResourcesChanged { .. } => None,
+    }
+}
+
 fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
     match event {
         AgentEvent::Started { detail } => println!("{key}: started: {detail}"),
@@ -570,5 +640,112 @@ fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
             Some(code) => println!("{key}: exited (code {code})"),
             None => println!("{key}: exited"),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orch_core::{PermissionAnswer, PermissionRequest};
+
+    #[test]
+    fn lifecycle_log_keeps_significant_events_and_skips_noise() {
+        let Ok(dev) = StreamKey::new("dev") else {
+            return;
+        };
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::StreamAdded { key: dev.clone() }).as_deref(),
+            Some("stream `dev` added")
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::StatusChanged { key: dev.clone(), status: Status::Working })
+                .as_deref(),
+            Some("stream `dev` working")
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::StatusChanged { key: dev.clone(), status: Status::Idle })
+                .as_deref(),
+            Some("stream `dev` idle")
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::StatusChanged {
+                key: dev.clone(),
+                status: Status::WaitingForPermission,
+            }),
+            None,
+            "the permission request itself carries the detail"
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::Agent {
+                key: dev.clone(),
+                seq: 1,
+                event: AgentEvent::Started { detail: "pi rpc pid 42".to_owned() },
+            })
+            .as_deref(),
+            Some("stream `dev` started: pi rpc pid 42")
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::Agent {
+                key: dev.clone(),
+                seq: 2,
+                event: AgentEvent::Permission(PermissionRequest {
+                    id: "r1".to_owned(),
+                    title: "Run ls?".to_owned(),
+                    detail: String::new(),
+                    options: vec!["Allow".to_owned()],
+                }),
+            })
+            .as_deref(),
+            Some("stream `dev` waiting for permission r1: Run ls?")
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::Agent {
+                key: dev.clone(),
+                seq: 3,
+                event: AgentEvent::Message { text: "hello".to_owned() },
+            }),
+            None,
+            "ordinary agent messages are not logged"
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::Agent {
+                key: dev.clone(),
+                seq: 4,
+                event: AgentEvent::Command { command: "ls".to_owned(), exclude_from_context: true },
+            })
+            .as_deref(),
+            Some("stream `dev` runs !! ls")
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::Agent {
+                key: dev.clone(),
+                seq: 5,
+                event: AgentEvent::CommandFinished { exit_code: Some(2), cancelled: false },
+            })
+            .as_deref(),
+            Some("stream `dev` command exited (2)")
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::PermissionAnswered {
+                key: dev.clone(),
+                answer: PermissionAnswer { request_id: "r1".to_owned(), choice: "Allow".to_owned() },
+                answered_by: "person".to_owned(),
+            })
+            .as_deref(),
+            Some("stream `dev` permission r1 answered: Allow (person)")
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::ResourcesChanged {
+                key: dev.clone(),
+                resources: Some(orch_core::ResourceUsage { memory_bytes: 1, cpu_tenths: Some(1) }),
+            }),
+            None,
+            "resource samples are not lifecycle log lines"
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::SessionReset { key: dev }).as_deref(),
+            Some("stream `dev` new session")
+        );
+        assert!(utc_clock().ends_with('Z'));
     }
 }

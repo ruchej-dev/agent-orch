@@ -85,6 +85,12 @@ orch tui
 Closing `orch tui` never stops agents; closing `orch serve` shuts the sessions down and a later
 `orch serve` restores streams, logs and journals from `.orch/`.
 
+`orch serve` also prints one concise timestamped lifecycle line per significant stream event to
+stderr, e.g. `stream \`dev\` started: pi rpc pid 1234`, `stream \`dev\` working`,
+`stream \`dev\` idle`, `stream \`dev\` waiting for permission ...`, `stream \`dev\` crashed`,
+or `stream \`dev\` runs $ ls`. Ordinary agent messages, tool calls, usage updates and resource
+samples are not logged, so the serve terminal stays quiet but shows what is running.
+
 ## CLI
 
 ```sh

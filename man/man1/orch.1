@@ -85,6 +85,13 @@ entry in pi's
 .I ~/.pi/agent/mcp.json
 and ordinary pi streams exclude
 .IR mcp__orch__* .
+.PP
+While serving,
+.B orch serve
+prints one concise timestamped lifecycle line per significant stream event to standard error:
+stream added, agent started, working/idle/crashed/resuming, permission asked/answered, failure,
+command start/finish, model switch, restart, new session and notice; ordinary messages, tool
+calls, usage and resource samples are not logged.
 .TP
 .B status
 .RB [ \-\-socket
