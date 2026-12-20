@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X6** TUI transcript wraps long log lines instead of clipping them
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X6** TUI transcript wraps long log lines instead of clipping them
   Why: The transcript pane renders each log line as one unwrapped row, so long agent messages,
    tool results and commands are cut off at the pane edge and cannot be read in full.
   Shape: Wrap transcript lines to the pane width, keep scroll and image click hitboxes aligned
@@ -29,13 +34,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: The transcript wraps every line to the pane width, scrolling counts wrapped rows, image
    hitboxes stay on the right row, long text is fully readable in snapshots, and docs note the
    wrapped log pane.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+  `files: app/src/tui.rs,README.md,man/man1/orch.1` — `1828cb5`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **X5** TUI prompt input gets a pi-like editor with cursor, editing and history
   Why: The prompt input only appends and deletes at the end: the cursor cannot move, edit words
    or lines, or browse previous prompts, unlike pi's editor.
