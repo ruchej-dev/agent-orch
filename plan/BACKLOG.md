@@ -20,17 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B8** Separate chief in the stream list and color started lines
-  Why: In the stream list the chief blends with normal workers, and started lines look the same
-   as other transcript entries.
-  Shape: Draw a muted horizontal divider line above the chief stream card in the left list;
-   give started: lines their own palette color (prefix and detail), both in truecolor and
-   system palettes.
-  Done: The stream list separates the chief with a visible rule above its card; started lines
-   use a distinct color; snapshot/style tests cover both; cargo test and cargo xtask plan are
-   green.
-  `files: app/src,README.md`
-
 ## Bugs
 
 ## Next
@@ -46,6 +35,17 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates,app/src`
 
 ## Done
+- `[x]` **B8** Separate chief in the stream list and color started lines
+  Why: In the stream list the chief blends with normal workers, and started lines look the same
+   as other transcript entries.
+  Shape: Draw a muted horizontal divider line above the chief stream card in the left list;
+   give started: lines their own palette color (prefix and detail), both in truecolor and
+   system palettes.
+  Done: The stream list separates the chief with a visible rule above its card; started lines
+   use a distinct color; snapshot/style tests cover both; cargo test and cargo xtask plan are
+   green.
+  `files: app/src,README.md` — `0036796`
+
 - `[x]` **C9** Add new_session resetting a stream context like pi /new
   Why: The owner asked for new sessions equivalent to pi /new: at minimum the agent context is
    reset, and the chief should be able to start a fresh session after a stream finishes work.
