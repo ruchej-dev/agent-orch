@@ -19,21 +19,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **D3** The supervisor wakes the chief with prompts on significant stream events instead of polling
-  Why: The chief watches streams with an MCP wait_for_change tool: every tool return is a full
-   LLM turn, so while any stream works the chief wakes on every agent event, pays a turn each
-   time (~350 micros, 1.3k context tokens) and grows its session context without bound.
-  Shape: Drop the wait_for_change tool and watch_state polling. The supervisor sends the chief
-   a short prompt when another stream settles idle after a turn, asks for a permission or
-   crashes; it names the stream and says to inspect with the read tools, act or notify_owner,
-   and end the turn. Chief wake prompts are journaled under supervisor; the chief prompt
-   describes event-driven watching instead of polling; map, README, man and an ADR record the
-   boundary.
-  Done: No wait_for_change tool is listed or implemented; a fake worker TurnEnded, Permission
-   or Exited makes the supervisor send one prompt to the configured chief (and a stream's own
-   events or an intermediate queued-prompt turn do not); supervisor, MCP and chief prompt tests
-   cover it; docs and plan gate are green.
-  `files: crates,app/src,README.md,man/man1/orch.1,docs/decisions`
 
 ## Bugs
 
@@ -53,6 +38,22 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-backend-pi/src/pi.rs,README.md`
 
 ## Done
+- `[x]` **D3** The supervisor wakes the chief with prompts on significant stream events instead of polling
+  Why: The chief watches streams with an MCP wait_for_change tool: every tool return is a full
+   LLM turn, so while any stream works the chief wakes on every agent event, pays a turn each
+   time (~350 micros, 1.3k context tokens) and grows its session context without bound.
+  Shape: Drop the wait_for_change tool and watch_state polling. The supervisor sends the chief
+   a short prompt when another stream settles idle after a turn, asks for a permission or
+   crashes; it names the stream and says to inspect with the read tools, act or notify_owner,
+   and end the turn. Chief wake prompts are journaled under supervisor; the chief prompt
+   describes event-driven watching instead of polling; map, README, man and an ADR record the
+   boundary.
+  Done: No wait_for_change tool is listed or implemented; a fake worker TurnEnded, Permission
+   or Exited makes the supervisor send one prompt to the configured chief (and a stream's own
+   events or an intermediate queued-prompt turn do not); supervisor, MCP and chief prompt tests
+   cover it; docs and plan gate are green.
+  `files: crates,app/src,README.md,man/man1/orch.1,docs/decisions` — `187f521`
+
 - `[x]` **C10** Allow chief settings without an explicit chief stream row
   Why: An existing config should be able to add a chief settings block with stream chief
    without also hand-editing a chief stream row; serve can create the default chief stream.
