@@ -34,7 +34,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - `orch tui` color-codes stream statuses and cards, transcript events, the permission inbox and the
   model picker, and shows a waiting-permission banner with one-key answer hints (B2); a waiting
   request opens a `Permission Required` popup with the full question, detail, numbered options and
-  key hints (B3); the focused pane is marked with a yellow bold border and `* ` title on Tab (B4).
+  key hints (B3); the focused pane is marked with a yellow bold border and `* ` title on Tab (B4);
+  left stream cards drop the repeated model, the selected stream's model/workdir moves to the
+  bottom info line, and statuses use bright working/waiting/idle colors (B5).
 - `orch init` adds a chief stream (`.orch/chief`, `--no-chief` to skip), `orch serve` adds one for
   older configs, and the pi backend registers `orch mcp` in pi's `mcp.json` for the chief stream
   while ordinary streams exclude `mcp__orch__*` (C5).

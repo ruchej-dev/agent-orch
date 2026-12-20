@@ -20,6 +20,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **B5** Move stream model to the info line and brighten stream status colors
+  Why: The left stream cards repeat the provider/model on every row instead of showing the
+   selected stream's profile in the info line, and status colors are too muted to tell working,
+   waiting and finished streams apart.
+  Shape: Remove model/provider from the left stream cards; show the selected stream's label,
+   status, model (provider/model) and workdir in the bottom info line; brighten status colors
+   to LightYellow for working, LightRed for waiting, LightGreen for idle/finished, LightMagenta
+   for crashed and LightCyan for resuming, coloring the whole stream card head/activity.
+  Done: Left stream cards no longer show provider/model; the bottom info line shows the
+   selected stream's model/provider; working/waiting/idle cards use distinct bright colors;
+   snapshot and style tests cover the layout and colors; cargo test and cargo xtask plan are
+   green.
+  `files: app/src,README.md`
+
 ## Bugs
 
 ## Next

@@ -707,21 +707,17 @@ impl TuiApp {
                 } else {
                     Style::default()
                 };
+                let status_style = status_color(view.status);
                 let head = Line::from(vec![
-                    Span::styled(marker.to_owned(), base.fg(status_color(view.status))),
-                    Span::styled(view.key.to_string(), base.fg(Color::White).add_modifier(Modifier::BOLD)),
-                    Span::styled(label, base.fg(Color::Gray)),
-                    Span::styled(" · ".to_owned(), base.fg(Color::DarkGray)),
-                    Span::styled(
-                        view.status.word().to_owned(),
-                        base.fg(status_color(view.status)).add_modifier(Modifier::BOLD),
-                    ),
+                    Span::styled(marker.to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
+                    Span::styled(view.key.to_string(), base.fg(status_style).add_modifier(Modifier::BOLD)),
+                    Span::styled(label, base.fg(status_style)),
+                    Span::styled(" · ".to_owned(), base.fg(status_style)),
+                    Span::styled(view.status.word().to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
                 ]);
                 let detail = Line::from(vec![
-                    Span::styled("   ".to_owned(), base),
-                    Span::styled(format_model(&view.model), base.fg(Color::Cyan)),
-                    Span::styled(" · ".to_owned(), base.fg(Color::DarkGray)),
-                    Span::styled(activity, base.fg(Color::Gray)),
+                    Span::styled("   ".to_owned(), base.fg(status_style)),
+                    Span::styled(activity, base.fg(status_style)),
                 ]);
                 ListItem::new(Text::from(vec![head, detail]))
             })
@@ -828,19 +824,32 @@ impl TuiApp {
             }
             Mode::Normal => {
                 let hint = "Tab focus · j/k move/scroll · i prompt · x abort · m models · a/f/d answer · 1..9 option · r refresh · q quit";
-                let second = self
-                    .permissions
-                    .get(self.permission_cursor)
-                    .map(|open| {
-                        format!("selected permission: {} {} — {}", open.stream, open.request.id, open.request.detail)
-                    })
-                    .unwrap_or_default();
-                let second_style = if self.permissions.is_empty() {
-                    Style::default().fg(Color::DarkGray)
-                } else {
-                    Style::default().fg(Color::Yellow)
+                let info = match self.streams.get(self.selected) {
+                    Some(view) => {
+                        let color = status_color(view.status);
+                        let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
+                        vec![
+                            Span::styled("stream ", Style::default().fg(Color::DarkGray)),
+                            Span::styled(view.key.to_string(), Style::default().fg(color).add_modifier(Modifier::BOLD)),
+                            Span::styled(label, Style::default().fg(Color::Gray)),
+                            Span::styled(" · ".to_owned(), Style::default().fg(Color::DarkGray)),
+                            Span::styled(
+                                view.status.word().to_owned(),
+                                Style::default().fg(color).add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(" · ".to_owned(), Style::default().fg(Color::DarkGray)),
+                            Span::styled("model ", Style::default().fg(Color::DarkGray)),
+                            Span::styled(
+                                format_model(&view.model),
+                                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(" · ".to_owned(), Style::default().fg(Color::DarkGray)),
+                            Span::styled(view.workdir.display().to_string(), Style::default().fg(Color::Gray)),
+                        ]
+                    }
+                    None => vec![Span::styled("no stream selected", Style::default().fg(Color::DarkGray))],
                 };
-                vec![Line::styled(hint, Style::default().fg(Color::DarkGray)), Line::styled(second, second_style)]
+                vec![Line::styled(hint, Style::default().fg(Color::DarkGray)), Line::from(info)]
             }
         };
         frame.render_widget(Paragraph::new(Text::from(lines)), area);
@@ -970,11 +979,11 @@ fn pane_border_style(focused: bool) -> Style {
 
 fn status_color(status: Status) -> Color {
     match status {
-        Status::Idle => Color::Green,
-        Status::Working => Color::Yellow,
-        Status::WaitingForPermission => Color::Red,
-        Status::Crashed => Color::Magenta,
-        Status::Resuming => Color::Cyan,
+        Status::Idle => Color::LightGreen,
+        Status::Working => Color::LightYellow,
+        Status::WaitingForPermission => Color::LightRed,
+        Status::Crashed => Color::LightMagenta,
+        Status::Resuming => Color::LightCyan,
     }
 }
 
@@ -1337,6 +1346,16 @@ mod tests {
         Ok(text)
     }
 
+    fn left_panel(snapshot: &str) -> String {
+        snapshot
+            .lines()
+            .skip(1)
+            .take_while(|line| line.starts_with('│') || line.starts_with('┌'))
+            .map(|line| line.chars().take(32).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn wait_started(supervisor: &Supervisor, key: &StreamKey) -> Result<(), Box<dyn std::error::Error>> {
         for _ in 0..400 {
             if supervisor
@@ -1404,8 +1423,16 @@ mod tests {
         let first = snapshot(&app, 100, 30)?;
         assert!(first.contains("* Streams"), "the focused streams pane has a title marker: {first}");
         assert!(first.contains("dev (development)"), "stream card shows key and label: {first}");
-        assert!(first.contains("idle") && first.contains("p/m1"), "card shows status and model: {first}");
-        assert!(first.contains("qa") && first.contains("q/m2"), "both streams are listed: {first}");
+        let left = left_panel(&first);
+        assert!(
+            left.contains("dev (development)") && left.contains("qa"),
+            "both streams are listed on the left: {left}"
+        );
+        assert!(!left.contains("p/m1") && !left.contains("q/m2"), "left cards no longer repeat provider/model: {left}");
+        assert!(
+            first.contains("model p/m1") && first.contains("/tmp/dev"),
+            "the bottom info line shows the selected stream's model and workdir: {first}"
+        );
         assert!(first.contains("started: fake session for `dev`"), "selected stream transcript is loaded: {first}");
 
         // j/k select another stream and reload its log.
@@ -1415,6 +1442,8 @@ mod tests {
         assert_eq!(app.selected_key(), Some(qa.clone()));
         let second = snapshot(&app, 100, 30)?;
         assert!(second.contains("fake session for `qa`"), "selecting shows that stream's events: {second}");
+        assert!(second.contains("model q/m2"), "the info line follows the selected stream's model: {second}");
+        assert!(!left_panel(&second).contains("q/m2"), "the left card still hides the model: {second}");
         let _ = press(&mut app, KeyCode::Char('k'));
         let _ = app.take_refresh();
         refresh_from_supervisor(&mut app, &mut request_client, server.path());
@@ -1550,11 +1579,11 @@ mod tests {
     }
     #[test]
     fn styles_distinguish_statuses_events_and_permission_shortcuts() {
-        assert_eq!(status_color(Status::Idle), Color::Green);
-        assert_eq!(status_color(Status::Working), Color::Yellow);
-        assert_eq!(status_color(Status::WaitingForPermission), Color::Red);
-        assert_eq!(status_color(Status::Crashed), Color::Magenta);
-        assert_eq!(status_color(Status::Resuming), Color::Cyan);
+        assert_eq!(status_color(Status::Idle), Color::LightGreen);
+        assert_eq!(status_color(Status::Working), Color::LightYellow);
+        assert_eq!(status_color(Status::WaitingForPermission), Color::LightRed);
+        assert_eq!(status_color(Status::Crashed), Color::LightMagenta);
+        assert_eq!(status_color(Status::Resuming), Color::LightCyan);
         assert_eq!(pane_title(true, "Streams"), "* Streams");
         assert_eq!(pane_title(false, "Streams"), "Streams");
         assert_eq!(pane_border_style(true).fg, Some(Color::Yellow));

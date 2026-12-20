@@ -114,8 +114,12 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `1`..`9` — answer with the numbered offered option
 - `r` — refresh, `q` — quit
 
-Statuses, stream cards, transcript events (messages, tool calls/results, permissions, failures,
-exits), the permission inbox and the model picker are color-coded. When a permission request is
+Stream cards on the left show key, label, status and last activity without repeating the
+provider/model; the selected stream's provider/model and workdir appear in the bottom info line.
+Statuses and cards are brightly color-coded (working light yellow, waiting light red, idle/finished
+light green, crashed light magenta, resuming light cyan); transcript events (messages, tool
+calls/results, permissions, failures, exits), the permission inbox and the model picker are
+color-coded too. When a permission request is
 waiting, a centered `Permission Required` popup shows the stream, request id, full question and
 multiline detail, the numbered options (`[1] ...`, `[2] ...`) and the answer keys (`a` allow once,
 `f` for the session, `d` deny, `1..9` any offered option); the top banner also turns yellow with
