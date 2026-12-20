@@ -250,6 +250,8 @@ pub enum AgentEvent {
     TurnEnded,
     /// The agent reported token/cache/cost usage for a response.
     Usage(AgentUsage),
+    /// The agent switched its thinking level, like pi emits on a model switch.
+    ThinkingLevelChanged { level: String },
     /// The agent read or attached an image at `path` (raw bytes stay in the backend).
     Image { path: String },
     /// The person ran a terminal command in the stream's work directory.

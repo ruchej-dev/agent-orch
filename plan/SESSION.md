@@ -1,14 +1,14 @@
 # Session
 
 ```text
-task: X17
-goal: A model switch keeps the old models state
+task: C11
+goal: Streams carry a thinking level between person and agen
 
 steps:
   [ ] starting the task
 
-now: starting the task
+now: C11 core, supervisor, pi backend and CLI implemented; gates green
 blocked: nothing
-run: cargo xtask task X17
-resume: read the first `files:` path and its callers
+run: cargo xtask task C11
+resume: commit C11 and close it
 ```

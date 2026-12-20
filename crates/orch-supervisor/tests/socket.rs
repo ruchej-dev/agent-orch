@@ -93,6 +93,7 @@ fn next_agent_event(client: &mut SocketClient, want_kind: &str) -> Result<(Strin
             AgentEvent::Permission(_) => "permission",
             AgentEvent::TurnEnded => "turn_ended",
             AgentEvent::Usage(_) => "usage",
+            AgentEvent::ThinkingLevelChanged { .. } => "thinking_level_changed",
             AgentEvent::Image { .. } => "image",
             AgentEvent::Command { .. } => "command",
             AgentEvent::CommandOutput { .. } => "command_output",
@@ -167,6 +168,15 @@ fn a_client_lists_streams_and_runs_every_command() -> TestResult {
         supervisor.stream(&dev)?.model,
         ModelChoice { provider: Some("other".to_owned()), model: "m2".to_owned() }
     );
+
+    let thinking = client.request(Json::object(vec![
+        ("command", Json::string("set_thinking_level")),
+        ("stream", Json::string(dev.as_str())),
+        ("level", Json::string("high")),
+    ]))?;
+    assert_eq!(thinking.get("level").and_then(Json::as_str), Some("high"));
+    assert_eq!(supervisor.stream(&dev)?.thinking_level.as_deref(), Some("high"));
+    assert_eq!(control.calls(&dev).last(), Some(&FakeCall::SetThinkingLevel("high".to_owned())));
 
     let request = PermissionRequest {
         id: "r1".to_owned(),

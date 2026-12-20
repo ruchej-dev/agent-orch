@@ -23,6 +23,8 @@ pub enum FakeCall {
     Abort,
     /// `set_model` with the requested model.
     SetModel(ModelChoice),
+    /// `set_thinking_level` with the requested level.
+    SetThinkingLevel(String),
     /// `new_session` requested.
     NewSession,
     /// `run_command` with the shell command and whether its output stays out of the model context.
@@ -186,6 +188,11 @@ impl AgentSession for FakeSession {
         if let Some(reason) = lock(&self.shared).set_model_error.clone() {
             return Err(BackendError::new(reason));
         }
+        Ok(())
+    }
+
+    fn set_thinking_level(&mut self, level: String) -> Result<(), BackendError> {
+        self.record(FakeCall::SetThinkingLevel(level));
         Ok(())
     }
 

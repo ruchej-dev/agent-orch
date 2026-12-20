@@ -152,6 +152,7 @@ fn two_streams_move_independently_through_idle_working_waiting_and_idle() -> Tes
         pending_prompts: _,
         open_permissions: _,
         usage: _,
+        thinking_level: _,
         resources: _,
     } = dev_view.clone();
     assert_eq!(dev_view.label.as_deref(), Some("development"));
@@ -410,6 +411,25 @@ fn set_model_updates_the_record_the_backend_and_the_next_launch() -> TestResult 
     supervisor.restart(&dev)?;
     wait_for_status(&events, &dev, Status::Idle)?;
     assert_eq!(control.launches(&dev).get(1).map(|launch| launch.model.clone()), Some(next));
+    Ok(())
+}
+
+#[test]
+fn set_thinking_level_updates_the_view_and_agent_events_update_it_too() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    assert_eq!(supervisor.stream(&dev)?.thinking_level, None);
+
+    supervisor.set_thinking_level(&dev, "high".to_owned())?;
+    assert_eq!(supervisor.stream(&dev)?.thinking_level.as_deref(), Some("high"));
+    assert_eq!(control.calls(&dev), vec![FakeCall::SetThinkingLevel("high".to_owned())]);
+
+    assert!(control.emit(&dev, AgentEvent::ThinkingLevelChanged { level: "low".to_owned() }));
+    wait_for_agent_seq(&events, &dev, 2)?;
+    assert_eq!(supervisor.stream(&dev)?.thinking_level.as_deref(), Some("low"));
     Ok(())
 }
 

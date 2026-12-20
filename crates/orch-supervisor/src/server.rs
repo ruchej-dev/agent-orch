@@ -344,6 +344,16 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             supervisor.set_model(&key, choice.clone()).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(Json::object(vec![("model", model_to_json(&choice))])))
         }
+        "set_thinking_level" => {
+            let key = request_stream(request)?;
+            let level = request
+                .get("level")
+                .and_then(Json::as_str)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| "missing non-empty string `level`".to_owned())?;
+            supervisor.set_thinking_level(&key, level.to_owned()).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(Json::object(vec![("level", Json::string(level))])))
+        }
         "run_command" => {
             let key = request_stream(request)?;
             let command = request

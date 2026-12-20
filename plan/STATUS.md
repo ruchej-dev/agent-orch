@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=X17 state=doing base=1eedfb5 updated=2026-12-20
+STATE: milestone=M1 phase=A task=C11 state=doing base=2b87747 updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -13,7 +13,7 @@ runs as the first backend, the chief watches through MCP, and streams survive a 
 
 ## Next
 
-X17 is next: A model switch keeps the old models state
+C11 is next: Streams carry a thinking level between person and agen
 
 ## Index
 

@@ -48,6 +48,7 @@ commands:
   new-session [--socket <path>] <stream>      start a fresh agent session in one stream (resets context)
   models [--socket <path>] <stream>           list the providers and models the stream's backend offers
   model [--socket <path>] <stream> <model> [--provider <name>]   switch the stream's model profile
+  thinking [--socket <path>] <stream> <level>  set the stream's thinking level
   mcp [--socket <path>] [--actor <name>] [--permission-policy ask|auto]   serve the supervisor commands as MCP tools for the chief agent
   tui [--system-colors] [--socket <path>]     open the terminal console against a running supervisor
   man [--print]                               show the manual page through man (--print prints it raw)
@@ -71,6 +72,7 @@ fn main() {
         Some("new-session") => finish(run_new_session(&args[1..])),
         Some("models") => finish(run_models(&args[1..])),
         Some("model") => finish(run_model(&args[1..])),
+        Some("thinking") => finish(run_thinking(&args[1..])),
         Some("mcp") => finish(run_mcp(&args[1..])),
         Some("tui") => finish(run_tui(&args[1..])),
         Some("man") => finish(man::run(&args[1..])),
@@ -439,6 +441,46 @@ fn run_model(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn run_thinking(args: &[String]) -> Result<(), String> {
+    let mut socket_path = None;
+    let mut words: Vec<&str> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args.get(index).map(String::as_str) {
+            Some("--socket") => {
+                let value = args.get(index + 1).ok_or("`--socket` needs a path")?;
+                socket_path = Some(PathBuf::from(value));
+                index += 2;
+            }
+            Some(other) if other.starts_with("--") => {
+                return Err(format!("`thinking` does not take `{other}`\n\n{USAGE}"));
+            }
+            Some(other) => {
+                words.push(other);
+                index += 1;
+            }
+            None => break,
+        }
+    }
+    if words.len() != 2 {
+        return Err(format!("`thinking` needs a stream key and a level\n\n{USAGE}"));
+    }
+    let stream_text = words.first().copied().unwrap_or_default();
+    let level = words.get(1).copied().unwrap_or_default();
+    let key = StreamKey::new(stream_text).map_err(|error| error.0)?;
+    let socket_path = socket_path.unwrap_or_else(default_socket);
+    let mut client = SocketClient::connect(&socket_path).map_err(|error| error.0)?;
+    let request = vec![
+        ("command".to_owned(), Json::string("set_thinking_level")),
+        ("stream".to_owned(), Json::string(key.as_str())),
+        ("level".to_owned(), Json::string(level)),
+    ];
+    let result = client.request(Json::Object(request)).map_err(|error| error.0)?;
+    let level = result.get("level").and_then(Json::as_str).unwrap_or(level);
+    println!("{key}: thinking level set to {level}");
+    Ok(())
+}
+
 fn run_tui(args: &[String]) -> Result<(), String> {
     let mut socket_path = None;
     let mut system_colors = false;
@@ -620,6 +662,7 @@ fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
             usage.cost_micros / 1_000_000,
             (usage.cost_micros % 1_000_000) / 1000
         ),
+        AgentEvent::ThinkingLevelChanged { level } => println!("{key}: thinking level changed to {level}"),
         AgentEvent::Image { path } => println!("{key}: image: {path}"),
         AgentEvent::Command { command, .. } => println!("{key}: command: {command}"),
         AgentEvent::CommandOutput { text } => println!("{key}: command output:\n{text}"),

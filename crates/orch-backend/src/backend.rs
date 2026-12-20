@@ -86,6 +86,11 @@ pub trait AgentSession: Send {
     fn new_session(&mut self) -> Result<(), BackendError> {
         Err(BackendError::new("this backend does not support starting a new session"))
     }
+    /// Sets the thinking level the agent uses for its next responses.
+    fn set_thinking_level(&mut self, level: String) -> Result<(), BackendError> {
+        let _ = level;
+        Err(BackendError::new("this backend does not support changing the thinking level"))
+    }
     /// Answers an open permission request.
     fn answer_permission(&mut self, answer: PermissionAnswer) -> Result<(), BackendError>;
     /// Runs a terminal command in the session's work directory; output and completion arrive as events.

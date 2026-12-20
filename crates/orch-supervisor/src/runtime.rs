@@ -71,6 +71,8 @@ pub struct StreamView {
     pub open_permissions: Vec<PermissionRequest>,
     /// Accumulated token/cache/cost/context usage of the stream's session.
     pub usage: UsageSummary,
+    /// The thinking level the agent reported, when it reports one.
+    pub thinking_level: Option<String>,
     /// Latest CPU and memory sample of the stream's process tree, when the backend reports a pid.
     pub resources: Option<ResourceUsage>,
 }
@@ -83,6 +85,7 @@ pub(crate) struct StreamRuntime {
     pub(crate) resume_token: Option<String>,
     pub(crate) session: Option<Box<dyn AgentSession>>,
     pub(crate) usage: UsageSummary,
+    pub(crate) thinking_level: Option<String>,
     pub(crate) resources: Option<ResourceUsage>,
     pub(crate) sampler: ResourceSampler,
     pub(crate) last_active: Instant,
@@ -103,6 +106,7 @@ impl StreamRuntime {
             resume_token: None,
             session: None,
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
             sampler: ResourceSampler::default(),
             last_active: Instant::now(),
@@ -261,6 +265,7 @@ impl StreamRuntime {
             pending_prompts: self.pending_prompts.len(),
             open_permissions: self.open_permissions.clone(),
             usage: self.usage.clone(),
+            thinking_level: self.thinking_level.clone(),
             resources: self.resources,
         }
     }

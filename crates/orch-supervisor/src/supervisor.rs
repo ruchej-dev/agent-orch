@@ -182,6 +182,7 @@ enum Command {
     AddStream(StreamSpec),
     Send { key: StreamKey, sent_by: String, action: SendCommand },
     SetModel { key: StreamKey, model: ModelChoice },
+    SetThinkingLevel { key: StreamKey, level: String },
     Answer { key: StreamKey, answered_by: String, answer: PermissionAnswer },
     Restart(StreamKey),
     NewSession { key: StreamKey, by: String },
@@ -338,6 +339,12 @@ impl Supervisor {
     pub fn set_model(&self, key: &StreamKey, model: ModelChoice) -> Result<(), SupervisorError> {
         let response = self.request(Command::SetModel { key: key.clone(), model })?;
         expect_unit(response, "set_model")
+    }
+
+    /// Asks a stream's backend to change its thinking level.
+    pub fn set_thinking_level(&self, key: &StreamKey, level: String) -> Result<(), SupervisorError> {
+        let response = self.request(Command::SetThinkingLevel { key: key.clone(), level })?;
+        expect_unit(response, "set_thinking_level")
     }
 
     /// Validates, journals and forwards the person's answer to one open permission request.
@@ -615,6 +622,9 @@ impl LoopState {
                 self.send_to_stream(&key, &sent_by, action).map(Response::Outcome)
             }
             Command::SetModel { key, model } => self.set_stream_model(&key, model).map(|()| Response::Unit),
+            Command::SetThinkingLevel { key, level } => {
+                self.set_stream_thinking_level(&key, level).map(|()| Response::Unit)
+            }
             Command::Answer { key, answered_by, answer } => {
                 self.answer_stream(&key, &answered_by, answer).map(|()| Response::Unit)
             }
@@ -1300,6 +1310,30 @@ impl LoopState {
         Ok(())
     }
 
+    fn set_stream_thinking_level(&mut self, key: &StreamKey, level: String) -> Result<(), SupervisorError> {
+        {
+            let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
+            if runtime.status == Status::Crashed {
+                return Err(SupervisorError::new(format!(
+                    "stream `{key}` is crashed; restart it before changing its thinking level"
+                )));
+            }
+            if runtime.status == Status::Resuming {
+                return Err(SupervisorError::new(format!(
+                    "stream `{key}` is resuming; wait for its first event before changing its thinking level"
+                )));
+            }
+            if let Some(session) = runtime.session.as_mut() {
+                session.set_thinking_level(level.clone()).map_err(|error| {
+                    SupervisorError::new(format!("stream `{key}` refused thinking level `{level}`: {error}"))
+                })?;
+            }
+            runtime.thinking_level = Some(level);
+        }
+        self.persist_record(key);
+        Ok(())
+    }
+
     fn answer_stream(
         &mut self,
         key: &StreamKey,
@@ -1481,6 +1515,9 @@ impl LoopState {
                 }
                 AgentEvent::Usage(usage) => {
                     runtime.usage.apply(&usage);
+                }
+                AgentEvent::ThinkingLevelChanged { level } => {
+                    runtime.thinking_level = Some(level);
                 }
                 AgentEvent::Started { .. }
                 | AgentEvent::Message { .. }

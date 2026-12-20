@@ -271,6 +271,7 @@ pub fn stream_view_to_json(view: &StreamView) -> Json {
         ("pending_prompts", Json::integer(i64::try_from(view.pending_prompts).unwrap_or(i64::MAX))),
         ("open_permissions", Json::array(view.open_permissions.iter().map(permission_request_to_json).collect())),
         ("usage", usage_summary_to_json(&view.usage)),
+        ("thinking_level", view.thinking_level.as_deref().map(Json::string).unwrap_or(Json::Null)),
         ("resources", view.resources.map(|usage| resource_usage_to_json(&usage)).unwrap_or(Json::Null)),
     ])
 }
@@ -341,6 +342,7 @@ pub fn stream_view_from_json(json: &Json) -> Result<StreamView, ProtocolError> {
         Some(value) => usage_summary_from_json(value)?,
         None => UsageSummary::default(),
     };
+    let thinking_level = optional_str(json, "thinking_level")?;
     let resources = match json.get("resources") {
         None | Some(Json::Null) => None,
         Some(value) => Some(resource_usage_from_json(value)?),
@@ -356,6 +358,7 @@ pub fn stream_view_from_json(json: &Json) -> Result<StreamView, ProtocolError> {
         pending_prompts,
         open_permissions,
         usage,
+        thinking_level,
         resources,
     })
 }
@@ -467,6 +470,9 @@ pub fn agent_event_to_json(event: &AgentEvent) -> Json {
             }
             Json::Object(fields)
         }
+        AgentEvent::ThinkingLevelChanged { level } => {
+            Json::object(vec![("type", Json::string("thinking_level_changed")), ("level", Json::string(level.clone()))])
+        }
         AgentEvent::Image { path } => {
             Json::object(vec![("type", Json::string("image")), ("path", Json::string(path.clone()))])
         }
@@ -518,6 +524,9 @@ pub fn agent_event_from_json(json: &Json) -> Result<AgentEvent, ProtocolError> {
         "permission" => Ok(AgentEvent::Permission(permission_request_from_json(json)?)),
         "turn_ended" => Ok(AgentEvent::TurnEnded),
         "usage" => Ok(AgentEvent::Usage(agent_usage_from_json(json)?)),
+        "thinking_level_changed" => {
+            Ok(AgentEvent::ThinkingLevelChanged { level: required_str(json, "level")?.to_owned() })
+        }
         "image" => Ok(AgentEvent::Image { path: required_str(json, "path")?.to_owned() }),
         "command" => Ok(AgentEvent::Command {
             command: required_str(json, "command")?.to_owned(),
@@ -687,6 +696,7 @@ mod tests {
             AgentEvent::Command { command: "ls".to_owned(), exclude_from_context: false },
             AgentEvent::CommandOutput { text: "a b".to_owned() },
             AgentEvent::CommandFinished { exit_code: Some(2), cancelled: false },
+            AgentEvent::ThinkingLevelChanged { level: "high".to_owned() },
             AgentEvent::Failed { message: "boom".to_owned() },
             AgentEvent::Exited { code: Some(7) },
             AgentEvent::Exited { code: None },
@@ -728,6 +738,7 @@ mod tests {
                 auto_compact: true,
                 cache_hit_tenths: Some(900),
             },
+            thinking_level: Some("high".to_owned()),
             resources: Some(ResourceUsage { memory_bytes: 128 * 1024 * 1024, cpu_tenths: Some(125) }),
         };
         let json = stream_view_to_json(&view);

@@ -169,9 +169,11 @@ struct PiThreadState {
     pending: Pending,
     context_window: Arc<Mutex<Option<u64>>>,
     auto_compact: Arc<Mutex<Option<bool>>>,
+    thinking_level: Arc<Mutex<Option<String>>>,
     tool_paths: Arc<Mutex<HashMap<String, String>>>,
     bash_updates: Arc<Mutex<HashSet<String>>>,
     workdir: PathBuf,
+    events: Arc<dyn EventSink>,
 }
 
 struct PiSession {
@@ -188,6 +190,7 @@ struct PiState {
     session_id: Option<String>,
     context_window: Option<u64>,
     auto_compact: Option<bool>,
+    thinking_level: Option<String>,
 }
 
 impl PiSession {
@@ -206,9 +209,11 @@ impl PiSession {
             pending: Arc::new(Mutex::new(HashMap::new())),
             context_window: Arc::new(Mutex::new(None)),
             auto_compact: Arc::new(Mutex::new(None)),
+            thinking_level: Arc::new(Mutex::new(None)),
             tool_paths: Arc::new(Mutex::new(HashMap::new())),
             bash_updates: Arc::new(Mutex::new(HashSet::new())),
             workdir,
+            events: Arc::clone(&events),
         };
         let next_id = Arc::new(AtomicU64::new(0));
         let thread_writer = Arc::clone(&writer);
@@ -284,6 +289,20 @@ impl PiSession {
         if let Some(auto) = state.auto_compact {
             *lock(&self.state.auto_compact) = Some(auto);
         }
+        if let Some(level) = state.thinking_level {
+            let changed = {
+                let mut cached = lock(&self.state.thinking_level);
+                if *cached == Some(level.clone()) {
+                    false
+                } else {
+                    *cached = Some(level.clone());
+                    true
+                }
+            };
+            if changed {
+                self.state.events.emit(AgentEvent::ThinkingLevelChanged { level });
+            }
+        }
     }
 
     fn query_state(&self) -> PiState {
@@ -292,10 +311,10 @@ impl PiSession {
             Duration::from_secs(2),
         );
         let Ok(response) = response else {
-            return PiState { session_id: None, context_window: None, auto_compact: None };
+            return PiState { session_id: None, context_window: None, auto_compact: None, thinking_level: None };
         };
         if response.get("success").and_then(Json::as_bool) == Some(false) {
-            return PiState { session_id: None, context_window: None, auto_compact: None };
+            return PiState { session_id: None, context_window: None, auto_compact: None, thinking_level: None };
         }
         let data = response.get("data");
         let session_id = data
@@ -310,7 +329,12 @@ impl PiSession {
             .and_then(|value| u64::try_from(value).ok())
             .filter(|value| *value > 0);
         let auto_compact = data.and_then(|data| data.get("autoCompactionEnabled")).and_then(Json::as_bool);
-        PiState { session_id, context_window, auto_compact }
+        let thinking_level = data
+            .and_then(|data| data.get("thinkingLevel"))
+            .and_then(Json::as_str)
+            .filter(|level| !level.is_empty())
+            .map(str::to_owned);
+        PiState { session_id, context_window, auto_compact, thinking_level }
     }
 }
 
@@ -344,6 +368,15 @@ impl AgentSession for PiSession {
         }
         self.refresh_state();
         Ok(())
+    }
+
+    fn set_thinking_level(&mut self, level: String) -> Result<(), BackendError> {
+        let record = Json::object(vec![
+            ("id", Json::string(self.command_id())),
+            ("type", Json::string("set_thinking_level")),
+            ("level", Json::string(level)),
+        ]);
+        self.write_record(&record)
     }
 
     fn new_session(&mut self) -> Result<(), BackendError> {
@@ -790,6 +823,16 @@ fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs, state: &PiThrea
             }
             events
         }
+        "thinking_level_changed" => {
+            let level = record.get("level").and_then(Json::as_str).filter(|level| !level.is_empty());
+            match level {
+                Some(level) => {
+                    *lock(&state.thinking_level) = Some(level.to_owned());
+                    vec![AgentEvent::ThinkingLevelChanged { level: level.to_owned() }]
+                }
+                None => Vec::new(),
+            }
+        }
         "agent_settled" => vec![AgentEvent::TurnEnded],
         "extension_ui_request" => handle_dialog(&record, writer, dialogs),
         "extension_error" => {
@@ -806,7 +849,6 @@ fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs, state: &PiThrea
         | "queue_update"
         | "entry_appended"
         | "session_info_changed"
-        | "thinking_level_changed"
         | "compaction_start"
         | "compaction_end"
         | "auto_retry_start"
@@ -1184,6 +1226,7 @@ mod tests {
                                             ("sessionId", Json::string("sess-new")),
                                             ("model", Json::object(vec![("contextWindow", Json::integer(1_000_000))])),
                                             ("autoCompactionEnabled", Json::Bool(true)),
+                                            ("thinkingLevel", Json::string("low")),
                                         ]),
                                     ),
                                 ])),
@@ -1336,8 +1379,9 @@ mod tests {
             .session
             .set_model(ModelChoice { provider: Some("anthropic".to_owned()), model: "claude".to_owned() })
             .expect("set_model writes");
+        harness.session.set_thinking_level("high".to_owned()).expect("set_thinking_level writes");
         let lines = written_lines(&harness.written);
-        assert_eq!(lines.len(), 5);
+        assert_eq!(lines.len(), 6);
         assert_eq!(lines.first().and_then(|line| line.get("type")).and_then(Json::as_str), Some("prompt"));
         assert_eq!(lines.first().and_then(|line| line.get("message")).and_then(Json::as_str), Some("hello"));
         assert_eq!(lines.get(1).and_then(|line| line.get("type")).and_then(Json::as_str), Some("steer"));
@@ -1349,10 +1393,13 @@ mod tests {
         assert_eq!(model_line.get("modelId").and_then(Json::as_str), Some("claude"));
         let state_line = lines.get(4).expect("get_state line");
         assert_eq!(state_line.get("type").and_then(Json::as_str), Some("get_state"));
+        let thinking_line = lines.get(5).expect("set_thinking_level line");
+        assert_eq!(thinking_line.get("type").and_then(Json::as_str), Some("set_thinking_level"));
+        assert_eq!(thinking_line.get("level").and_then(Json::as_str), Some("high"));
         let mut ids: Vec<&str> = lines.iter().filter_map(|line| line.get("id").and_then(Json::as_str)).collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 5, "every command has its own id");
+        assert_eq!(ids.len(), 6, "every command has its own id");
     }
 
     #[test]
@@ -1691,6 +1738,18 @@ mod tests {
             "pi received the new_session command: {written:?}"
         );
         assert_eq!(harness.session.session_token().as_deref(), Some("sess-new"));
+        assert_eq!(harness.next_event(), AgentEvent::ThinkingLevelChanged { level: "low".to_owned() });
+    }
+
+    #[test]
+    fn thinking_level_changed_records_update_state_and_emit_an_event() {
+        let harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        harness.feed("{\"type\":\"thinking_level_changed\",\"level\":\"medium\"}\n");
+        assert_eq!(harness.next_event(), AgentEvent::ThinkingLevelChanged { level: "medium".to_owned() });
+        harness.feed("{\"type\":\"thinking_level_changed\",\"level\":\"\"}\n");
+        harness.feed("{\"type\":\"thinking_level_changed\",\"level\":\"high\"}\n");
+        assert_eq!(harness.next_event(), AgentEvent::ThinkingLevelChanged { level: "high".to_owned() });
     }
 
     #[test]

@@ -268,6 +268,9 @@ impl Palette {
             )],
             AgentEvent::TurnEnded => vec![Line::styled("— turn ended —", Style::default().fg(self.muted))],
             AgentEvent::Usage(_) => Vec::new(),
+            AgentEvent::ThinkingLevelChanged { level } => {
+                vec![Line::styled(format!("— thinking level: {level} —"), Style::default().fg(self.muted))]
+            }
             AgentEvent::Image { path } => vec![Line::from(vec![
                 Span::styled(
                     "image: ".to_owned(),
@@ -2988,6 +2991,7 @@ fn event_summary(event: &AgentEvent) -> String {
         AgentEvent::Permission(request) => format!("permission {}: {}", request.id, request.title),
         AgentEvent::TurnEnded => "turn ended".to_owned(),
         AgentEvent::Usage(_) => "usage updated".to_owned(),
+        AgentEvent::ThinkingLevelChanged { level } => format!("thinking level: {level}"),
         AgentEvent::Image { path } => format!("image: {path}"),
         AgentEvent::Command { command, .. } => format!("$ {command}"),
         AgentEvent::CommandOutput { text } => format!("command output: {text}"),
@@ -3785,6 +3789,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
         };
         let mut app = TuiApp::new();
@@ -3810,6 +3815,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
         };
         let mut app = TuiApp::new();
@@ -3879,6 +3885,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
         }];
         let _ = press(&mut app, KeyCode::Char('i'));
@@ -3933,6 +3940,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
         }];
         let _ = press(&mut app, KeyCode::Char('i'));
@@ -4026,6 +4034,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
         }];
         assert!(press(&mut app, KeyCode::Char('i')).is_none());
@@ -4075,6 +4084,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
         }];
         let _ = press(&mut app, KeyCode::Char('i'));
@@ -4256,6 +4266,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
         }];
         assert!(press(&mut app, KeyCode::Char('i')).is_none());
@@ -4444,6 +4455,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
         }];
         let long = format!("begin {}finish-marker", "word ".repeat(30));
@@ -4486,6 +4498,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
         };
         assert_eq!(latin_shortcut('о'), 'j');
@@ -4560,6 +4573,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: Some(ResourceUsage { memory_bytes: 128 * 1024 * 1024, cpu_tenths: Some(125) }),
         }];
         let snap = snapshot(&app, 110, 20)?;
@@ -4606,6 +4620,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
         }];
         assert_eq!(app.palette.status_color(Status::Sleeping), COLOR_SLEEPING);
@@ -4675,6 +4690,7 @@ mod tests {
             pending_prompts: 0,
             open_permissions: Vec::new(),
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
         }];
         assert!(press(&mut app, KeyCode::Char('n')).is_none(), "n only opens the confirmation");

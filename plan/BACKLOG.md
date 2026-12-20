@@ -19,17 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **X17** A model switch keeps the old models state
-  Why: set_model never re-reads state, so a stream keeps reporting the old model context window
-   after a switch
-  Shape: After set_model succeeds the pi backend re-reads get_state and refreshes the cached
-   context window, auto-compaction and thinking level, like new_session does
-  `files: crates/orch-backend-pi/src/pi.rs`
-
-## Bugs
-
-## Next
-- `[ ]` **C11** Streams carry a thinking level between person and agen
+- `[~]` **C11** Streams carry a thinking level between person and agen
   Why: pi picks a thinking level when the model switches, but orch can neither show it on the
    card nor change it
   Shape: A ThinkingLevelChanged agent event carries pi thinking_level_changed through the
@@ -37,6 +27,10 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    validates a level and sends it to the backend trait like pi RPC does; the CLI gains a
    thinking subcommand next to model
   `files: crates/orch-core,crates/orch-backend,crates/orch-backend-pi,crates/orch-supervisor,app`
+
+## Bugs
+
+## Next
 - `[ ]` **B13** The console shows and chanages the thinkng level o
   Why: the card shows the model but not the thinning level, and orch has no way to change that
    level
@@ -45,6 +39,13 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **X17** A model switch keeps the old models state
+  Why: set_model never re-reads state, so a stream keeps reporting the old model context window
+   after a switch
+  Shape: After set_model succeeds the pi backend re-reads get_state and refreshes the cached
+   context window, auto-compaction and thinking level, like new_session does
+  `files: crates/orch-backend-pi/src/pi.rs` — `2b87747`
+
 - `[x]` **B12** Keep terminal commands out of the agent context and render their output as a framed ANSI block
   Why: A person's ! terminal command is sent to the backend with excludeFromContext=false, so
    pi records a bashExecution message that the model receives as a user message (Ran `git
