@@ -261,6 +261,383 @@ struct PickerState {
     cursor: usize,
 }
 
+/// The prompt editor: multi-line text with a cursor, prompt history and a small kill buffer.
+#[derive(Clone, Debug, Default)]
+struct InputEditor {
+    chars: Vec<char>,
+    cursor: usize,
+    history: Vec<String>,
+    history_index: Option<usize>,
+    history_draft: Option<Vec<char>>,
+    kill: Vec<char>,
+}
+
+impl InputEditor {
+    fn text(&self) -> String {
+        self.chars.iter().collect()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.chars.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.chars.clear();
+        self.cursor = 0;
+        self.exit_history();
+    }
+
+    #[cfg(test)]
+    fn set_text(&mut self, text: &str) {
+        self.chars = text.chars().take(INPUT_CHAR_LIMIT).collect();
+        self.cursor = self.chars.len();
+        self.exit_history();
+    }
+
+    fn exit_history(&mut self) {
+        self.history_index = None;
+        self.history_draft = None;
+    }
+
+    fn is_browsing_history(&self) -> bool {
+        self.history_index.is_some()
+    }
+
+    fn line_col(&self) -> usize {
+        let cursor = self.cursor.min(self.chars.len());
+        self.chars.iter().take(cursor).rev().take_while(|ch| **ch != '\n').count()
+    }
+
+    fn char_before_cursor(&self) -> Option<char> {
+        let cursor = self.cursor.min(self.chars.len());
+        if cursor == 0 { None } else { self.chars.get(cursor.saturating_sub(1)).copied() }
+    }
+
+    fn insert_char(&mut self, ch: char) {
+        if self.chars.len() >= INPUT_CHAR_LIMIT {
+            return;
+        }
+        let cursor = self.cursor.min(self.chars.len());
+        self.chars.insert(cursor, ch);
+        self.cursor = cursor.saturating_add(1);
+        self.exit_history();
+    }
+
+    fn insert_text(&mut self, text: &str) {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut cursor = self.cursor.min(self.chars.len());
+        for ch in normalized.chars() {
+            if ch != '\n' && ch.is_control() {
+                continue;
+            }
+            if self.chars.len() >= INPUT_CHAR_LIMIT {
+                break;
+            }
+            self.chars.insert(cursor, ch);
+            cursor = cursor.saturating_add(1);
+        }
+        self.cursor = cursor;
+        self.exit_history();
+    }
+
+    fn backspace(&mut self) {
+        let cursor = self.cursor.min(self.chars.len());
+        if cursor == 0 {
+            return;
+        }
+        self.chars.remove(cursor.saturating_sub(1));
+        self.cursor = cursor.saturating_sub(1);
+        self.exit_history();
+    }
+
+    fn delete_forward(&mut self) {
+        let cursor = self.cursor.min(self.chars.len());
+        if cursor >= self.chars.len() {
+            return;
+        }
+        self.chars.remove(cursor);
+        self.exit_history();
+    }
+
+    fn line_start_index(&self) -> usize {
+        let cursor = self.cursor.min(self.chars.len());
+        let mut start = 0;
+        for (index, ch) in self.chars.iter().enumerate().take(cursor) {
+            if *ch == '\n' {
+                start = index.saturating_add(1);
+            }
+        }
+        start
+    }
+
+    fn line_end_index(&self) -> usize {
+        let cursor = self.cursor.min(self.chars.len());
+        let mut end = self.chars.len();
+        for (index, ch) in self.chars.iter().enumerate().skip(cursor) {
+            if *ch == '\n' {
+                end = index;
+                break;
+            }
+        }
+        end
+    }
+
+    fn move_left(&mut self) {
+        self.cursor = self.cursor.min(self.chars.len()).saturating_sub(1);
+    }
+
+    fn move_right(&mut self) {
+        let len = self.chars.len();
+        self.cursor = self.cursor.min(len).saturating_add(1).min(len);
+    }
+
+    fn move_line_start(&mut self) {
+        self.cursor = self.line_start_index();
+    }
+
+    fn move_line_end(&mut self) {
+        self.cursor = self.line_end_index();
+    }
+
+    fn move_up(&mut self) -> bool {
+        let cursor = self.cursor.min(self.chars.len());
+        let line_start = self.line_start_index();
+        if line_start == 0 {
+            return false;
+        }
+        let prev_end = line_start.saturating_sub(1);
+        let mut prev_start = 0;
+        for (index, ch) in self.chars.iter().enumerate().take(prev_end) {
+            if *ch == '\n' {
+                prev_start = index.saturating_add(1);
+            }
+        }
+        let col = cursor.saturating_sub(line_start);
+        let prev_len = prev_end.saturating_sub(prev_start);
+        self.cursor = prev_start.saturating_add(col.min(prev_len));
+        true
+    }
+
+    fn move_down(&mut self) -> bool {
+        let cursor = self.cursor.min(self.chars.len());
+        let line_end = self.line_end_index();
+        if line_end >= self.chars.len() {
+            return false;
+        }
+        let line_start = self.line_start_index();
+        let col = cursor.saturating_sub(line_start);
+        let next_start = line_end.saturating_add(1);
+        let mut next_end = self.chars.len();
+        for (index, ch) in self.chars.iter().enumerate().skip(next_start) {
+            if *ch == '\n' {
+                next_end = index;
+                break;
+            }
+        }
+        let next_len = next_end.saturating_sub(next_start);
+        self.cursor = next_start.saturating_add(col.min(next_len));
+        true
+    }
+
+    fn is_word_char(ch: char) -> bool {
+        ch.is_alphanumeric() || ch == '_'
+    }
+
+    fn move_word_left(&mut self) {
+        let mut cursor = self.cursor.min(self.chars.len());
+        while cursor > 0 {
+            let Some(prev) = self.chars.get(cursor.saturating_sub(1)).copied() else {
+                break;
+            };
+            if Self::is_word_char(prev) {
+                break;
+            }
+            cursor = cursor.saturating_sub(1);
+        }
+        while cursor > 0 {
+            let Some(prev) = self.chars.get(cursor.saturating_sub(1)).copied() else {
+                break;
+            };
+            if !Self::is_word_char(prev) {
+                break;
+            }
+            cursor = cursor.saturating_sub(1);
+        }
+        self.cursor = cursor;
+    }
+
+    fn move_word_right(&mut self) {
+        let len = self.chars.len();
+        let mut cursor = self.cursor.min(len);
+        while cursor < len {
+            let Some(next) = self.chars.get(cursor).copied() else {
+                break;
+            };
+            if Self::is_word_char(next) {
+                break;
+            }
+            cursor = cursor.saturating_add(1);
+        }
+        while cursor < len {
+            let Some(next) = self.chars.get(cursor).copied() else {
+                break;
+            };
+            if !Self::is_word_char(next) {
+                break;
+            }
+            cursor = cursor.saturating_add(1);
+        }
+        self.cursor = cursor;
+    }
+
+    fn delete_word_backward(&mut self) {
+        let end = self.cursor.min(self.chars.len());
+        let mut start = end;
+        while start > 0 {
+            let Some(prev) = self.chars.get(start.saturating_sub(1)).copied() else {
+                break;
+            };
+            if Self::is_word_char(prev) {
+                break;
+            }
+            start = start.saturating_sub(1);
+        }
+        while start > 0 {
+            let Some(prev) = self.chars.get(start.saturating_sub(1)).copied() else {
+                break;
+            };
+            if !Self::is_word_char(prev) {
+                break;
+            }
+            start = start.saturating_sub(1);
+        }
+        if start < end {
+            self.kill = self.chars.drain(start..end).collect();
+            self.cursor = start;
+            self.exit_history();
+        }
+    }
+
+    fn delete_word_forward(&mut self) {
+        let start = self.cursor.min(self.chars.len());
+        let len = self.chars.len();
+        let mut end = start;
+        while end < len {
+            let Some(next) = self.chars.get(end).copied() else {
+                break;
+            };
+            if Self::is_word_char(next) {
+                break;
+            }
+            end = end.saturating_add(1);
+        }
+        while end < len {
+            let Some(next) = self.chars.get(end).copied() else {
+                break;
+            };
+            if !Self::is_word_char(next) {
+                break;
+            }
+            end = end.saturating_add(1);
+        }
+        if start < end {
+            self.kill = self.chars.drain(start..end).collect();
+            self.exit_history();
+        }
+    }
+
+    fn delete_to_line_start(&mut self) {
+        let start = self.line_start_index();
+        let end = self.cursor.min(self.chars.len());
+        if start < end {
+            self.kill = self.chars.drain(start..end).collect();
+            self.cursor = start;
+            self.exit_history();
+        }
+    }
+
+    fn delete_to_line_end(&mut self) {
+        let start = self.cursor.min(self.chars.len());
+        let end = self.line_end_index();
+        if start < end {
+            self.kill = self.chars.drain(start..end).collect();
+            self.exit_history();
+        }
+    }
+
+    fn yank(&mut self) {
+        if self.kill.is_empty() {
+            return;
+        }
+        let kill = self.kill.clone();
+        let mut cursor = self.cursor.min(self.chars.len());
+        for ch in kill {
+            if self.chars.len() >= INPUT_CHAR_LIMIT {
+                break;
+            }
+            self.chars.insert(cursor, ch);
+            cursor = cursor.saturating_add(1);
+        }
+        self.cursor = cursor;
+        self.exit_history();
+    }
+
+    fn remember(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.history.retain(|entry| entry != trimmed);
+        self.history.insert(0, trimmed.to_owned());
+        if self.history.len() > 100 {
+            self.history.truncate(100);
+        }
+        self.exit_history();
+    }
+
+    fn history_previous(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let next = match self.history_index {
+            None => Some(0),
+            Some(index) if index.saturating_add(1) < self.history.len() => Some(index.saturating_add(1)),
+            Some(_) => None,
+        };
+        let Some(next) = next else {
+            return;
+        };
+        if self.history_index.is_none() {
+            self.history_draft = Some(self.chars.clone());
+        }
+        self.history_index = Some(next);
+        if let Some(entry) = self.history.get(next).cloned() {
+            self.chars = entry.chars().take(INPUT_CHAR_LIMIT).collect();
+            self.cursor = self.chars.len();
+        }
+    }
+
+    fn history_next(&mut self) {
+        let Some(index) = self.history_index else {
+            return;
+        };
+        if index == 0 {
+            self.history_index = None;
+            if let Some(draft) = self.history_draft.take() {
+                self.chars = draft;
+                self.cursor = self.chars.len();
+            }
+            return;
+        }
+        let next = index.saturating_sub(1);
+        if let Some(entry) = self.history.get(next).cloned() {
+            self.chars = entry.chars().take(INPUT_CHAR_LIMIT).collect();
+            self.cursor = self.chars.len();
+            self.history_index = Some(next);
+        }
+    }
+}
+
 /// The request a TUI action was made for, so the response updates the right pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestTag {
@@ -294,7 +671,7 @@ pub struct TuiApp {
     focus: Focus,
     scroll: usize,
     mode: Mode,
-    input_text: String,
+    input: InputEditor,
     picker: Option<PickerState>,
     reconnect: bool,
     last_error: Option<String>,
@@ -319,7 +696,7 @@ impl TuiApp {
             focus: Focus::Streams,
             scroll: 0,
             mode: Mode::Normal,
-            input_text: String::new(),
+            input: InputEditor::default(),
             picker: None,
             reconnect: false,
             last_error: None,
@@ -672,24 +1049,12 @@ impl TuiApp {
         }
     }
 
-    fn push_input_char(&mut self, ch: char) {
-        if self.input_text.chars().count() < INPUT_CHAR_LIMIT {
-            self.input_text.push(ch);
-        }
-    }
-
-    /// Inserts pasted text into an open input box, keeping line breaks and the character cap.
+    /// Inserts pasted text into an open input box at the cursor, keeping line breaks and the cap.
     pub fn apply_paste(&mut self, text: &str) {
         if self.mode != Mode::Input {
             return;
         }
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        let room = INPUT_CHAR_LIMIT.saturating_sub(self.input_text.chars().count());
-        if room == 0 {
-            return;
-        }
-        let clipped: String = normalized.chars().take(room).collect();
-        self.input_text.push_str(&clipped);
+        self.input.insert_text(text);
     }
 
     fn input_height(&self, width: u16, height: u16) -> u16 {
@@ -697,65 +1062,184 @@ impl TuiApp {
             return 3;
         }
         let wrap_width = usize::from(width.saturating_sub(2)).max(1);
-        let rows = wrap_input_text(&self.input_text, wrap_width).len();
+        let (rows, _) = wrapped_input_display(&self.input.text(), self.input.cursor, wrap_width);
+        let rows = rows.len().min(INPUT_MAX_ROWS);
         let cap = usize::from(height.saturating_sub(11)).clamp(3, INPUT_MAX_ROWS.saturating_add(1));
         let height = rows.saturating_add(1).max(3).min(cap);
         u16::try_from(height).unwrap_or(3)
     }
 
+    fn submit_prompt(&mut self) -> Option<Action> {
+        let text = self.input.text().trim().to_owned();
+        self.input.remember(&text);
+        self.input.clear();
+        self.mode = Mode::Normal;
+        if text.is_empty() {
+            self.last_error = Some("an empty prompt is not sent".to_owned());
+            return None;
+        }
+        let key = self.selected_key()?;
+        let command = Json::object(vec![
+            ("command", Json::string("prompt")),
+            ("stream", Json::string(key.as_str())),
+            ("text", Json::string(text)),
+        ]);
+        Some(Action::Request { tag: RequestTag::Prompt(key), command })
+    }
+
+    fn submit_steer(&mut self) -> Option<Action> {
+        let text = self.input.text().trim().to_owned();
+        self.input.remember(&text);
+        self.input.clear();
+        self.mode = Mode::Normal;
+        if text.is_empty() {
+            self.last_error = Some("an empty steering message is not sent".to_owned());
+            return None;
+        }
+        let key = self.selected_key()?;
+        let command = Json::object(vec![
+            ("command", Json::string("steer")),
+            ("stream", Json::string(key.as_str())),
+            ("text", Json::string(text)),
+        ]);
+        Some(Action::Request { tag: RequestTag::Steer(key), command })
+    }
+
     fn handle_input_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Esc => {
                 self.mode = Mode::Normal;
-                self.input_text.clear();
+                self.input.clear();
+                None
+            }
+            KeyCode::Char('c') if ctrl => {
+                if self.input.is_empty() {
+                    Some(Action::Quit)
+                } else {
+                    self.input.clear();
+                    None
+                }
+            }
+            KeyCode::Char('d') if ctrl => {
+                if self.input.is_empty() {
+                    Some(Action::Quit)
+                } else {
+                    self.input.delete_forward();
+                    None
+                }
+            }
+            KeyCode::Char('j') if ctrl => {
+                self.input.insert_char('\n');
+                None
+            }
+            KeyCode::Char('s') if ctrl => self.submit_steer(),
+            KeyCode::Char('a') if ctrl => {
+                self.input.move_line_start();
+                None
+            }
+            KeyCode::Char('e') if ctrl => {
+                self.input.move_line_end();
+                None
+            }
+            KeyCode::Char('b') if ctrl => {
+                self.input.move_left();
+                None
+            }
+            KeyCode::Char('f') if ctrl => {
+                self.input.move_right();
+                None
+            }
+            KeyCode::Char('b') if alt => {
+                self.input.move_word_left();
+                None
+            }
+            KeyCode::Char('f') if alt => {
+                self.input.move_word_right();
+                None
+            }
+            KeyCode::Char('w') if ctrl => {
+                self.input.delete_word_backward();
+                None
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.input.delete_to_line_start();
+                None
+            }
+            KeyCode::Char('k') if ctrl => {
+                self.input.delete_to_line_end();
+                None
+            }
+            KeyCode::Char('y') if ctrl => {
+                self.input.yank();
+                None
+            }
+            KeyCode::Char('d') if alt => {
+                self.input.delete_word_forward();
                 None
             }
             KeyCode::Enter => {
-                if key.modifiers.contains(KeyModifiers::SHIFT) || key.modifiers.contains(KeyModifiers::ALT) {
-                    self.push_input_char('\n');
+                if shift || alt {
+                    self.input.insert_char('\n');
                     return None;
                 }
-                let text = self.input_text.trim().to_owned();
-                self.input_text.clear();
-                self.mode = Mode::Normal;
-                if text.is_empty() {
-                    self.last_error = Some("an empty prompt is not sent".to_owned());
+                if self.input.char_before_cursor() == Some('\\') {
+                    self.input.backspace();
+                    self.input.insert_char('\n');
                     return None;
                 }
-                let key = self.selected_key()?;
-                let command = Json::object(vec![
-                    ("command", Json::string("prompt")),
-                    ("stream", Json::string(key.as_str())),
-                    ("text", Json::string(text)),
-                ]);
-                Some(Action::Request { tag: RequestTag::Prompt(key), command })
-            }
-            KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.push_input_char('\n');
-                None
-            }
-            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let text = self.input_text.trim().to_owned();
-                self.input_text.clear();
-                self.mode = Mode::Normal;
-                if text.is_empty() {
-                    self.last_error = Some("an empty steering message is not sent".to_owned());
-                    return None;
-                }
-                let key = self.selected_key()?;
-                let command = Json::object(vec![
-                    ("command", Json::string("steer")),
-                    ("stream", Json::string(key.as_str())),
-                    ("text", Json::string(text)),
-                ]);
-                Some(Action::Request { tag: RequestTag::Steer(key), command })
+                self.submit_prompt()
             }
             KeyCode::Backspace => {
-                self.input_text.pop();
+                self.input.backspace();
                 None
             }
-            KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.push_input_char(ch);
+            KeyCode::Delete => {
+                self.input.delete_forward();
+                None
+            }
+            KeyCode::Left => {
+                self.input.move_left();
+                None
+            }
+            KeyCode::Right => {
+                self.input.move_right();
+                None
+            }
+            KeyCode::Home => {
+                self.input.move_line_start();
+                None
+            }
+            KeyCode::End => {
+                self.input.move_line_end();
+                None
+            }
+            KeyCode::Up => {
+                if self.input.move_up() {
+                    return None;
+                }
+                if self.input.is_empty() || self.input.is_browsing_history() || self.input.line_col() == 0 {
+                    self.input.history_previous();
+                } else {
+                    self.input.move_line_start();
+                }
+                None
+            }
+            KeyCode::Down => {
+                if self.input.move_down() {
+                    return None;
+                }
+                if self.input.is_browsing_history() {
+                    self.input.history_next();
+                } else {
+                    self.input.move_line_end();
+                }
+                None
+            }
+            KeyCode::Char(ch) if !ctrl => {
+                self.input.insert_char(ch);
                 None
             }
             _ => None,
@@ -867,7 +1351,7 @@ impl TuiApp {
                     return None;
                 }
                 self.mode = Mode::Input;
-                self.input_text.clear();
+                self.input.clear();
                 None
             }
             KeyCode::Char('x') => self.abort_action(),
@@ -1213,23 +1697,22 @@ impl TuiApp {
         let lines = match self.mode {
             Mode::Input => {
                 let wrap_width = usize::from(area.width.saturating_sub(2)).max(1);
-                let rows = wrap_input_text(&self.input_text, wrap_width);
+                let (rows, cursor_row) = wrapped_input_display(&self.input.text(), self.input.cursor, wrap_width);
                 let visible = usize::from(area.height.saturating_sub(1)).max(1);
-                let start = rows.len().saturating_sub(visible);
+                let visible = visible.min(rows.len()).max(1);
+                let start =
+                    if cursor_row >= visible { cursor_row.saturating_add(1).saturating_sub(visible) } else { 0 };
+                let start = start.min(rows.len().saturating_sub(visible));
                 let mut lines = Vec::with_capacity(visible.saturating_add(1));
-                for (offset, row) in rows.iter().skip(start).enumerate() {
+                for (offset, row) in rows.iter().skip(start).take(visible).enumerate() {
                     let index = start.saturating_add(offset);
                     let prefix = if index == 0 { "> " } else { "  " };
-                    let mut text = row.clone();
-                    if index.saturating_add(1) == rows.len() {
-                        text.push('_');
-                    }
                     lines.push(Line::from(vec![
                         Span::styled(
                             prefix.to_owned(),
                             Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(text, Style::default().fg(self.palette.text)),
+                        Span::styled(row.clone(), Style::default().fg(self.palette.text)),
                     ]));
                 }
                 let busy = self
@@ -1237,9 +1720,9 @@ impl TuiApp {
                     .get(self.selected)
                     .is_some_and(|view| matches!(view.status, Status::Working | Status::WaitingForPermission));
                 let hint = if busy {
-                    "stream busy · Enter queues prompt · Shift+Enter/Ctrl+J newline · Ctrl+S steers now · Esc cancel"
+                    "stream busy · Enter queues prompt · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steers now · Esc cancel"
                 } else {
-                    "Enter send · Shift+Enter/Ctrl+J newline · Ctrl+S steer · Esc cancel"
+                    "Enter send · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steer · Esc cancel"
                 };
                 lines.push(Line::styled(hint, Style::default().fg(self.palette.muted)));
                 lines
@@ -1545,33 +2028,44 @@ fn picker_window(cursor: usize, total: usize, visible: usize) -> (usize, usize) 
     (start, start.saturating_add(visible).min(total))
 }
 
-fn wrap_input_text(text: &str, width: usize) -> Vec<String> {
+/// Wraps the editor text for display and returns the rows plus the row holding the cursor marker.
+fn wrapped_input_display(text: &str, cursor: usize, width: usize) -> (Vec<String>, usize) {
     let width = width.max(1);
-    let mut rows = Vec::new();
-    if text.is_empty() {
-        return vec![String::new()];
-    }
-    for logical in text.split('\n') {
-        if logical.is_empty() {
-            rows.push(String::new());
+    let mut chars: Vec<char> = text.chars().collect();
+    let cursor = cursor.min(chars.len());
+    chars.insert(cursor, '_');
+    let mut rows: Vec<String> = Vec::new();
+    let mut cursor_row = 0usize;
+    let mut row = String::new();
+    let mut cells = 0usize;
+    let mut index = 0usize;
+    while let Some(ch) = chars.get(index).copied() {
+        if ch == '\n' {
+            rows.push(std::mem::take(&mut row));
+            cells = 0;
+            index = index.saturating_add(1);
+            if index >= chars.len() {
+                rows.push(String::new());
+                break;
+            }
             continue;
         }
-        let mut row = String::new();
-        let mut cells = 0usize;
-        for ch in logical.chars() {
-            if cells >= width {
-                rows.push(std::mem::take(&mut row));
-                cells = 0;
-            }
-            row.push(ch);
-            cells = cells.saturating_add(1);
+        if cells >= width {
+            rows.push(std::mem::take(&mut row));
+            cells = 0;
         }
+        if index == cursor {
+            cursor_row = rows.len();
+        }
+        row.push(ch);
+        cells = cells.saturating_add(1);
+        index = index.saturating_add(1);
+    }
+    if rows.is_empty() || !row.is_empty() {
         rows.push(row);
     }
-    if rows.is_empty() {
-        rows.push(String::new());
-    }
-    rows
+    let last_row = rows.len().saturating_sub(1);
+    (rows, cursor_row.min(last_row))
 }
 
 fn format_model(model: &ModelChoice) -> String {
@@ -2375,11 +2869,11 @@ mod tests {
         let _ = app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
         let _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
         let _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
-        assert_eq!(app.input_text, "\n\n\n", "Ctrl+J, Shift+Enter and Alt+Enter insert newlines without sending");
-        app.input_text.clear();
+        assert_eq!(app.input.text(), "\n\n\n", "Ctrl+J, Shift+Enter and Alt+Enter insert newlines without sending");
+        app.input.clear();
         app.apply_paste("line one\r\nline two");
-        assert_eq!(app.input_text, "line one\nline two", "paste keeps line breaks and normalises CRLF");
-        app.input_text = format!("{}\nlast-visible-line", "x".repeat(120));
+        assert_eq!(app.input.text(), "line one\nline two", "paste keeps line breaks and normalises CRLF");
+        app.input.set_text(&format!("{}\nlast-visible-line", "x".repeat(120)));
         let height = app.input_height(40, 20);
         assert!(height > 3 && height <= 9, "input box grows with wrapped rows up to a cap: {height}");
         let snap = snapshot(&app, 40, 20)?;
@@ -2394,8 +2888,73 @@ mod tests {
             }
             other => return Err(format!("expected a prompt request, got {other:?}").into()),
         }
-        assert_eq!(wrap_input_text("abcdef\nx", 3), vec!["abc", "def", "x"]);
-        assert_eq!(wrap_input_text("a\n", 5), vec!["a", ""]);
+        let (rows, row) = wrapped_input_display("abcdef\nx", 7, 3);
+        assert_eq!(rows, vec!["abc", "def", "_x"]);
+        assert_eq!(row, 2, "the marker row follows the cursor");
+        let (rows, row) = wrapped_input_display("", 0, 5);
+        assert_eq!(rows, vec!["_"]);
+        assert_eq!(row, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn input_editor_moves_edits_and_browses_history() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams = vec![StreamView {
+            key: dev,
+            workdir: PathBuf::from("/tmp/dev"),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+        }];
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("one two");
+        let _ = press(&mut app, KeyCode::Home);
+        let _ = press(&mut app, KeyCode::Right);
+        let _ = press(&mut app, KeyCode::Right);
+        let _ = press(&mut app, KeyCode::Delete);
+        assert_eq!(app.input.text(), "on two", "Delete removes the character at the cursor");
+        let _ = press(&mut app, KeyCode::End);
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(app.input.text(), "on ", "Ctrl+W deletes the word before the cursor");
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+        assert_eq!(app.input.text(), "on two", "Ctrl+Y yanks the deleted word back");
+        app.input.set_text("abc\\");
+        let action = press(&mut app, KeyCode::Enter);
+        assert!(action.is_none(), "backslash-enter inserts a newline instead of submitting");
+        assert_eq!(app.input.text(), "abc\n");
+        assert_eq!(app.mode, Mode::Input, "backslash-enter keeps the editor open");
+        app.input.clear();
+        app.input.insert_text("line1");
+        let _ = press(&mut app, KeyCode::Enter);
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("line2");
+        let _ = press(&mut app, KeyCode::Enter);
+        let _ = press(&mut app, KeyCode::Char('i'));
+        let _ = press(&mut app, KeyCode::Up);
+        assert_eq!(app.input.text(), "line2", "Up recalls the most recent prompt");
+        let _ = press(&mut app, KeyCode::Up);
+        assert_eq!(app.input.text(), "line1", "Up again recalls the older prompt");
+        let _ = press(&mut app, KeyCode::Down);
+        assert_eq!(app.input.text(), "line2");
+        let _ = press(&mut app, KeyCode::Down);
+        assert_eq!(app.input.text(), "", "Down past the newest prompt restores the draft");
+        app.input.set_text("multi\nline");
+        let _ = press(&mut app, KeyCode::Up);
+        assert_eq!(app.input.line_col(), 4, "Up moves within a multi-line prompt instead of history");
+        let action = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(action.is_none(), "Ctrl+C clears a non-empty editor before quitting");
+        assert!(app.input.is_empty());
+        let action = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_eq!(action, Some(Action::Quit), "Ctrl+C on an empty editor quits");
+        let action = app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert_eq!(action, Some(Action::Quit), "Ctrl+D on an empty editor quits");
         Ok(())
     }
 

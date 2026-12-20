@@ -27,6 +27,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - The `orch tui` banner now reports send outcomes: a prompt sent to a busy stream is queued until
   the turn ends (with `Ctrl+S` to steer and `x` to abort), and steer/abort results are confirmed
   (X4).
+- The `orch tui` prompt editor behaves like pi's: a movable cursor, line/word editing, kill and
+  yank, multi-line `Up`/`Down`, prompt history with draft restore, backslash-Enter newline, and
+  `Ctrl+C` clear-then-quit / `Ctrl+D` exit on an empty editor (X5).
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.

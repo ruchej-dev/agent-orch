@@ -20,7 +20,29 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X5** TUI prompt input gets a pi-like editor with cursor, editing and history
+  Why: The prompt input only appends and deletes at the end: the cursor cannot move, edit words
+   or lines, or browse previous prompts, unlike pi's editor.
+  Shape: Give the TUI input a real editor state with a cursor, line and word movement,
+   delete/backspace/delete-word/kill-to-line/yank, home/end, multi-line up/down and prompt
+   history on up/down at the boundaries, plus Ctrl+C clear/quit and Ctrl+D exit/delete; keep
+   the existing wrapped multi-line render and keep the cursor row visible.
+  Done: The input supports cursor movement, word/line deletion, yank, multi-line navigation,
+   prompt history with draft restore, Ctrl+C/Ctrl+D behavior and backslash-Enter newline; tests
+   cover editing, history and rendering, README and man page list the keys.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+
 ## Bugs
+- `[ ]` **X6** TUI transcript wraps long log lines instead of clipping them
+  Why: The transcript pane renders each log line as one unwrapped row, so long agent messages,
+   tool results and commands are cut off at the pane edge and cannot be read in full.
+  Shape: Wrap transcript lines to the pane width, keep scroll and image click hitboxes aligned
+   with the wrapped rows, and let long messages, tool output and terminal command output be
+   read across multiple rows.
+  Done: The transcript wraps every line to the pane width, scrolling counts wrapped rows, image
+   hitboxes stay on the right row, long text is fully readable in snapshots, and docs note the
+   wrapped log pane.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1`
 
 ## Next
 

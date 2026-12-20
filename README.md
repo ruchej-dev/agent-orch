@@ -110,10 +110,14 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `Tab` — cycle focus: streams / log / permissions; the focused pane has a bright yellow bold
   border and a `* ` title marker (`* Streams`, `* Stream ... — transcript`, `* Permissions (N)`)
 - `j` / `k` — move in the focused list, or scroll the log
-- `i` or `Enter` — prompt input: the box wraps and grows with multi-line text; `Enter` sends,
-  `Shift+Enter` / `Alt+Enter` / `Ctrl+J` inserts a newline, `Ctrl+S` steers, `Esc` cancels. When the
-  selected stream is busy, `Enter` queues the prompt until the turn ends and the banner says so;
-  `Ctrl+S` delivers a message to the running turn and `x` aborts it
+- `i` or `Enter` — prompt input: the box wraps and grows with multi-line text and has a real
+  cursor. `Enter` sends, `Shift+Enter` / `Alt+Enter` / `Ctrl+J` (or a trailing `\` before `Enter`)
+  inserts a newline, `Ctrl+S` steers, `Esc` cancels. Edit with arrows/`Home`/`End` (or
+  `Ctrl+A`/`Ctrl+E`/`Ctrl+B`/`Ctrl+F`), `Backspace`/`Delete`, `Ctrl+W` / `Alt+D` for words,
+  `Ctrl+U`/`Ctrl+K` for lines and `Ctrl+Y` to yank; `Up`/`Down` move lines and browse prompt
+  history, `Ctrl+C` clears then quits, `Ctrl+D` exits an empty editor. When the selected stream is
+  busy, `Enter` queues the prompt until the turn ends and the banner says so; `Ctrl+S` delivers a
+  message to the running turn and `x` aborts it
 - `x` — abort the selected stream's turn
 - `m` — open model picker: `j`/`k` or `PgUp`/`PgDn` scroll the list (the title shows the
   cursor position), `Home`/`End` jump, `Enter` switches

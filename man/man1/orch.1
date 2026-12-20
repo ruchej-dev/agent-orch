@@ -305,10 +305,13 @@ Cycle focus between streams, log and permissions.
 Move in the focused list; when the log is focused, scroll it.
 .TP
 .B i / Enter
-Open the prompt input: it wraps and grows with multi-line text.  Enter sends a prompt,
-Shift+Enter, Alt+Enter or Ctrl+J inserts a newline, Ctrl+S sends a steer, Esc cancels.  A prompt
-sent while the stream is busy is queued until the running turn ends and the banner says so;
-steer with Ctrl+S or abort with x to affect the current turn.
+Open the prompt input: it wraps and grows with multi-line text and has a cursor.  Enter sends a
+prompt, Shift+Enter, Alt+Enter, Ctrl+J or a trailing backslash before Enter inserts a newline,
+Ctrl+S sends a steer, Esc cancels.  Arrows, Home/End (Ctrl+A/Ctrl+E/Ctrl+B/Ctrl+F) move the
+cursor; Backspace/Delete, Ctrl+W/Alt+D, Ctrl+U/Ctrl+K and Ctrl+Y edit words and lines; Up/Down
+move between lines and browse prompt history; Ctrl+C clears then quits and Ctrl+D exits an empty
+editor.  A prompt sent while the stream is busy is queued until the running turn ends and the
+banner says so; steer with Ctrl+S or abort with x to affect the current turn.
 .TP
 .B x
 Abort the selected stream's turn.
