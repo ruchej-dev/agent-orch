@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=D1 state=doing base=cd6587d updated=2026-12-20
+STATE: milestone=M1 phase=A task=B1 state=idle base=92eb3ac updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,8 +12,8 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-D1 is next: The chief agent watches all streams through supervisor commands exposed as MCP tools,
-read-only first, and acts only after confirmation
+B1 is next: orch tui is the terminal console: streams on one side, the selected stream's log and
+chat, the permission inbox and the model switch
 
 ## Index
 

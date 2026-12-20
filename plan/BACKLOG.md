@@ -19,19 +19,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **D1** The chief agent watches all streams through supervisor commands exposed as MCP tools, read-only first, and acts only after confirmation
-  Why: The owner's end goal: a chief agent that follows the process, the queue and the helpers
-   while never having a private path into a stream.
-  Shape: Add an MCP surface over the supervisor client with list_streams, get_stream_status,
-   get_stream_log and answer_permission/send_prompt (the latter two only with a confirmation
-   step); a config entry launches the chief agent as an ordinary stream through a backend; its
-   tools map one-to-one to socket commands; every action it takes appears in the journal with
-   who answered.
-  Done: A scripted chief agent drives a fake supervisor through list_streams and
-   get_stream_status and explains the board; send_prompt and answer_permission are refused
-   without confirmation and pass with it, with one journal record; the chief agent uses no path
-   except the socket API; cargo test and cargo xtask plan are green.
-  `files: crates,app/src/main.rs,PROJECT.md`
 - `[ ]` **B1** orch tui is the terminal console: streams on one side, the selected stream's log and chat, the permission inbox and the model switch
   Why: The owner's window: one place to watch every agent, talk to each and answer every
    request instead of switching terminals.
@@ -69,6 +56,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Next
 
 ## Done
+- `[x]` **D1** The chief agent watches all streams through supervisor commands exposed as MCP tools, read-only first, and acts only after confirmation
+  Why: The owner's end goal: a chief agent that follows the process, the queue and the helpers
+   while never having a private path into a stream.
+  Shape: Add an MCP surface over the supervisor client with list_streams, get_stream_status,
+   get_stream_log and answer_permission/send_prompt (the latter two only with a confirmation
+   step); a config entry launches the chief agent as an ordinary stream through a backend; its
+   tools map one-to-one to socket commands; every action it takes appears in the journal with
+   who answered.
+  Done: A scripted chief agent drives a fake supervisor through list_streams and
+   get_stream_status and explains the board; send_prompt and answer_permission are refused
+   without confirmation and pass with it, with one journal record; the chief agent uses no path
+   except the socket API; cargo test and cargo xtask plan are green.
+  `files: crates,app/src/main.rs,PROJECT.md` — `92eb3ac`
+
 - `[x]` **C1** A stream's model and provider are its config profile: any backend model can be chosen per stream, switched at run time
   Why: The owner has one provider today and wants any model or provider later without code
    changes.
