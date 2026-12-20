@@ -20,6 +20,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **B6** Use truecolor RGB palette and color transcript prefixes
+  Why: The kitty theme maps ANSI colors 0-15 to muted pastels so the console looks monochrome,
+   and transcript prefixes all read alike.
+  Shape: Use explicit truecolor RGB colors for statuses, cards, borders, banners, inbox, picker
+   and popup; color each transcript prefix (agent, tool call, tool result ok/error, permission,
+   failed, exited, started) its own bright RGB color with the rest of the line in readable
+   light text.
+  Done: The TUI uses RGB colors independent of the terminal's ANSI palette; transcript prefixes
+   have distinct colors and separate spans; style and snapshot tests pin the RGB colors and
+   prefix text; README explains the truecolor palette; cargo test and cargo xtask plan are
+   green.
+  `files: app/src,README.md`
+
 ## Bugs
 
 ## Next
