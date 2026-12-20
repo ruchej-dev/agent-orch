@@ -128,7 +128,8 @@ impl AgentBackend for PiRpc {
             child.wait().ok().and_then(|status| status.code())
         });
         let detail = format!("pi rpc pid {pid}");
-        let mut session = PiSession::start(Box::new(stdout), Box::new(stdin), events, detail, wait_exit)?;
+        let mut session =
+            PiSession::start(Box::new(stdout), Box::new(stdin), events, detail, wait_exit, spec.workdir.clone())?;
         let state = session.query_state();
         session.session_id = state.session_id;
         if state.context_window.is_some() {
@@ -156,6 +157,8 @@ struct PiThreadState {
     pending: Pending,
     context_window: Arc<Mutex<Option<u64>>>,
     auto_compact: Arc<Mutex<Option<bool>>>,
+    tool_paths: Arc<Mutex<HashMap<String, String>>>,
+    workdir: PathBuf,
 }
 
 struct PiSession {
@@ -180,6 +183,7 @@ impl PiSession {
         events: Arc<dyn EventSink>,
         detail: String,
         wait_exit: ExitWaiter,
+        workdir: PathBuf,
     ) -> Result<Self, BackendError> {
         let writer: Writer = Arc::new(Mutex::new(Some(writer)));
         let dialogs: Dialogs = Arc::new(Mutex::new(HashMap::new()));
@@ -187,6 +191,8 @@ impl PiSession {
             pending: Arc::new(Mutex::new(HashMap::new())),
             context_window: Arc::new(Mutex::new(None)),
             auto_compact: Arc::new(Mutex::new(None)),
+            tool_paths: Arc::new(Mutex::new(HashMap::new())),
+            workdir,
         };
         let next_id = Arc::new(AtomicU64::new(0));
         let thread_writer = Arc::clone(&writer);
@@ -579,9 +585,7 @@ fn run_reader<R: Read>(
                         continue;
                     }
                 }
-                let context = *lock(&state.context_window);
-                let auto = *lock(&state.auto_compact);
-                for event in handle_record(&line, writer, dialogs, context, auto) {
+                for event in handle_record(&line, writer, dialogs, state) {
                     events.emit(event);
                 }
             }
@@ -597,13 +601,7 @@ fn run_reader<R: Read>(
     events.emit(AgentEvent::Exited { code });
 }
 
-fn handle_record(
-    line: &str,
-    writer: &Writer,
-    dialogs: &Dialogs,
-    context_window: Option<u64>,
-    auto_compact: Option<bool>,
-) -> Vec<AgentEvent> {
+fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs, state: &PiThreadState) -> Vec<AgentEvent> {
     let record = match Json::parse(line) {
         Ok(record) => record,
         Err(error) => {
@@ -623,17 +621,33 @@ fn handle_record(
                 Vec::new()
             }
         }
-        "message_end" => handle_message_end(&record, context_window, auto_compact),
+        "message_end" => {
+            let context = *lock(&state.context_window);
+            let auto = *lock(&state.auto_compact);
+            handle_message_end(&record, context, auto)
+        }
         "tool_execution_start" => {
             let name = record.get("toolName").and_then(Json::as_str).unwrap_or("tool");
             let summary = tool_call_summary(record.get("args"));
+            if let (Some(id), Some(path)) =
+                (record.get("toolCallId").and_then(Json::as_str), tool_path_from_args(record.get("args")))
+            {
+                lock(&state.tool_paths).insert(id.to_owned(), resolve_tool_path(&state.workdir, &path));
+            }
             vec![AgentEvent::ToolCall { name: name.to_owned(), summary }]
         }
         "tool_execution_end" => {
             let name = record.get("toolName").and_then(Json::as_str).unwrap_or("tool");
             let ok = !record.get("isError").and_then(Json::as_bool).unwrap_or(false);
             let summary = tool_result_summary(record.get("result"));
-            vec![AgentEvent::ToolResult { name: name.to_owned(), ok, summary }]
+            let path =
+                record.get("toolCallId").and_then(Json::as_str).and_then(|id| lock(&state.tool_paths).remove(id));
+            let has_image = result_has_image(record.get("result"));
+            let mut events = vec![AgentEvent::ToolResult { name: name.to_owned(), ok, summary }];
+            if has_image && let Some(path) = path {
+                events.push(AgentEvent::Image { path });
+            }
+            events
         }
         "agent_settled" => vec![AgentEvent::TurnEnded],
         "extension_ui_request" => handle_dialog(&record, writer, dialogs),
@@ -797,6 +811,29 @@ fn handle_dialog(record: &Json, writer: &Writer, dialogs: &Dialogs) -> Vec<Agent
     vec![AgentEvent::Permission(PermissionRequest { id: id.to_owned(), title, detail, options })]
 }
 
+fn tool_path_from_args(args: Option<&Json>) -> Option<String> {
+    let args = args?;
+    for field in ["path", "file_path", "filePath"] {
+        if let Some(path) = args.get(field).and_then(Json::as_str).filter(|text| !text.is_empty()) {
+            return Some(path.to_owned());
+        }
+    }
+    None
+}
+
+fn resolve_tool_path(workdir: &Path, raw: &str) -> String {
+    let path = PathBuf::from(raw);
+    let resolved = if path.is_absolute() { path } else { workdir.join(path) };
+    std::fs::canonicalize(&resolved).unwrap_or(resolved).to_string_lossy().into_owned()
+}
+
+fn result_has_image(result: Option<&Json>) -> bool {
+    result
+        .and_then(|result| result.get("content"))
+        .and_then(Json::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.get("type").and_then(Json::as_str) == Some("image")))
+}
+
 fn tool_call_summary(args: Option<&Json>) -> String {
     let Some(args) = args else {
         return String::new();
@@ -829,6 +866,9 @@ fn tool_result_summary(result: Option<&Json>) -> String {
                     .collect();
                 if !texts.is_empty() {
                     return truncate(&texts.join("\n"), 160);
+                }
+                if items.iter().any(|item| item.get("type").and_then(Json::as_str) == Some("image")) {
+                    return "[image]".to_owned();
                 }
             }
             Json::String(text) => return truncate(text, 160),
@@ -933,6 +973,7 @@ mod tests {
                 Arc::new(ChannelSink(event_tx)),
                 "pi rpc fixture".to_owned(),
                 Box::new(|| Some(7)),
+                std::env::temp_dir(),
             )
             .expect("test session starts");
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1340,6 +1381,33 @@ mod tests {
         );
         assert_eq!(parse_cost_micros(Json::parse("1.000001").ok().as_ref()), 1_000_001);
         assert_eq!(parse_cost_micros(Json::parse("0").ok().as_ref()), 0);
+    }
+
+    #[test]
+    fn an_image_tool_result_emits_the_path_from_its_call() {
+        let harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        harness.feed(
+            "{\"type\":\"tool_execution_start\",\"toolCallId\":\"call_9\",\"toolName\":\"read\",\"args\":{\"path\":\"shot.png\"}}\n",
+        );
+        assert_eq!(
+            harness.next_event(),
+            AgentEvent::ToolCall { name: "read".to_owned(), summary: "shot.png".to_owned() }
+        );
+        harness.feed(
+            "{\"type\":\"tool_execution_end\",\"toolCallId\":\"call_9\",\"toolName\":\"read\",\"result\":{\"content\":[{\"type\":\"image\",\"data\":\"AAAA\",\"mimeType\":\"image/png\"}]},\"isError\":false}\n",
+        );
+        assert_eq!(
+            harness.next_event(),
+            AgentEvent::ToolResult { name: "read".to_owned(), ok: true, summary: "[image]".to_owned() }
+        );
+        match harness.next_event() {
+            AgentEvent::Image { path } => {
+                assert!(path.ends_with("shot.png"), "the path is resolved from the call args: {path}");
+                assert!(!path.contains("AAAA"), "raw image data is never in the event: {path}");
+            }
+            other => panic!("expected Image, got {other:?}"),
+        }
     }
 
     #[test]

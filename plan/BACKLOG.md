@@ -20,6 +20,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **C7** Show image paths in the log and open them on click
+  Why: When an agent reads an image, pi shows the image attachment; the Orch console drops the
+   image block and the owner cannot tell which image was read or open it.
+  Shape: Add AgentEvent::Image { path } from pi tool_execution_end image results using the path
+   from the matching tool_execution_start args; show a highlighted image path line in the TUI
+   transcript, enable mouse capture and open the path with xdg-open when clicked; keep raw
+   image data out of events/logs.
+  Done: pi image tool results emit an Image event with the resolved absolute path and a safe
+   summary; protocol, logs and TUI show the image path line highlighted; clicking the path
+   opens it with the system opener; tests cover pi path extraction, protocol round-trip, TUI
+   hitbox click and snapshot line; cargo test and cargo xtask plan are green.
+  `files: crates,app/src`
+
 ## Bugs
 
 ## Next

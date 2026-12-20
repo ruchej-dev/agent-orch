@@ -6,15 +6,20 @@
 //! connection and pushes supervisor events into the UI loop; a second client connection sends
 //! commands, so closing the console leaves every agent running and reopening it reloads the board.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
+    MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
 use orch_core::json::Json;
@@ -54,6 +59,7 @@ const COLOR_FAILED: Color = Color::Rgb(255, 80, 90);
 const COLOR_SELECTED_BG: Color = Color::Rgb(36, 62, 78);
 const COLOR_FOCUS_BORDER: Color = Color::Rgb(255, 210, 65);
 const COLOR_UNFOCUSED_BORDER: Color = Color::Rgb(80, 92, 84);
+const COLOR_IMAGE: Color = Color::Rgb(255, 150, 230);
 
 #[derive(Clone, Debug)]
 struct Palette {
@@ -75,6 +81,7 @@ struct Palette {
     tool_call: Color,
     tool_ok: Color,
     tool_err: Color,
+    image: Color,
     permission: Color,
     failed: Color,
     selected_bg: Color,
@@ -103,6 +110,7 @@ impl Palette {
             tool_call: COLOR_TOOL_CALL,
             tool_ok: COLOR_TOOL_OK,
             tool_err: COLOR_TOOL_ERR,
+            image: COLOR_IMAGE,
             permission: COLOR_PERMISSION,
             failed: COLOR_FAILED,
             selected_bg: COLOR_SELECTED_BG,
@@ -131,6 +139,7 @@ impl Palette {
             tool_call: Color::Cyan,
             tool_ok: Color::Yellow,
             tool_err: Color::Red,
+            image: Color::Magenta,
             permission: Color::Yellow,
             failed: Color::Red,
             selected_bg: Color::Blue,
@@ -184,6 +193,13 @@ impl Palette {
             )],
             AgentEvent::TurnEnded => vec![Line::styled("— turn ended —", Style::default().fg(self.muted))],
             AgentEvent::Usage(_) => Vec::new(),
+            AgentEvent::Image { path } => vec![Line::from(vec![
+                Span::styled(
+                    "image: ".to_owned(),
+                    Style::default().fg(self.image).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+                ),
+                Span::styled(path.clone(), Style::default().fg(self.image).add_modifier(Modifier::UNDERLINED)),
+            ])],
             AgentEvent::Failed { message } => {
                 vec![prefixed("failed: ".to_owned(), self.failed, message.clone(), self.text)]
             }
@@ -276,6 +292,7 @@ pub struct TuiApp {
     last_error: Option<String>,
     refresh_needed: bool,
     palette: Palette,
+    image_hits: RefCell<Vec<(Rect, String)>>,
 }
 
 impl TuiApp {
@@ -297,6 +314,7 @@ impl TuiApp {
             last_error: None,
             refresh_needed: false,
             palette: Palette::truecolor(),
+            image_hits: RefCell::new(Vec::new()),
         }
     }
 
@@ -823,6 +841,7 @@ impl TuiApp {
 
     /// Draws the whole console into `frame`.
     pub fn render(&self, frame: &mut Frame) {
+        self.image_hits.borrow_mut().clear();
         let area = frame.area();
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -930,7 +949,20 @@ impl TuiApp {
         let visible = usize::from(area.height).saturating_sub(3).max(1);
         let end = lines.len().saturating_sub(self.scroll.min(lines.len()));
         let start = end.saturating_sub(visible);
-        let shown: Vec<Line> = lines.get(start..end).map(<[Line]>::to_vec).unwrap_or_default();
+        let entries = lines.get(start..end).map(<[(Line, Option<String>)]>::to_vec).unwrap_or_default();
+        let inner_x = area.x.saturating_add(1);
+        let inner_y = area.y.saturating_add(1);
+        let inner_width = area.width.saturating_sub(2);
+        let bottom = area.y.saturating_add(area.height).saturating_sub(1);
+        for (row, (_, image)) in entries.iter().enumerate() {
+            if let (Some(path), Ok(offset)) = (image, u16::try_from(row))
+                && let Some(y) = inner_y.checked_add(offset)
+                && y < bottom
+            {
+                self.image_hits.borrow_mut().push((Rect::new(inner_x, y, inner_width, 1), path.clone()));
+            }
+        }
+        let shown: Vec<Line> = entries.into_iter().map(|(line, _)| line).collect();
         let title = match &view.label {
             Some(label) => format!("Stream `{}` ({label}) — transcript", view.key),
             None => format!("Stream `{}` — transcript", view.key),
@@ -1152,15 +1184,35 @@ impl TuiApp {
         frame.render_widget(list, popup);
     }
 
-    fn transcript_lines(&self, key: &StreamKey) -> Vec<Line<'static>> {
+    fn transcript_lines(&self, key: &StreamKey) -> Vec<(Line<'static>, Option<String>)> {
         let mut lines = Vec::new();
         let Some(events) = self.logs.get(key) else {
             return lines;
         };
         for logged in events {
-            lines.extend(self.palette.event_lines(&logged.event));
+            let image_path = match &logged.event {
+                AgentEvent::Image { path } => Some(path.clone()),
+                _ => None,
+            };
+            for line in self.palette.event_lines(&logged.event) {
+                lines.push((line, image_path.clone()));
+            }
         }
         lines
+    }
+
+    /// Returns the image path under a terminal cell when that cell is an image line.
+    pub fn click_at(&self, column: u16, row: u16) -> Option<String> {
+        self.image_hits
+            .borrow()
+            .iter()
+            .find(|(rect, _)| {
+                column >= rect.x
+                    && column < rect.x.saturating_add(rect.width)
+                    && row >= rect.y
+                    && row < rect.y.saturating_add(rect.height)
+            })
+            .map(|(_, path)| path.clone())
     }
 }
 
@@ -1257,6 +1309,7 @@ fn event_summary(event: &AgentEvent) -> String {
         AgentEvent::Permission(request) => format!("permission {}: {}", request.id, request.title),
         AgentEvent::TurnEnded => "turn ended".to_owned(),
         AgentEvent::Usage(_) => "usage updated".to_owned(),
+        AgentEvent::Image { path } => format!("image: {path}"),
         AgentEvent::Failed { message } => format!("failed: {message}"),
         AgentEvent::Exited { code } => match code {
             Some(code) => format!("exited ({code})"),
@@ -1303,7 +1356,7 @@ pub fn run(socket: PathBuf, system_colors: bool) -> Result<(), String> {
     let result = run_inner(socket, system_colors);
     let _ = disable_raw_mode();
     let mut stdout = std::io::stdout();
-    let _ = execute!(stdout, LeaveAlternateScreen, crossterm::cursor::Show);
+    let _ = execute!(stdout, DisableMouseCapture, LeaveAlternateScreen, crossterm::cursor::Show);
     let _ = stdout.flush();
     result
 }
@@ -1311,7 +1364,7 @@ pub fn run(socket: PathBuf, system_colors: bool) -> Result<(), String> {
 fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
     enable_raw_mode().map_err(|error| format!("cannot put the terminal in raw mode: {error}"))?;
     let mut stdout = std::io::stdout();
-    if let Err(error) = execute!(stdout, EnterAlternateScreen, crossterm::cursor::Hide) {
+    if let Err(error) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture, crossterm::cursor::Hide) {
         let _ = disable_raw_mode();
         return Err(format!("cannot open the alternate screen: {error}"));
     }
@@ -1343,16 +1396,42 @@ fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
             refresh_from_supervisor(&mut app, &mut client, &socket);
         }
         terminal.draw(|frame| app.render(frame)).map_err(|error| format!("cannot draw the console: {error}"))?;
-        if event::poll(Duration::from_millis(50)).map_err(|error| format!("cannot poll the terminal: {error}"))?
-            && let Event::Key(key) = event::read().map_err(|error| format!("cannot read a key: {error}"))?
-            && key.kind == KeyEventKind::Press
-            && let Some(action) = app.handle_key(key)
-            && let Some(true) = dispatch_action(action, &mut app, &mut client, &socket)
-        {
-            stop.store(true, Ordering::Relaxed);
-            break;
+        if event::poll(Duration::from_millis(50)).map_err(|error| format!("cannot poll the terminal: {error}"))? {
+            match event::read().map_err(|error| format!("cannot read a terminal event: {error}"))? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    if let Some(action) = app.handle_key(key)
+                        && let Some(true) = dispatch_action(action, &mut app, &mut client, &socket)
+                    {
+                        stop.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some(path) = app.click_at(mouse.column, mouse.row)
+                        && let Err(error) = open_image(&path)
+                    {
+                        app.last_error = Some(error);
+                    }
+                }
+                _ => {}
+            }
         }
     }
+    Ok(())
+}
+
+fn open_image(path: &str) -> Result<(), String> {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let mut child = std::process::Command::new(opener)
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("cannot open image `{path}` with `{opener}`: {error}"))?;
+    let _ = std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }
 
@@ -1686,6 +1765,20 @@ mod tests {
             metrics.contains("↑1.0k ↓2.0k R9.0k CH90.0% $0.389 50.0%/1.0M (auto)"),
             "metrics line shows tokens, cache, cost and context: {metrics}"
         );
+
+        // An image event renders a highlighted path line and records a click hitbox.
+        let image_path = "/tmp/orch-shot.png".to_owned();
+        assert!(control.emit(&dev, AgentEvent::Image { path: image_path.clone() }));
+        drain_until(&mut event_client, &mut app, |app| {
+            app.logs.get(&dev).is_some_and(|events| {
+                events.iter().any(|logged| logged.event == AgentEvent::Image { path: image_path.clone() })
+            })
+        })?;
+        let image_snap = snapshot(&app, 100, 30)?;
+        assert!(image_snap.contains("image: /tmp/orch-shot.png"), "image path line is shown: {image_snap}");
+        let hit = app.image_hits.borrow().first().cloned().ok_or("image line has a click hitbox")?;
+        assert_eq!(app.click_at(hit.0.x.saturating_add(1), hit.0.y).as_deref(), Some(image_path.as_str()));
+        assert_eq!(app.click_at(0, 0), None, "non-image cells do not open anything");
 
         // A permission request lands in the inbox and one keypress answers it.
         assert!(control.emit(

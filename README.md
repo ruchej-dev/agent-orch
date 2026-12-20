@@ -131,7 +131,9 @@ too. When a permission request is
 waiting, a centered `Permission Required` popup shows the stream, request id, full question and
 multiline detail, the numbered options (`[1] ...`, `[2] ...`) and the answer keys (`a` allow once,
 `f` for the session, `d` deny, `1..9` any offered option); the top banner also turns yellow with
-the key hint. A red banner says `supervisor unavailable — reconnecting…` while `orch serve` is
+the key hint. When an agent reads an image, the transcript shows a highlighted `image: <absolute path>` line
+(the raw image bytes stay out of the log); clicking that path opens it with `xdg-open` (or `open`
+on macOS). A red banner says `supervisor unavailable — reconnecting…` while `orch serve` is
 absent and disappears when the console reconnects and reloads the board.
 
 ## Chief agent over MCP

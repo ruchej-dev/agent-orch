@@ -511,6 +511,7 @@ fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
             usage.cost_micros / 1_000_000,
             (usage.cost_micros % 1_000_000) / 1000
         ),
+        AgentEvent::Image { path } => println!("{key}: image: {path}"),
         AgentEvent::Failed { message } => println!("{key}: failed: {message}"),
         AgentEvent::Exited { code } => match code {
             Some(code) => println!("{key}: exited (code {code})"),

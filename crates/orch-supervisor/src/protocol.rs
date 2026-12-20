@@ -414,6 +414,9 @@ pub fn agent_event_to_json(event: &AgentEvent) -> Json {
             }
             Json::Object(fields)
         }
+        AgentEvent::Image { path } => {
+            Json::object(vec![("type", Json::string("image")), ("path", Json::string(path.clone()))])
+        }
         AgentEvent::Failed { message } => {
             Json::object(vec![("type", Json::string("failed")), ("message", Json::string(message.clone()))])
         }
@@ -445,6 +448,7 @@ pub fn agent_event_from_json(json: &Json) -> Result<AgentEvent, ProtocolError> {
         "permission" => Ok(AgentEvent::Permission(permission_request_from_json(json)?)),
         "turn_ended" => Ok(AgentEvent::TurnEnded),
         "usage" => Ok(AgentEvent::Usage(agent_usage_from_json(json)?)),
+        "image" => Ok(AgentEvent::Image { path: required_str(json, "path")?.to_owned() }),
         "failed" => Ok(AgentEvent::Failed { message: required_str(json, "message")?.to_owned() }),
         "exited" => {
             let code = match json.get("code") {
@@ -563,6 +567,7 @@ mod tests {
                 context_window: Some(1_000_000),
                 auto_compact: Some(true),
             }),
+            AgentEvent::Image { path: "/tmp/shot.png".to_owned() },
             AgentEvent::Failed { message: "boom".to_owned() },
             AgentEvent::Exited { code: Some(7) },
             AgentEvent::Exited { code: None },

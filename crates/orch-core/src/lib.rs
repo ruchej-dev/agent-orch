@@ -236,6 +236,8 @@ pub enum AgentEvent {
     TurnEnded,
     /// The agent reported token/cache/cost usage for a response.
     Usage(AgentUsage),
+    /// The agent read or attached an image at `path` (raw bytes stay in the backend).
+    Image { path: String },
     /// The agent reported a failure.
     Failed { message: String },
     /// The agent process exited.

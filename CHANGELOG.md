@@ -39,6 +39,8 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   bottom info line, and statuses use bright working/waiting/idle colors (B5); the TUI uses explicit
   truecolor RGB colors so themes cannot wash them to gray, and every transcript prefix has its own
   color (B6).
+- Image tool results now show a highlighted `image: <path>` line in the transcript; clicking the
+  path opens the image with the system viewer (C7).
 - `orch tui --system-colors` switches the console from its default truecolor RGB palette to the
   terminal theme's ANSI colors (B7).
 - pi usage records become a stream usage summary (input/output/cache tokens, cache-hit rate, cost,

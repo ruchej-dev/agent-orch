@@ -953,6 +953,7 @@ impl LoopState {
                 | AgentEvent::Message { .. }
                 | AgentEvent::ToolCall { .. }
                 | AgentEvent::ToolResult { .. }
+                | AgentEvent::Image { .. }
                 | AgentEvent::Failed { .. } => {}
             }
         }
