@@ -14,3 +14,6 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - Every permission request lands in one supervisor queue, answers are validated and journaled to
   `.orch/journal.jsonl` before the agent continues; `orch permissions` lists the queue and `orch
   answer` answers one request by id (A4).
+- Each stream's provider and model are its config profile; backends report their available models
+  and providers, unavailable switches are refused with the backend's reason, and `orch models` /
+  `orch model` list and switch a stream's profile (C1).

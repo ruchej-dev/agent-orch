@@ -19,11 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-
-## Bugs
-
-## Next
-- `[ ]` **C1** A stream's model and provider are its config profile: any backend model can be chosen per stream, switched at run time
+- `[~]` **C1** A stream's model and provider are its config profile: any backend model can be chosen per stream, switched at run time
   Why: The owner has one provider today and wants any model or provider later without code
    changes.
   Shape: A stream profile in the config carries backend, provider and model; the supervisor
@@ -80,6 +76,10 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    restart; a missing workdir is a named error while the other streams work; cargo test and
    cargo xtask plan are green.
   `files: crates,app/src/main.rs,PROJECT.md`
+
+## Bugs
+
+## Next
 
 ## Done
 - `[x]` **A4** Every permission question from every agent lands in one supervisor queue, and an answer is validated and journaled before the agent is unblocked

@@ -5,11 +5,12 @@
 //! state transition is explicit.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, StreamKey};
 
-use crate::backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec};
+use crate::backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog};
 
 /// One command the supervisor sent to a fake session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +35,8 @@ struct FakeShared {
     calls: HashMap<StreamKey, Vec<FakeCall>>,
     sinks: HashMap<StreamKey, Arc<dyn EventSink>>,
     fail_next_launch: bool,
+    catalog: Option<ModelCatalog>,
+    set_model_error: Option<String>,
 }
 
 fn lock(shared: &Mutex<FakeShared>) -> MutexGuard<'_, FakeShared> {
@@ -61,6 +64,10 @@ impl FakeBackend {
 impl AgentBackend for FakeBackend {
     fn name(&self) -> &'static str {
         "fake"
+    }
+
+    fn available_models(&self, _workdir: &Path) -> Result<ModelCatalog, BackendError> {
+        Ok(lock(&self.shared).catalog.clone().unwrap_or_default())
     }
 
     fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError> {
@@ -107,6 +114,16 @@ impl FakeControl {
     pub fn fail_next_launch(&self) {
         lock(&self.shared).fail_next_launch = true;
     }
+
+    /// Sets the catalog the fake backend reports for config validation and model listing.
+    pub fn set_catalog(&self, catalog: ModelCatalog) {
+        lock(&self.shared).catalog = Some(catalog);
+    }
+
+    /// Makes every `set_model` call fail with `reason`, mimicking a backend refusal.
+    pub fn fail_set_model(&self, reason: impl Into<String>) {
+        lock(&self.shared).set_model_error = Some(reason.into());
+    }
 }
 
 struct FakeSession {
@@ -138,6 +155,9 @@ impl AgentSession for FakeSession {
 
     fn set_model(&mut self, model: ModelChoice) -> Result<(), BackendError> {
         self.record(FakeCall::SetModel(model));
+        if let Some(reason) = lock(&self.shared).set_model_error.clone() {
+            return Err(BackendError::new(reason));
+        }
         Ok(())
     }
 

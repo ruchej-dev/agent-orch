@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=f3fe176 updated=2026-12-20
+STATE: milestone=M1 phase=A task=C1 state=doing base=f3fe176 updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,7 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-Nothing is scheduled: 4 open tasks wait in `## Next`.
+C1 is next: A stream's model and provider are its config profile
 
 ## Index
 

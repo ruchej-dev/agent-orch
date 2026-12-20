@@ -109,6 +109,49 @@ impl WorkspaceConfig {
         }
         Ok(Self { streams })
     }
+
+    /// The workspace config as a JSON text that [`WorkspaceConfig::parse`] reads back unchanged.
+    pub fn to_json_string(&self) -> String {
+        let streams = self.streams.iter().map(stream_spec_to_json).collect();
+        Json::object(vec![("streams", Json::array(streams))]).to_json_string()
+    }
+
+    /// Writes the config to `path`, creating its parent directory when needed.
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                ConfigError::new(format!("cannot create config directory `{}`: {error}", parent.display()))
+            })?;
+        }
+        std::fs::write(path, format!("{}\n", self.to_json_string()))
+            .map_err(|error| ConfigError::new(format!("cannot write config `{}`: {error}", path.display())))
+    }
+}
+
+/// Serializes one stream's config row, omitting optional fields that are absent.
+pub(crate) fn stream_spec_to_json(spec: &StreamSpec) -> Json {
+    let mut fields = vec![
+        ("key", Json::string(spec.key.as_str())),
+        ("workdir", Json::string(spec.workdir.to_string_lossy().into_owned())),
+    ];
+    if let Some(label) = &spec.label {
+        fields.push(("label", Json::string(label.clone())));
+    }
+    fields.push(("backend", Json::string(spec.backend.clone())));
+    fields.push(("model", model_to_json(&spec.model)));
+    Json::object(fields)
+}
+
+/// Serializes a stream's provider/model profile.
+pub(crate) fn model_to_json(model: &ModelChoice) -> Json {
+    let mut fields = Vec::new();
+    if let Some(provider) = &model.provider {
+        fields.push(("provider", Json::string(provider.clone())));
+    }
+    fields.push(("model", Json::string(model.model.clone())));
+    Json::object(fields)
 }
 
 fn parse_stream(json: Json) -> Result<StreamSpec, ConfigError> {

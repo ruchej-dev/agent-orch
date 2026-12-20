@@ -30,7 +30,7 @@ mod supervisor;
 
 pub use client::{ClientError, SocketClient};
 pub use config::{ConfigError, StreamSpec, WorkspaceConfig};
-pub use orch_backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, fake};
+pub use orch_backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog, fake};
 pub use runtime::{LoggedEvent, StreamView};
 pub use server::{ServerError, SocketServer};
 pub use supervisor::{

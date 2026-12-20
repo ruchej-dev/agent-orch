@@ -42,8 +42,10 @@ Three parts, one boundary each:
 2. **Backends** — a trait (`AgentBackend` / `AgentSession` in `orch-core` or its own crate) with
    `launch`, `prompt`, `steer`, `abort`, `set_model`, `answer_permission`, `events`, `shutdown`.
    `PiRpc` is the first implementation: child process `pi --mode rpc` in the stream's worktree,
-   JSONL records in and out, provider/model from the stream's profile. Nothing above the trait
-   names pi, a provider or a wire record. A new agent program is a new backend crate.
+   JSONL records in and out, provider/model from the stream's profile. The backend also reports
+   its available models and providers, so a stream profile is validated and a model switch is
+   refused with the backend's reason instead of silently keeping the old one. Nothing above the
+   trait names pi, a provider or a wire record. A new agent program is a new backend crate.
 3. **Clients** — `orch tui` (ratatui/crossterm) draws streams, the selected stream's transcript,
    the permission inbox and the model picker, and sends commands back. The chief agent is another client: an agent whose tools are supervisor commands
    (`list_streams`, `get_stream_status`, `send_prompt`, `answer_permission`) and which starts
@@ -68,8 +70,8 @@ Rules the architecture keeps:
 | Crate | Layer | Job |
 |---|---|---|
 | `crates/orch-core` | L0 | data and rules: stream keys, status, agent events, permission records; no process, socket or terminal |
-| `crates/orch-backend-pi` (planned, task C1) | L1 | `pi --mode rpc` behind the backend trait |
-| `crates/orch-supervisor` (planned, task A1) | L2 | agent processes, event bus, permission queue, journal, socket API |
+| `crates/orch-backend-pi` | L1 | `pi --mode rpc` behind the backend trait |
+| `crates/orch-supervisor` | L2 | agent processes, event bus, permission queue, journal, socket API |
 | `app` (`orch`) | L3 | binary: `orch serve`, `orch tui`, CLI |
 | `xtask` | tool | the project's checks; every plan command comes from `state-contract` |
 | `state-contract` | tool | the repository's own plan gate and plan verbs for developing Orch (ADR 0004); not a dependency of `orch` |

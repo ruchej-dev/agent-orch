@@ -17,4 +17,4 @@
 pub mod backend;
 pub mod fake;
 
-pub use backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec};
+pub use backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog};

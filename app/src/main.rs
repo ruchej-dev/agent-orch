@@ -20,7 +20,9 @@ use std::sync::Arc;
 use orch_backend_pi::PiRpc;
 use orch_core::json::Json;
 use orch_core::{AgentEvent, StreamKey};
-use orch_supervisor::protocol::{agent_event_from_json, open_permission_from_json, stream_view_from_json};
+use orch_supervisor::protocol::{
+    agent_event_from_json, model_catalog_from_json, open_permission_from_json, stream_view_from_json,
+};
 use orch_supervisor::{SocketClient, SocketServer, Supervisor, SupervisorConfig, WorkspaceConfig};
 
 /// One line about the program, printed by `--version` and the help.
@@ -35,6 +37,8 @@ commands:
   prompt [--socket <path>] <stream> <text>    send a prompt and print its events
   permissions [--socket <path>]               list every open permission request across streams
   answer [--socket <path>] <stream> <id> <choice>   answer one open permission request
+  models [--socket <path>] <stream>           list the providers and models the stream's backend offers
+  model [--socket <path>] <stream> <model> [--provider <name>]   switch the stream's model profile
   tui                                         open the terminal console against a running supervisor (task B1)
   help                                        print this text
 ";
@@ -52,6 +56,8 @@ fn main() {
         Some("prompt") => finish(run_prompt(&args[1..])),
         Some("permissions") => finish(run_permissions(&args[1..])),
         Some("answer") => finish(run_answer(&args[1..])),
+        Some("models") => finish(run_models(&args[1..])),
+        Some("model") => finish(run_model(&args[1..])),
         Some("tui") => {
             eprintln!("orch: `tui` is not built yet; the plan files the task that builds it");
             std::process::exit(1);
@@ -277,6 +283,89 @@ fn run_answer(args: &[String]) -> Result<(), String> {
         ]))
         .map_err(|error| error.0)?;
     println!("answered `{request_id}` on `{key}`: {choice}");
+    Ok(())
+}
+
+fn run_models(args: &[String]) -> Result<(), String> {
+    let (socket_path, words) = parse_socket_with_words(args, "models")?;
+    if words.len() != 1 {
+        return Err(format!("`models` needs a stream key\n\n{USAGE}"));
+    }
+    let stream_text = words.first().copied().unwrap_or_default();
+    let key = StreamKey::new(stream_text).map_err(|error| error.0)?;
+    let socket_path = socket_path.unwrap_or_else(default_socket);
+    let mut client = SocketClient::connect(&socket_path).map_err(|error| error.0)?;
+    let result = client
+        .request(Json::object(vec![("command", Json::string("list_models")), ("stream", Json::string(key.as_str()))]))
+        .map_err(|error| error.0)?;
+    let catalog = model_catalog_from_json(&result).map_err(|error| error.0)?;
+    println!(
+        "{}: providers: {}",
+        key,
+        if catalog.providers.is_empty() { "none".to_owned() } else { catalog.providers.join(", ") }
+    );
+    if catalog.models.is_empty() {
+        println!("{}: no models reported", key);
+    }
+    for model in &catalog.models {
+        match &model.provider {
+            Some(provider) => println!("{key}: {provider}/{}", model.model),
+            None => println!("{key}: {}", model.model),
+        }
+    }
+    Ok(())
+}
+
+fn run_model(args: &[String]) -> Result<(), String> {
+    let mut socket_path = None;
+    let mut provider = None;
+    let mut words: Vec<&str> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args.get(index).map(String::as_str) {
+            Some("--socket") => {
+                let value = args.get(index + 1).ok_or("`--socket` needs a path")?;
+                socket_path = Some(PathBuf::from(value));
+                index += 2;
+            }
+            Some("--provider") => {
+                let value = args.get(index + 1).ok_or("`--provider` needs a name")?;
+                provider = Some(value.to_owned());
+                index += 2;
+            }
+            Some(other) if other.starts_with("--") => {
+                return Err(format!("`model` does not take `{other}`\n\n{USAGE}"));
+            }
+            Some(other) => {
+                words.push(other);
+                index += 1;
+            }
+            None => break,
+        }
+    }
+    if words.len() != 2 {
+        return Err(format!("`model` needs a stream key and a model name\n\n{USAGE}"));
+    }
+    let stream_text = words.first().copied().unwrap_or_default();
+    let model = words.get(1).copied().unwrap_or_default();
+    let key = StreamKey::new(stream_text).map_err(|error| error.0)?;
+    let socket_path = socket_path.unwrap_or_else(default_socket);
+    let mut client = SocketClient::connect(&socket_path).map_err(|error| error.0)?;
+    let mut request = vec![
+        ("command".to_owned(), Json::string("set_model")),
+        ("stream".to_owned(), Json::string(key.as_str())),
+        ("model".to_owned(), Json::string(model)),
+    ];
+    if let Some(provider) = provider {
+        request.push(("provider".to_owned(), Json::string(provider)));
+    }
+    let result = client.request(Json::Object(request)).map_err(|error| error.0)?;
+    let name = result.get("model").and_then(|model| model.get("model")).and_then(Json::as_str).unwrap_or(model);
+    let provider = result.get("model").and_then(|model| model.get("provider")).and_then(Json::as_str);
+    match provider {
+        Some(provider) => println!("{key}: model set to {provider}/{name}"),
+        None => println!("{key}: model set to {name}"),
+    }
     Ok(())
 }
 

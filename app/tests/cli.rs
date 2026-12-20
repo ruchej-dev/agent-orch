@@ -317,3 +317,104 @@ fn permissions_and_answer_cli_round_trip() -> TestResult {
     assert!(stdout.contains("r2") && !stdout.contains("r1"), "only qa's request remains: {stdout}");
     Ok(())
 }
+
+struct ModelEchoBackend;
+
+struct ModelEchoSession {
+    events: Arc<dyn EventSink>,
+    model: ModelChoice,
+}
+
+impl AgentBackend for ModelEchoBackend {
+    fn name(&self) -> &'static str {
+        "model-echo"
+    }
+
+    fn available_models(&self, _workdir: &Path) -> Result<orch_supervisor::ModelCatalog, BackendError> {
+        Ok(orch_supervisor::ModelCatalog {
+            providers: vec!["p".to_owned(), "q".to_owned()],
+            models: vec![
+                ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() },
+                ModelChoice { provider: Some("q".to_owned()), model: "m2".to_owned() },
+            ],
+        })
+    }
+
+    fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError> {
+        events.emit(AgentEvent::Started { detail: format!("model echo for `{}`", spec.key) });
+        Ok(Box::new(ModelEchoSession { events, model: spec.model }))
+    }
+}
+
+impl AgentSession for ModelEchoSession {
+    fn prompt(&mut self, text: String) -> Result<(), BackendError> {
+        let model = match &self.model.provider {
+            Some(provider) => format!("{provider}/{}", self.model.model),
+            None => self.model.model.clone(),
+        };
+        self.events.emit(AgentEvent::Message { text: format!("{text} on {model}") });
+        self.events.emit(AgentEvent::TurnEnded);
+        Ok(())
+    }
+
+    fn steer(&mut self, _text: String) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn abort(&mut self) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn set_model(&mut self, model: ModelChoice) -> Result<(), BackendError> {
+        if model.model == "missing" {
+            return Err(BackendError::new("Model not found: missing"));
+        }
+        self.model = model;
+        Ok(())
+    }
+
+    fn answer_permission(&mut self, _answer: PermissionAnswer) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn shutdown(&mut self) -> Result<(), BackendError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn models_and_model_cli_list_and_switch_the_profile_for_the_next_turn() -> TestResult {
+    let temp = TempSocket::new("models-cli")?;
+    let supervisor = Arc::new(Supervisor::new()?);
+    supervisor.register(Box::new(ModelEchoBackend))?;
+    let dev = key("dev")?;
+    supervisor.add_stream(StreamSpec::new(
+        dev.clone(),
+        "/tmp/dev",
+        "model-echo",
+        ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() },
+    ))?;
+    wait_started(&supervisor, &dev)?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let socket = server.path().to_string_lossy().into_owned();
+
+    let listed = run_orch(&["models", "--socket", &socket, "dev"])?;
+    assert!(listed.status.success(), "models failed: {}", String::from_utf8_lossy(&listed.stderr));
+    let stdout = String::from_utf8(listed.stdout)?;
+    assert!(stdout.contains("p/q") || (stdout.contains("p") && stdout.contains("q")), "got `{stdout}`");
+    assert!(stdout.contains("p/m1") && stdout.contains("q/m2"), "got `{stdout}`");
+
+    let switched = run_orch(&["model", "--socket", &socket, "dev", "m2", "--provider", "q"])?;
+    assert!(switched.status.success(), "model failed: {}", String::from_utf8_lossy(&switched.stderr));
+    let prompt = run_orch(&["prompt", "--socket", &socket, "dev", "hello"])?;
+    assert!(prompt.status.success(), "prompt failed: {}", String::from_utf8_lossy(&prompt.stderr));
+    let stdout = String::from_utf8(prompt.stdout)?;
+    assert!(stdout.contains("hello on q/m2"), "the next turn uses the switched model: {stdout}");
+
+    let refused = run_orch(&["model", "--socket", &socket, "dev", "missing", "--provider", "q"])?;
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8(refused.stderr)?;
+    assert!(stderr.contains("Model not found: missing"), "got `{stderr}`");
+    assert_eq!(supervisor.stream(&dev)?.model, ModelChoice { provider: Some("q".to_owned()), model: "m2".to_owned() });
+    Ok(())
+}

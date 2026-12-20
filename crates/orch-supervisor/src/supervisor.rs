@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec};
+use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec, ModelCatalog};
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
 
 use crate::config::{StreamSpec, WorkspaceConfig};
@@ -145,6 +145,7 @@ enum Command {
     ListStreams,
     ListPermissions,
     Stream(StreamKey),
+    AvailableModels(StreamKey),
     RecentEvents { key: StreamKey, limit: Option<usize> },
     Subscribe,
 }
@@ -155,6 +156,7 @@ enum Response {
     Stream(StreamView),
     Streams(Vec<StreamView>),
     Permissions(Vec<OpenPermission>),
+    Models(ModelCatalog),
     Events(Vec<LoggedEvent>),
     Subscription(Receiver<SupervisorEvent>),
 }
@@ -250,6 +252,14 @@ impl Supervisor {
         }
     }
 
+    /// The models and providers the stream's backend reports for its working directory.
+    pub fn available_models(&self, key: &StreamKey) -> Result<ModelCatalog, SupervisorError> {
+        match self.request(Command::AvailableModels(key.clone()))? {
+            Response::Models(catalog) => Ok(catalog),
+            other => Err(wrong_reply("available_models", &other)),
+        }
+    }
+
     /// Sends a prompt, steering message or abort to one stream.
     pub fn send(&self, key: &StreamKey, action: SendCommand) -> Result<SendOutcome, SupervisorError> {
         match self.request(Command::Send { key: key.clone(), action })? {
@@ -340,6 +350,7 @@ fn wrong_reply(command: &str, response: &Response) -> SupervisorError {
         Response::Stream(_) => "a stream",
         Response::Streams(_) => "a stream list",
         Response::Permissions(_) => "a permission list",
+        Response::Models(_) => "a model catalog",
         Response::Events(_) => "events",
         Response::Subscription(_) => "a subscription",
     };
@@ -419,6 +430,19 @@ impl LoopState {
                 let runtime = self.streams.get(&key).ok_or_else(|| unknown_stream(&key))?;
                 Ok(Response::Stream(runtime.view()))
             }
+            Command::AvailableModels(key) => {
+                let runtime = self.streams.get(&key).ok_or_else(|| unknown_stream(&key))?;
+                let backend = self.backends.get(&runtime.spec.backend).ok_or_else(|| {
+                    SupervisorError::new(format!("unknown backend `{}` for stream `{key}`", runtime.spec.backend))
+                })?;
+                let catalog = backend.available_models(&runtime.spec.workdir).map_err(|error| {
+                    SupervisorError::new(format!(
+                        "could not list models for stream `{key}` from backend `{}`: {error}",
+                        runtime.spec.backend
+                    ))
+                })?;
+                Ok(Response::Models(catalog))
+            }
             Command::RecentEvents { key, limit } => {
                 let runtime = self.streams.get(&key).ok_or_else(|| unknown_stream(&key))?;
                 Ok(Response::Events(runtime.events.recent(limit)))
@@ -435,8 +459,17 @@ impl LoopState {
         if self.streams.contains_key(&spec.key) {
             return Err(SupervisorError::new(format!("stream `{}` already exists", spec.key)));
         }
-        if !self.backends.contains_key(&spec.backend) {
-            return Err(SupervisorError::new(format!("unknown backend `{}` for stream `{}`", spec.backend, spec.key)));
+        let backend = self.backends.get(&spec.backend).ok_or_else(|| {
+            SupervisorError::new(format!("unknown backend `{}` for stream `{}`", spec.backend, spec.key))
+        })?;
+        let catalog = backend.available_models(&spec.workdir).map_err(|error| {
+            SupervisorError::new(format!(
+                "could not list models for stream `{}` from backend `{}`: {error}",
+                spec.key, spec.backend
+            ))
+        })?;
+        if let Err(reason) = catalog.check(&spec.model) {
+            return Err(SupervisorError::new(format!("stream `{}` has an invalid model profile: {reason}", spec.key)));
         }
         let mut runtime = StreamRuntime::new(spec.clone(), self.event_ring);
         let mut out = Vec::new();

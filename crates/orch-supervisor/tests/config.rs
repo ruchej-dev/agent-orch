@@ -115,3 +115,38 @@ fn unicode_escapes_decode_in_strings() -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(config.streams.first().and_then(|spec| spec.label.as_deref()), Some("café 😀"));
     Ok(())
 }
+
+#[test]
+fn the_model_profile_round_trips_through_the_config_file() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"{
+        "streams": [
+            {
+                "key": "dev",
+                "workdir": "/tmp/dev",
+                "label": "development",
+                "backend": "fake",
+                "model": { "provider": "anthropic", "model": "sonnet" }
+            },
+            {
+                "key": "qa",
+                "workdir": "/tmp/qa",
+                "backend": "fake",
+                "model": { "model": "local-small" }
+            }
+        ]
+    }"#;
+    let config = WorkspaceConfig::parse(text)?;
+    let serialized = config.to_json_string();
+    let reparsed = WorkspaceConfig::parse(&serialized)?;
+    assert_eq!(reparsed, config);
+    assert!(!serialized.contains("\"provider\":null"), "an absent optional provider stays absent: {serialized}");
+    let dir = std::env::temp_dir().join(format!("orch-config-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("orch.json");
+    config.save(&path)?;
+    let loaded = WorkspaceConfig::load(&path)?;
+    assert_eq!(loaded, config);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+    Ok(())
+}

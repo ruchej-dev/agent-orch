@@ -5,7 +5,7 @@
 //! module names a particular agent program, model or provider.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, StreamKey};
@@ -68,10 +68,75 @@ pub trait AgentSession: Send {
     fn shutdown(&mut self) -> Result<(), BackendError>;
 }
 
+/// The models and providers a backend can name, as reported by the agent program itself.
+///
+/// A backend that cannot enumerate its catalog returns the default empty value, which the
+/// supervisor treats as "accept whatever the profile names"; a non-empty catalog is checked against
+/// the stream's config profile so an unknown provider or model is a named config error.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelCatalog {
+    /// The providers the backend knows, sorted and unique.
+    pub providers: Vec<String>,
+    /// The models the backend offers, each naming its provider when it has one.
+    pub models: Vec<ModelChoice>,
+}
+
+impl ModelCatalog {
+    /// Whether the catalog can vouch for `choice`; an empty catalog vouches for nothing and is
+    /// therefore not a restriction.
+    pub fn accepts(&self, choice: &ModelChoice) -> bool {
+        self.check(choice).is_ok()
+    }
+
+    /// Refuses an unknown provider or model with a sentence the config error can quote.
+    pub fn check(&self, choice: &ModelChoice) -> Result<(), String> {
+        if self.providers.is_empty() && self.models.is_empty() {
+            return Ok(());
+        }
+        if let Some(provider) = &choice.provider
+            && !self.providers.is_empty()
+            && !self.providers.iter().any(|known| known == provider)
+        {
+            return Err(format!("unknown provider `{provider}` (known providers: {})", self.providers.join(", ")));
+        }
+        if self.models.is_empty() {
+            return Ok(());
+        }
+        let matches = |candidate: &ModelChoice| match (&choice.provider, candidate.provider.as_deref()) {
+            (Some(provider), Some(known)) => known == provider.as_str() && candidate.model == choice.model,
+            (None, _) => {
+                if candidate.model == choice.model {
+                    return true;
+                }
+                match choice.model.split_once('/') {
+                    Some((provider, id)) => candidate.provider.as_deref() == Some(provider) && candidate.model == id,
+                    None => false,
+                }
+            }
+            _ => false,
+        };
+        if self.models.iter().any(matches) {
+            return Ok(());
+        }
+        let wanted = match &choice.provider {
+            Some(provider) => format!("{provider}/{}", choice.model),
+            None => choice.model.clone(),
+        };
+        Err(format!("unknown model `{wanted}`"))
+    }
+}
+
 /// The agent program adapter the supervisor launches sessions through.
 pub trait AgentBackend: Send {
     /// The name a stream's config uses to select this backend.
     fn name(&self) -> &'static str;
+    /// The models and providers the backend can name for a stream working in `workdir`.
+    ///
+    /// The default returns an empty catalog, meaning the backend does not enumerate its models and
+    /// the supervisor accepts the profile as configured.
+    fn available_models(&self, _workdir: &Path) -> Result<ModelCatalog, BackendError> {
+        Ok(ModelCatalog::default())
+    }
     /// Starts one session for `spec`; events emitted through `events` belong to that stream.
     fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError>;
 }

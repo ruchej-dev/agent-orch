@@ -11,6 +11,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use orch_backend::ModelCatalog;
 use orch_core::json::Json;
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
 
@@ -98,6 +99,36 @@ pub fn model_from_json(json: &Json) -> Result<ModelChoice, ProtocolError> {
     }
     let model = model.ok_or_else(|| ProtocolError::new("`model` is missing `model`"))?;
     Ok(ModelChoice { provider, model })
+}
+
+/// Serializes a backend's model catalog: its providers and its provider/model models.
+pub fn model_catalog_to_json(catalog: &ModelCatalog) -> Json {
+    Json::object(vec![
+        ("providers", Json::array(catalog.providers.iter().cloned().map(Json::string).collect())),
+        ("models", Json::array(catalog.models.iter().map(model_to_json).collect())),
+    ])
+}
+
+/// Parses a backend's model catalog from a `list_models` response.
+pub fn model_catalog_from_json(json: &Json) -> Result<ModelCatalog, ProtocolError> {
+    let providers = match json.get("providers") {
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| ProtocolError::new("every model catalog provider must be a string"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(ProtocolError::new("`providers` must be an array of strings")),
+        None => return Err(ProtocolError::new("model catalog is missing `providers`")),
+    };
+    let models = match json.get("models") {
+        Some(Json::Array(items)) => items.iter().map(model_from_json).collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(ProtocolError::new("`models` must be an array of model objects")),
+        None => return Err(ProtocolError::new("model catalog is missing `models`")),
+    };
+    Ok(ModelCatalog { providers, models })
 }
 
 /// Serializes one stream record for `list_streams` responses.

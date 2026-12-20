@@ -335,3 +335,42 @@ fn workspace_config_streams_can_be_added_to_a_socket_server() -> TestResult {
     assert!(control.launches(&key("dev")?).len() == 1);
     Ok(())
 }
+
+#[test]
+fn the_socket_lists_models_and_refuses_an_unavailable_switch_with_the_backend_reason() -> TestResult {
+    let temp = TempSocket::new("models")?;
+    let (supervisor, control, dev) = setup_with("dev")?;
+    control.set_catalog(orch_supervisor::ModelCatalog {
+        providers: vec!["p".to_owned(), "q".to_owned()],
+        models: vec![
+            ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() },
+            ModelChoice { provider: Some("q".to_owned()), model: "m2".to_owned() },
+        ],
+    });
+    wait_started(&supervisor, &dev)?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut client = SocketClient::connect(server.path())?;
+    let listed = client.request(Json::object(vec![
+        ("command", Json::string("list_models")),
+        ("stream", Json::string(dev.as_str())),
+    ]))?;
+    let catalog =
+        orch_supervisor::protocol::model_catalog_from_json(&listed).map_err(|error| std::io::Error::other(error.0))?;
+    assert_eq!(catalog.providers, vec!["p".to_owned(), "q".to_owned()]);
+    assert_eq!(catalog.models.len(), 2);
+
+    control.fail_set_model("Model not found: q/m9");
+    let error = client
+        .request(Json::object(vec![
+            ("command", Json::string("set_model")),
+            ("stream", Json::string(dev.as_str())),
+            ("provider", Json::string("q")),
+            ("model", Json::string("m9")),
+        ]))
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(error.contains("Model not found: q/m9"), "backend reason is surfaced: {error}");
+    assert_eq!(supervisor.stream(&dev)?.model, model("m1"));
+    Ok(())
+}

@@ -7,12 +7,15 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
-use orch_backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec};
+use orch_backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog};
 use orch_core::json::Json;
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest};
 
@@ -20,22 +23,24 @@ use orch_core::jsonl::JsonlReader;
 
 type Writer = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 type Dialogs = Arc<Mutex<HashMap<String, DialogKind>>>;
+type Pending = Arc<Mutex<HashMap<String, SyncSender<Json>>>>;
 type ExitWaiter = Box<dyn FnOnce() -> Option<i32> + Send>;
 
 /// The backend that runs a stream's agent as a `pi --mode rpc` child process.
 pub struct PiRpc {
     program: String,
+    catalog: Mutex<Option<ModelCatalog>>,
 }
 
 impl PiRpc {
     /// Launches the `pi` found on `PATH`.
     pub fn new() -> Self {
-        Self { program: "pi".to_owned() }
+        Self { program: "pi".to_owned(), catalog: Mutex::new(None) }
     }
 
     /// Launches another program name or path instead of `pi`; useful for tests and alternate installs.
     pub fn with_program(program: impl Into<String>) -> Self {
-        Self { program: program.into() }
+        Self { program: program.into(), catalog: Mutex::new(None) }
     }
 }
 
@@ -48,6 +53,15 @@ impl Default for PiRpc {
 impl AgentBackend for PiRpc {
     fn name(&self) -> &'static str {
         "pi"
+    }
+
+    fn available_models(&self, workdir: &Path) -> Result<ModelCatalog, BackendError> {
+        if let Some(cached) = lock(&self.catalog).clone() {
+            return Ok(cached);
+        }
+        let catalog = fetch_catalog(&self.program, workdir)?;
+        *lock(&self.catalog) = Some(catalog.clone());
+        Ok(catalog)
     }
 
     fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError> {
@@ -98,6 +112,7 @@ enum DialogKind {
 struct PiSession {
     writer: Writer,
     dialogs: Dialogs,
+    pending: Pending,
     next_id: Arc<AtomicU64>,
     reader: Option<JoinHandle<()>>,
 }
@@ -112,17 +127,19 @@ impl PiSession {
     ) -> Result<Self, BackendError> {
         let writer: Writer = Arc::new(Mutex::new(Some(writer)));
         let dialogs: Dialogs = Arc::new(Mutex::new(HashMap::new()));
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let next_id = Arc::new(AtomicU64::new(0));
         let thread_writer = Arc::clone(&writer);
         let thread_dialogs = Arc::clone(&dialogs);
+        let thread_pending = Arc::clone(&pending);
         let handle = std::thread::Builder::new()
             .name("orch-pi-rpc".to_owned())
             .spawn(move || {
                 let mut reader = JsonlReader::new(reader);
-                run_reader(&mut reader, &thread_writer, &thread_dialogs, events, detail, wait_exit);
+                run_reader(&mut reader, &thread_writer, &thread_dialogs, &thread_pending, events, detail, wait_exit);
             })
             .map_err(|error| BackendError::new(format!("cannot start the pi reader thread: {error}")))?;
-        Ok(Self { writer, dialogs, next_id, reader: Some(handle) })
+        Ok(Self { writer, dialogs, pending, next_id, reader: Some(handle) })
     }
 
     fn command_id(&self) -> String {
@@ -147,6 +164,26 @@ impl PiSession {
         ]);
         self.write_record(&record)
     }
+
+    /// Writes a command that expects a matching `response` record and waits for it.
+    fn request(&self, build: impl FnOnce(&str) -> Json) -> Result<Json, BackendError> {
+        let id = self.command_id();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        lock(&self.pending).insert(id.clone(), sender);
+        let record = build(&id);
+        if let Err(error) = self.write_record(&record) {
+            lock(&self.pending).remove(&id);
+            return Err(error);
+        }
+        match receiver.recv_timeout(Duration::from_secs(30)) {
+            Ok(response) => Ok(response),
+            Err(_) => {
+                lock(&self.pending).remove(&id);
+                let command = record.get("type").and_then(Json::as_str).unwrap_or("command");
+                Err(BackendError::new(format!("pi did not answer `{command}` in time")))
+            }
+        }
+    }
 }
 
 impl AgentSession for PiSession {
@@ -165,13 +202,19 @@ impl AgentSession for PiSession {
 
     fn set_model(&mut self, model: ModelChoice) -> Result<(), BackendError> {
         let (provider, model_id) = pi_model_fields(&model)?;
-        let record = Json::object(vec![
-            ("id", Json::string(self.command_id())),
-            ("type", Json::string("set_model")),
-            ("provider", Json::string(provider)),
-            ("modelId", Json::string(model_id)),
-        ]);
-        self.write_record(&record)
+        let response = self.request(|id| {
+            Json::object(vec![
+                ("id", Json::string(id)),
+                ("type", Json::string("set_model")),
+                ("provider", Json::string(provider.clone())),
+                ("modelId", Json::string(model_id.clone())),
+            ])
+        })?;
+        if response.get("success").and_then(Json::as_bool) == Some(false) {
+            let reason = response.get("error").and_then(Json::as_str).unwrap_or("no reason given");
+            return Err(BackendError::new(format!("pi refused model `{}`: {reason}", model.model)));
+        }
+        Ok(())
     }
 
     fn answer_permission(&mut self, answer: PermissionAnswer) -> Result<(), BackendError> {
@@ -238,6 +281,89 @@ impl Drop for PiSession {
     }
 }
 
+/// Asks a short-lived `pi --mode rpc` process for its available models and providers.
+fn fetch_catalog(program: &str, workdir: &Path) -> Result<ModelCatalog, BackendError> {
+    let mut command = Command::new(program);
+    command.current_dir(workdir);
+    command.arg("--mode").arg("rpc").arg("--no-session");
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = command.spawn().map_err(|error| {
+        BackendError::new(format!("could not start `{program} --mode rpc` in `{}`: {error}", workdir.display()))
+    })?;
+    let request =
+        Json::object(vec![("id", Json::string("orch-models")), ("type", Json::string("get_available_models"))]);
+    let mut line = request.to_json_string();
+    line.push('\n');
+    let write_result = match child.stdin.take() {
+        Some(mut stdin) => stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()),
+        None => Err(std::io::Error::other("pi started without a stdin pipe")),
+    };
+    if let Err(error) = write_result {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BackendError::new(format!("cannot ask `{program}` for its models: {error}")));
+    }
+    let response = match child.stdout.take() {
+        Some(stdout) => read_catalog_response(stdout),
+        None => Err(BackendError::new(format!("`{program}` started without a stdout pipe"))),
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    response
+}
+
+fn read_catalog_response(stdout: std::process::ChildStdout) -> Result<ModelCatalog, BackendError> {
+    let mut reader = JsonlReader::new(stdout);
+    for _ in 0..10_000 {
+        match reader.next_record() {
+            Ok(Some(line)) => {
+                let Ok(record) = Json::parse(&line) else {
+                    return Err(BackendError::new("pi get_available_models sent malformed JSON"));
+                };
+                if record.get("type").and_then(Json::as_str) == Some("response")
+                    && record.get("id").and_then(Json::as_str) == Some("orch-models")
+                {
+                    return parse_catalog_response(&record);
+                }
+            }
+            Ok(None) => break,
+            Err(error) => return Err(BackendError::new(format!("cannot read pi models response: {error}"))),
+        }
+    }
+    Err(BackendError::new("pi did not answer get_available_models"))
+}
+
+fn parse_catalog_response(record: &Json) -> Result<ModelCatalog, BackendError> {
+    if record.get("success").and_then(Json::as_bool) == Some(false) {
+        let reason = record.get("error").and_then(Json::as_str).unwrap_or("no reason given");
+        return Err(BackendError::new(format!("pi refused get_available_models: {reason}")));
+    }
+    let Some(items) = record.get("data").and_then(|data| data.get("models")).and_then(Json::as_array) else {
+        return Err(BackendError::new("pi get_available_models response has no `data.models` array"));
+    };
+    let mut providers: Vec<String> = Vec::new();
+    let mut models: Vec<ModelChoice> = Vec::new();
+    for item in items {
+        let provider = item.get("provider").and_then(Json::as_str).filter(|text| !text.is_empty());
+        let id = item.get("id").and_then(Json::as_str).filter(|text| !text.is_empty());
+        let (Some(provider), Some(id)) = (provider, id) else {
+            return Err(BackendError::new("pi model entry needs non-empty `provider` and `id` strings"));
+        };
+        if !providers.iter().any(|known| known == provider) {
+            providers.push(provider.to_owned());
+        }
+        let choice = ModelChoice { provider: Some(provider.to_owned()), model: id.to_owned() };
+        if !models.contains(&choice) {
+            models.push(choice);
+        }
+    }
+    providers.sort();
+    models.sort_by(|left, right| {
+        (left.provider.as_deref(), left.model.as_str()).cmp(&(right.provider.as_deref(), right.model.as_str()))
+    });
+    Ok(ModelCatalog { providers, models })
+}
+
 fn pi_model_fields(model: &ModelChoice) -> Result<(String, String), BackendError> {
     if let Some(provider) = &model.provider {
         return Ok((provider.clone(), model.model.clone()));
@@ -275,6 +401,7 @@ fn run_reader<R: Read>(
     reader: &mut JsonlReader<R>,
     writer: &Writer,
     dialogs: &Dialogs,
+    pending: &Pending,
     events: Arc<dyn EventSink>,
     detail: String,
     wait_exit: ExitWaiter,
@@ -283,6 +410,16 @@ fn run_reader<R: Read>(
     loop {
         match reader.next_record() {
             Ok(Some(line)) => {
+                if let Ok(record) = Json::parse(&line)
+                    && record.get("type").and_then(Json::as_str) == Some("response")
+                    && let Some(id) = record.get("id").and_then(Json::as_str)
+                {
+                    let waiting = lock(pending).remove(id);
+                    if let Some(sender) = waiting {
+                        let _ = sender.send(record);
+                        continue;
+                    }
+                }
                 for event in handle_record(&line, writer, dialogs) {
                     events.emit(event);
                 }
@@ -565,10 +702,15 @@ mod tests {
         lines: Option<Sender<Vec<u8>>>,
         written: Arc<Mutex<Vec<u8>>>,
         events: Receiver<AgentEvent>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Harness {
         fn start() -> Self {
+            Self::start_with_responder(true)
+        }
+
+        fn start_with_responder(respond: bool) -> Self {
             let (line_tx, line_rx) = mpsc::channel();
             let (event_tx, event_rx) = mpsc::channel();
             let written = Arc::new(Mutex::new(Vec::new()));
@@ -580,7 +722,57 @@ mod tests {
                 Box::new(|| Some(7)),
             )
             .expect("test session starts");
-            Self { session, lines: Some(line_tx), written, events: event_rx }
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            if respond {
+                let written_reply = Arc::clone(&written);
+                let lines_reply = line_tx.clone();
+                let stop_thread = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    let mut seen = 0usize;
+                    while !stop_thread.load(Ordering::Relaxed) {
+                        let records: Vec<Json> = String::from_utf8_lossy(&lock(&written_reply))
+                            .lines()
+                            .filter_map(|line| Json::parse(line).ok())
+                            .collect();
+                        while seen < records.len() {
+                            let record = records.get(seen).cloned().unwrap_or(Json::Null);
+                            seen = seen.saturating_add(1);
+                            let kind = record.get("type").and_then(Json::as_str).unwrap_or_default().to_owned();
+                            let id = record.get("id").and_then(Json::as_str).unwrap_or_default().to_owned();
+                            let response = match kind.as_str() {
+                                "set_model" => Some(Json::object(vec![
+                                    ("id", Json::string(id)),
+                                    ("type", Json::string("response")),
+                                    ("command", Json::string("set_model")),
+                                    ("success", Json::Bool(true)),
+                                ])),
+                                "get_available_models" => Some(Json::object(vec![
+                                    ("id", Json::string(id)),
+                                    ("type", Json::string("response")),
+                                    ("command", Json::string("get_available_models")),
+                                    ("success", Json::Bool(true)),
+                                    (
+                                        "data",
+                                        Json::object(vec![(
+                                            "models",
+                                            Json::array(vec![Json::object(vec![
+                                                ("provider", Json::string("p")),
+                                                ("id", Json::string("m1")),
+                                            ])]),
+                                        )]),
+                                    ),
+                                ])),
+                                _ => None,
+                            };
+                            if let Some(response) = response {
+                                let _ = lines_reply.send(format!("{}\n", response.to_json_string()).into_bytes());
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                });
+            }
+            Self { session, lines: Some(line_tx), written, events: event_rx, stop }
         }
 
         fn feed(&self, text: &str) {
@@ -590,11 +782,18 @@ mod tests {
         }
 
         fn close_input(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
             self.lines = None;
         }
 
         fn next_event(&self) -> AgentEvent {
             self.events.recv_timeout(Duration::from_secs(2)).expect("an event arrives")
+        }
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
         }
     }
 
@@ -755,6 +954,82 @@ mod tests {
         assert_eq!(harness.next_event(), AgentEvent::TurnEnded);
         harness.close_input();
         assert_eq!(harness.next_event(), AgentEvent::Exited { code: Some(7) });
+    }
+
+    #[test]
+    fn a_refused_set_model_returns_the_backend_reason() {
+        let mut harness = Harness::start_with_responder(false);
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        let lines = harness.lines.as_ref().cloned();
+        let written = Arc::clone(&harness.written);
+        std::thread::spawn(move || {
+            let mut sent = false;
+            for _ in 0..500 {
+                if !lock(&written).is_empty() {
+                    sent = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if sent && let Some(lines) = lines {
+                let response = Json::object(vec![
+                    ("id", Json::string("orch-1")),
+                    ("type", Json::string("response")),
+                    ("command", Json::string("set_model")),
+                    ("success", Json::Bool(false)),
+                    ("error", Json::string("Model not found: nope/nope")),
+                ]);
+                let _ = lines.send(format!("{}\n", response.to_json_string()).into_bytes());
+            }
+        });
+        let error = harness
+            .session
+            .set_model(ModelChoice { provider: Some("nope".to_owned()), model: "nope".to_owned() })
+            .err()
+            .map(|error| error.0)
+            .unwrap_or_default();
+        assert!(error.contains("Model not found: nope/nope"), "backend reason is surfaced: {error}");
+    }
+
+    #[test]
+    fn catalog_response_names_providers_and_models() {
+        let text = r#"{"id":"orch-models","type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"m1","provider":"p2"},{"id":"m2","provider":"p1"},{"id":"m1","provider":"p2"}]}}"#;
+        let record = Json::parse(text).expect("fixture parses");
+        let catalog = parse_catalog_response(&record).expect("catalog parses");
+        assert_eq!(catalog.providers, vec!["p1".to_owned(), "p2".to_owned()]);
+        assert_eq!(
+            catalog.models,
+            vec![
+                ModelChoice { provider: Some("p1".to_owned()), model: "m2".to_owned() },
+                ModelChoice { provider: Some("p2".to_owned()), model: "m1".to_owned() },
+            ]
+        );
+        let failed = Json::parse(
+            r#"{"id":"orch-models","type":"response","command":"get_available_models","success":false,"error":"no models"}"#,
+        )
+        .expect("failure response parses");
+        let error = parse_catalog_response(&failed).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains("no models"), "backend reason is surfaced: {error}");
+    }
+
+    #[test]
+    fn pi_rpc_reports_the_catalog_from_a_child_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("orch-pi-catalog-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("fake-pi");
+        let body = "#!/bin/sh\nprintf '%s\\n' '{\"id\":\"orch-models\",\"type\":\"response\",\"command\":\"get_available_models\",\"success\":true,\"data\":{\"models\":[{\"id\":\"m1\",\"provider\":\"acme\"}]}}'\n";
+        assert!(std::fs::write(&script, body).is_ok());
+        if let Ok(mut permissions) = std::fs::metadata(&script).map(|meta| meta.permissions()) {
+            permissions.set_mode(0o755);
+            let _ = std::fs::set_permissions(&script, permissions);
+        }
+        let backend = PiRpc::with_program(script.to_string_lossy().into_owned());
+        let catalog = backend.available_models(&dir).expect("catalog is reported");
+        assert_eq!(catalog.providers, vec!["acme".to_owned()]);
+        assert_eq!(catalog.models, vec![ModelChoice { provider: Some("acme".to_owned()), model: "m1".to_owned() }]);
+        let _ = std::fs::remove_file(&script);
+        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]

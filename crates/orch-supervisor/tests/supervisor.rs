@@ -4,8 +4,8 @@ use std::time::Duration;
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
 use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
 use orch_supervisor::{
-    SendCommand, SendOutcome, StreamSpec, StreamView, Supervisor, SupervisorConfig, SupervisorError, SupervisorEvent,
-    WorkspaceConfig,
+    ModelCatalog, SendCommand, SendOutcome, StreamSpec, StreamView, Supervisor, SupervisorConfig, SupervisorError,
+    SupervisorEvent, WorkspaceConfig,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -413,5 +413,88 @@ fn dropping_the_supervisor_shuts_every_session_down() -> TestResult {
         control.calls(&dev).iter().any(|call| matches!(call, FakeCall::Shutdown)),
         "dropping the supervisor must shut the session down"
     );
+    Ok(())
+}
+
+#[test]
+fn two_streams_use_their_own_providers_and_models_and_the_catalog_refuses_unknown_profiles() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let catalog = ModelCatalog {
+        providers: vec!["p1".to_owned(), "p2".to_owned()],
+        models: vec![
+            ModelChoice { provider: Some("p1".to_owned()), model: "m1".to_owned() },
+            ModelChoice { provider: Some("p2".to_owned()), model: "m2".to_owned() },
+        ],
+    };
+    control.set_catalog(catalog.clone());
+    let dev = key("dev")?;
+    let qa = key("qa")?;
+    let p1m1 = ModelChoice { provider: Some("p1".to_owned()), model: "m1".to_owned() };
+    let dev_spec = StreamSpec::new(dev.clone(), "/tmp/dev", "fake", p1m1.clone());
+    let qa_spec = StreamSpec::new(
+        qa.clone(),
+        "/tmp/qa",
+        "fake",
+        ModelChoice { provider: Some("p2".to_owned()), model: "m2".to_owned() },
+    );
+    supervisor.add_stream(dev_spec)?;
+    supervisor.add_stream(qa_spec)?;
+    assert_eq!(control.launches(&dev).first().map(|launch| launch.model.clone()), Some(p1m1.clone()));
+    assert_eq!(
+        control.launches(&qa).first().map(|launch| launch.model.clone()),
+        Some(ModelChoice { provider: Some("p2".to_owned()), model: "m2".to_owned() })
+    );
+    assert_eq!(supervisor.available_models(&dev)?, catalog);
+    let listed = supervisor.list_streams()?;
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.first().map(|view| view.model.clone()), Some(p1m1.clone()));
+    assert_eq!(
+        listed.get(1).map(|view| view.model.clone()),
+        Some(ModelChoice { provider: Some("p2".to_owned()), model: "m2".to_owned() })
+    );
+
+    let bad_provider = key("bad-provider")?;
+    let error = supervisor
+        .add_stream(StreamSpec::new(
+            bad_provider.clone(),
+            "/tmp/bad",
+            "fake",
+            ModelChoice { provider: Some("p3".to_owned()), model: "m1".to_owned() },
+        ))
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(
+        error.contains("bad-provider") && error.contains("p3") && error.contains("provider"),
+        "config error names the stream and provider: {error}"
+    );
+    let bad_model = key("bad-model")?;
+    let error = supervisor
+        .add_stream(StreamSpec::new(
+            bad_model.clone(),
+            "/tmp/bad",
+            "fake",
+            ModelChoice { provider: Some("p1".to_owned()), model: "m9".to_owned() },
+        ))
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(
+        error.contains("bad-model") && error.contains("m9") && error.contains("model"),
+        "config error names the stream and model: {error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_refused_model_switch_returns_the_backend_reason_and_keeps_the_old_model() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    control.fail_set_model("Model not found: p/m9");
+    let next = ModelChoice { provider: Some("p".to_owned()), model: "m9".to_owned() };
+    let error = supervisor.set_model(&dev, next).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("dev") && error.contains("Model not found: p/m9"), "got `{error}`");
+    assert_eq!(supervisor.stream(&dev)?.model, model("m1"), "the old model stays in effect");
     Ok(())
 }

@@ -21,7 +21,7 @@ use orch_core::jsonl::JsonlReader;
 use orch_core::{ModelChoice, StreamKey};
 
 use crate::protocol::{
-    error_response, logged_event_to_json, model_to_json, ok_response, open_permission_to_json,
+    error_response, logged_event_to_json, model_catalog_to_json, model_to_json, ok_response, open_permission_to_json,
     permission_answer_from_json, stream_view_to_json, supervisor_event_to_json,
 };
 use crate::supervisor::{SendCommand, SendOutcome, Supervisor, SupervisorEvent};
@@ -293,6 +293,11 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             };
             let outcome = supervisor.send(&key, action).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(Json::object(vec![("outcome", Json::string(outcome_word(outcome)))])))
+        }
+        "list_models" => {
+            let key = request_stream(request)?;
+            let catalog = supervisor.available_models(&key).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(model_catalog_to_json(&catalog)))
         }
         "set_model" => {
             let key = request_stream(request)?;
