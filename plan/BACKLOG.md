@@ -19,7 +19,13 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **B9** Let the terminal select and copy text in the log pane
+
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **B9** Let the terminal select and copy text in the log pane
   Why: The TUI captures the mouse for image clicks, so dragging over the log pane cannot select
    text in the terminal and the owner cannot copy log lines.
   Shape: Add a select/copy mode toggled with s: it releases terminal mouse capture so the
@@ -27,13 +33,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    while active, and restores mouse capture (image clicks) on the next press.
   Done: s toggles mouse capture on and off, the hint names selection/copy while active, image
    clicks work only while capture is on, tests and docs cover the key.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+  `files: app/src/tui.rs,README.md,man/man1/orch.1` — `af72867`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **D5** Coalesce chief wake events while it is busy and stop it polling after send_prompt
   Why: In the chief log after D3, a long chief turn that prompted two streams still polled
    status/log 14 times with a bash sleep, and the two streams settling during that turn queued
