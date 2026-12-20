@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **C5** Orch creates the chief stream and wires its MCP tools automatically
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **C5** Orch creates the chief stream and wires its MCP tools automatically
   Why: The chief agent works only after the owner manually adds a chief stream to orch.json and
    an orch entry to pi's mcp.json, which is exactly the setup friction the end goal should not
    have.
@@ -34,13 +39,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    mcp.json is updated automatically (preserving existing servers); ordinary pi streams exclude
    mcp__orch__*; tests cover config, init, pi config update and supervisor launch;
    docs/tests/plan green.
-  `files: app/src,crates,PROJECT.md`
+  `files: app/src,crates,PROJECT.md` — `bf623b4`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **B2** Color-code the TUI and guide permission answers
   Why: The console is monochrome, so stream cards blur together and transcript events and a
    waiting permission request are hard to tell apart at a glance.
