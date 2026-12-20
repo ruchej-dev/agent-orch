@@ -19,22 +19,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **B1** orch tui is the terminal console: streams on one side, the selected stream's log and chat, the permission inbox and the model switch
-  Why: The owner's window: one place to watch every agent, talk to each and answer every
-   request instead of switching terminals.
-  Shape: ratatui and crossterm over the socket client: a stream list with key, label, status,
-   model and last activity; the selected stream's transcript with tool calls and results; an
-   input line for prompt/steer and abort; a permission inbox listing open requests across
-   streams with allow-once/allow-for-stream/deny answered in one keypress; a model picker
-   calling set_model; reconnect banner when the supervisor is absent; j/k navigation and
-   scrolling the log.
-  Done: With orch serve running, orch tui lists streams and updates their status live;
-   selecting a stream shows its events and sends a prompt; a permission request appears in the
-   inbox and answering unblocks the stream; switching the model shows on the card; closing and
-   reopening orch tui loses nothing; the interface builds with cargo build and is verified by a
-   driven terminal snapshot or a live run noted in the note; cargo test and cargo xtask plan
-   are green.
-  `files: app/src,crates,app,Cargo.toml`
 - `[ ]` **D2** A stream survives a supervisor restart: its record and log are on disk, and the stream reattaches or relaunches its agent
   Why: Closing the console must not kill the agents, and restarting the supervisor (an update,
    a crash) must not lose which streams existed, what they were doing or the permission
@@ -56,6 +40,23 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Next
 
 ## Done
+- `[x]` **B1** orch tui is the terminal console: streams on one side, the selected stream's log and chat, the permission inbox and the model switch
+  Why: The owner's window: one place to watch every agent, talk to each and answer every
+   request instead of switching terminals.
+  Shape: ratatui and crossterm over the socket client: a stream list with key, label, status,
+   model and last activity; the selected stream's transcript with tool calls and results; an
+   input line for prompt/steer and abort; a permission inbox listing open requests across
+   streams with allow-once/allow-for-stream/deny answered in one keypress; a model picker
+   calling set_model; reconnect banner when the supervisor is absent; j/k navigation and
+   scrolling the log.
+  Done: With orch serve running, orch tui lists streams and updates their status live;
+   selecting a stream shows its events and sends a prompt; a permission request appears in the
+   inbox and answering unblocks the stream; switching the model shows on the card; closing and
+   reopening orch tui loses nothing; the interface builds with cargo build and is verified by a
+   driven terminal snapshot or a live run noted in the note; cargo test and cargo xtask plan
+   are green.
+  `files: app/src,crates,app,Cargo.toml` — `b751fea`
+
 - `[x]` **D1** The chief agent watches all streams through supervisor commands exposed as MCP tools, read-only first, and acts only after confirmation
   Why: The owner's end goal: a chief agent that follows the process, the queue and the helpers
    while never having a private path into a stream.
