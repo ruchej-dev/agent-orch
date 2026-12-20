@@ -45,7 +45,7 @@ commands:
   answer [--socket <path>] <stream> <id> <choice>   answer one open permission request
   models [--socket <path>] <stream>           list the providers and models the stream's backend offers
   model [--socket <path>] <stream> <model> [--provider <name>]   switch the stream's model profile
-  mcp [--socket <path>] [--actor <name>]      serve the supervisor commands as MCP tools for the chief agent
+  mcp [--socket <path>] [--actor <name>] [--permission-policy ask|auto]   serve the supervisor commands as MCP tools for the chief agent
   tui [--system-colors] [--socket <path>]     open the terminal console against a running supervisor
   man [--print]                               show the manual page through man (--print prints it raw)
   help                                        print this text
@@ -122,6 +122,7 @@ fn run_serve(args: &[String]) -> Result<(), String> {
         .map_err(|error| format!("cannot prepare the chief stream: {error}"))?;
     let state_dir = root.join(".orch");
     let exe = std::env::current_exe().map_err(|error| format!("cannot locate the orch executable: {error}"))?;
+    let chief_instructions = chief::system_prompt(&workspace);
     let tool_server = orch_supervisor::ToolServer {
         name: orch_supervisor::TOOL_SERVER_NAME.to_owned(),
         command: exe,
@@ -131,6 +132,8 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             abs_socket.to_string_lossy().into_owned(),
             "--actor".to_owned(),
             "chief-agent".to_owned(),
+            "--permission-policy".to_owned(),
+            workspace.chief_permission_policy.word().to_owned(),
         ],
     };
     let config = SupervisorConfig {
@@ -138,6 +141,7 @@ fn run_serve(args: &[String]) -> Result<(), String> {
         state_dir: Some(state_dir),
         chief: Some(chief_key),
         tool_server: Some(tool_server),
+        chief_instructions: Some(chief_instructions),
         ..SupervisorConfig::default()
     };
     let supervisor = Arc::new(Supervisor::with_config(config).map_err(|error| error.0)?);
@@ -432,6 +436,7 @@ fn run_tui(args: &[String]) -> Result<(), String> {
 fn run_mcp(args: &[String]) -> Result<(), String> {
     let mut socket_path = None;
     let mut actor = orch_mcp::DEFAULT_ACTOR.to_owned();
+    let mut allow_answers = true;
     let mut index = 0;
     while index < args.len() {
         match args.get(index).map(String::as_str) {
@@ -448,12 +453,21 @@ fn run_mcp(args: &[String]) -> Result<(), String> {
                 actor = value.to_owned();
                 index += 2;
             }
+            Some("--permission-policy") => {
+                let value = args.get(index + 1).ok_or("`--permission-policy` needs `ask` or `auto`")?;
+                allow_answers = match value.as_str() {
+                    "ask" => false,
+                    "auto" => true,
+                    other => return Err(format!("`--permission-policy` takes `ask` or `auto`, not `{other}`")),
+                };
+                index += 2;
+            }
             Some(other) => return Err(format!("`mcp` does not take `{other}`\n\n{USAGE}")),
             None => break,
         }
     }
     let socket_path = socket_path.unwrap_or_else(default_socket);
-    orch_mcp::run_stdio(socket_path, actor)
+    orch_mcp::run_stdio(socket_path, actor, allow_answers)
 }
 
 fn parse_socket_only(args: &[String], command: &str) -> Result<Option<PathBuf>, String> {

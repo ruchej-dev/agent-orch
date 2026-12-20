@@ -60,6 +60,16 @@ impl Journal {
         self.append(&Json::object(fields))
     }
 
+    pub(crate) fn record_notice(&self, from: &str, message: &str) -> Result<(), SupervisorError> {
+        let record = Json::object(vec![
+            ("time", Json::string(utc_now())),
+            ("type", Json::string("notice")),
+            ("from", Json::string(from)),
+            ("message", Json::string(message)),
+        ]);
+        self.append(&record)
+    }
+
     fn append(&self, record: &Json) -> Result<(), SupervisorError> {
         let Some(path) = &self.path else {
             return Ok(());

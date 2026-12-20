@@ -512,6 +512,7 @@ fn only_the_chief_stream_receives_the_supervisor_tool_server() -> TestResult {
     let config = SupervisorConfig {
         chief: Some(chief.clone()),
         tool_server: Some(server.clone()),
+        chief_instructions: Some("You are the chief.".to_owned()),
         ..SupervisorConfig::default()
     };
     let (supervisor, control) = setup(config)?;
@@ -520,7 +521,9 @@ fn only_the_chief_stream_receives_the_supervisor_tool_server() -> TestResult {
     supervisor.add_stream(spec("chief", "/tmp/chief", "m2")?)?;
     let chief_launch = control.launches(&chief).into_iter().next().ok_or("chief did not launch")?;
     assert_eq!(chief_launch.tool_server, Some(server), "chief gets the supervisor tool server");
+    assert_eq!(chief_launch.instructions.as_deref(), Some("You are the chief."), "chief gets its role prompt");
     let dev_launch = control.launches(&dev).into_iter().next().ok_or("dev did not launch")?;
     assert_eq!(dev_launch.tool_server, None, "ordinary streams do not get the tool server");
+    assert_eq!(dev_launch.instructions, None, "ordinary streams do not get the chief prompt");
     Ok(())
 }

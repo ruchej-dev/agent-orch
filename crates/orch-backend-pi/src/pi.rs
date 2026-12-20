@@ -106,6 +106,9 @@ impl AgentBackend for PiRpc {
         } else {
             command.arg("--exclude-tools").arg(format!("mcp__{TOOL_SERVER_NAME}__*"));
         }
+        if let Some(instructions) = &spec.instructions {
+            command.arg("--append-system-prompt").arg(instructions);
+        }
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = command.spawn().map_err(|error| {
             BackendError::new(format!(
@@ -1346,10 +1349,13 @@ mod tests {
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             resume: None,
             tool_server: Some(server),
+            instructions: Some("You are the chief.".to_owned()),
         };
         let session = backend.launch(spec, Arc::new(NoopSink)).expect("chief script launches");
         let args = std::fs::read_to_string(&args_file).expect("script wrote its args");
         assert!(!args.lines().any(|arg| arg == "--exclude-tools"), "the chief keeps the tools: {args}");
+        assert!(args.lines().any(|arg| arg == "--append-system-prompt"), "chief instructions are passed: {args}");
+        assert!(args.lines().any(|arg| arg == "You are the chief."), "the instruction text is passed: {args}");
         let text = std::fs::read_to_string(&mcp_path).expect("mcp config was written");
         let parsed = Json::parse(&text).expect("mcp config is JSON");
         assert!(parsed.get("mcpServers").and_then(|value| value.get("z3l")).is_some(), "other server kept");
@@ -1486,6 +1492,7 @@ mod tests {
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             resume: Some("sess-42".to_owned()),
             tool_server: None,
+            instructions: None,
         };
         let mut session = backend.launch(spec, Arc::new(NoopSink)).expect("script launches");
         let args = std::fs::read_to_string(&args_file).expect("script wrote its args");
@@ -1507,6 +1514,7 @@ mod tests {
             model: ModelChoice { provider: None, model: "m".to_owned() },
             resume: None,
             tool_server: None,
+            instructions: None,
         };
         let error = backend.launch(spec, Arc::new(NoopSink)).err().map(|error| error.0).unwrap_or_default();
         assert!(error.contains("orch-no-such-program-for-test"), "error names the program: {error}");

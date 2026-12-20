@@ -163,3 +163,19 @@ fn a_chief_reference_names_an_existing_stream_and_round_trips() -> Result<(), Bo
     assert!(error.contains("ghost") && error.contains("chief"), "error names the missing chief stream: {error}");
     Ok(())
 }
+
+#[test]
+fn chief_object_settings_store_instructions_policy_and_rules() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"{ "streams": [ { "key": "dev", "workdir": "/tmp/dev", "backend": "pi", "model": { "model": "m" } } ], "chief": { "stream": null, "instructions": "Main stream is dev.", "permission_policy": "auto", "permission_rules": ["never read ~/.ssh"] } }"#;
+    let config = WorkspaceConfig::parse(text)?;
+    assert_eq!(config.chief, None);
+    assert_eq!(config.chief_instructions.as_deref(), Some("Main stream is dev."));
+    assert_eq!(config.chief_permission_policy, orch_supervisor::ChiefPermissionPolicy::Auto);
+    assert_eq!(config.chief_permission_rules, vec!["never read ~/.ssh".to_owned()]);
+    let reparsed = WorkspaceConfig::parse(&config.to_json_string())?;
+    assert_eq!(reparsed, config);
+    let bad = r#"{ "streams": [], "chief": { "permission_policy": "maybe" } }"#;
+    let error = WorkspaceConfig::parse(bad).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("ask") && error.contains("auto"), "policy error names allowed values: {error}");
+    Ok(())
+}

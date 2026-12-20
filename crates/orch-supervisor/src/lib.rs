@@ -30,7 +30,7 @@ mod state;
 mod supervisor;
 
 pub use client::{ClientError, SocketClient};
-pub use config::{ConfigError, StreamSpec, WorkspaceConfig};
+pub use config::{ChiefPermissionPolicy, ConfigError, StreamSpec, WorkspaceConfig};
 pub use orch_backend::{
     AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog, TOOL_SERVER_NAME, ToolServer, fake,
 };

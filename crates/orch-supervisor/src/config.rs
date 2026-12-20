@@ -29,6 +29,37 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// How the chief agent may answer permission requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChiefPermissionPolicy {
+    /// Ask the owner: the chief may not answer permission requests itself.
+    #[default]
+    Ask,
+    /// Let the chief answer permission requests itself following its rules.
+    Auto,
+}
+
+impl ChiefPermissionPolicy {
+    /// The config word for this policy.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+        }
+    }
+
+    /// Parses the config word.
+    pub fn parse(word: &str) -> Result<Self, ConfigError> {
+        match word {
+            "ask" => Ok(Self::Ask),
+            "auto" => Ok(Self::Auto),
+            other => {
+                Err(ConfigError::new(format!("`chief.permission_policy` must be `ask` or `auto`, found `{other}`")))
+            }
+        }
+    }
+}
+
 /// One stream's config row: everything the supervisor needs to own a stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamSpec {
@@ -64,6 +95,12 @@ pub struct WorkspaceConfig {
     pub streams: Vec<StreamSpec>,
     /// The stream that acts as the chief agent and receives the supervisor tools, when configured.
     pub chief: Option<StreamKey>,
+    /// Project-supplied extra instructions appended to the chief's system prompt.
+    pub chief_instructions: Option<String>,
+    /// Whether the chief may answer permission requests itself or must ask the owner.
+    pub chief_permission_policy: ChiefPermissionPolicy,
+    /// Project-supplied guidance lines for the chief's permission decisions.
+    pub chief_permission_rules: Vec<String>,
 }
 
 impl WorkspaceConfig {
@@ -113,19 +150,106 @@ impl WorkspaceConfig {
             seen.push(spec.key.clone());
             streams.push(spec);
         }
-        let chief = match chief_value {
-            None | Some(Json::Null) => None,
-            Some(Json::String(text)) => Some(
-                StreamKey::new(&text)
-                    .map_err(|error| ConfigError::new(format!("config `chief` is invalid: {error}")))?,
-            ),
+        let mut chief = None;
+        let mut chief_instructions = None;
+        let mut chief_permission_policy = ChiefPermissionPolicy::Ask;
+        let mut chief_permission_rules = Vec::new();
+        match chief_value {
+            None | Some(Json::Null) => {}
+            Some(Json::String(text)) => {
+                chief = Some(
+                    StreamKey::new(&text)
+                        .map_err(|error| ConfigError::new(format!("config `chief` is invalid: {error}")))?,
+                );
+            }
+            Some(Json::Object(fields)) => {
+                let mut stream_value = None;
+                let mut instructions_value = None;
+                let mut policy_value = None;
+                let mut rules_value = None;
+                for (name, value) in fields {
+                    match name.as_str() {
+                        "stream" => match value {
+                            Json::Null => stream_value = Some(None),
+                            Json::String(text) => stream_value = Some(Some(text)),
+                            other => {
+                                return Err(ConfigError::new(format!(
+                                    "`chief.stream` must be a string or null, found {}",
+                                    other.kind()
+                                )));
+                            }
+                        },
+                        "instructions" => match value {
+                            Json::Null => instructions_value = Some(None),
+                            Json::String(text) => instructions_value = Some(Some(text)),
+                            other => {
+                                return Err(ConfigError::new(format!(
+                                    "`chief.instructions` must be a string or null, found {}",
+                                    other.kind()
+                                )));
+                            }
+                        },
+                        "permission_policy" => match value {
+                            Json::String(text) => policy_value = Some(ChiefPermissionPolicy::parse(&text)?),
+                            other => {
+                                return Err(ConfigError::new(format!(
+                                    "`chief.permission_policy` must be a string, found {}",
+                                    other.kind()
+                                )));
+                            }
+                        },
+                        "permission_rules" => match value {
+                            Json::Array(items) => {
+                                let mut rules = Vec::with_capacity(items.len());
+                                for item in items {
+                                    let rule = item.as_str().ok_or_else(|| {
+                                        ConfigError::new("every `chief.permission_rules` entry must be a string")
+                                    })?;
+                                    rules.push(rule.to_owned());
+                                }
+                                rules_value = Some(rules);
+                            }
+                            other => {
+                                return Err(ConfigError::new(format!(
+                                    "`chief.permission_rules` must be an array of strings, found {}",
+                                    other.kind()
+                                )));
+                            }
+                        },
+                        other => {
+                            return Err(ConfigError::new(format!(
+                                "unknown field `{other}` in `chief` (allowed: instructions, permission_policy, permission_rules, stream)"
+                            )));
+                        }
+                    }
+                }
+                let stream_text = match stream_value {
+                    Some(Some(text)) => Some(text),
+                    Some(None) => None,
+                    None => Some("chief".to_owned()),
+                };
+                chief = match stream_text {
+                    Some(text) => Some(
+                        StreamKey::new(&text)
+                            .map_err(|error| ConfigError::new(format!("`chief.stream` is invalid: {error}")))?,
+                    ),
+                    None => None,
+                };
+                chief_instructions = instructions_value.flatten();
+                if let Some(policy) = policy_value {
+                    chief_permission_policy = policy;
+                }
+                if let Some(rules) = rules_value {
+                    chief_permission_rules = rules;
+                }
+            }
             Some(other) => {
                 return Err(ConfigError::new(format!(
-                    "`chief` must be a stream key string or null, found {}",
+                    "`chief` must be a stream key string, an object or null, found {}",
                     other.kind()
                 )));
             }
-        };
+        }
         if let Some(key) = &chief
             && !streams.iter().any(|spec| &spec.key == key)
         {
@@ -133,15 +257,32 @@ impl WorkspaceConfig {
                 "config `chief` names stream `{key}`, which is not in the `streams` list"
             )));
         }
-        Ok(Self { streams, chief })
+        Ok(Self { streams, chief, chief_instructions, chief_permission_policy, chief_permission_rules })
     }
 
     /// The workspace config as a JSON text that [`WorkspaceConfig::parse`] reads back unchanged.
     pub fn to_json_string(&self) -> String {
         let streams = self.streams.iter().map(stream_spec_to_json).collect();
         let mut fields = vec![("streams", Json::array(streams))];
-        if let Some(chief) = &self.chief {
-            fields.push(("chief", Json::string(chief.as_str())));
+        if self.chief.is_some()
+            || self.chief_instructions.is_some()
+            || self.chief_permission_policy != ChiefPermissionPolicy::Ask
+            || !self.chief_permission_rules.is_empty()
+        {
+            let mut chief_fields = Vec::new();
+            match &self.chief {
+                Some(chief) => chief_fields.push(("stream", Json::string(chief.as_str()))),
+                None => chief_fields.push(("stream", Json::Null)),
+            }
+            if let Some(instructions) = &self.chief_instructions {
+                chief_fields.push(("instructions", Json::string(instructions.clone())));
+            }
+            chief_fields.push(("permission_policy", Json::string(self.chief_permission_policy.word())));
+            if !self.chief_permission_rules.is_empty() {
+                let rules = self.chief_permission_rules.iter().cloned().map(Json::string).collect();
+                chief_fields.push(("permission_rules", Json::array(rules)));
+            }
+            fields.push(("chief", Json::object(chief_fields)));
         }
         Json::object(fields).to_json_string()
     }

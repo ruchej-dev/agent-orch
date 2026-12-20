@@ -39,10 +39,54 @@ pub fn ensure(workspace: &mut WorkspaceConfig, root: &Path) -> Result<StreamKey,
     Ok(key)
 }
 
+/// Builds the chief's system instructions from the generic Orch role plus project settings.
+pub fn system_prompt(workspace: &WorkspaceConfig) -> String {
+    let mut prompt = String::from(
+        "You are the chief orchestrator agent for Orch. You own no agent process directly: your only way to inspect or act on streams is the orch MCP tools over the supervisor socket (list_streams, list_permissions, get_stream_status, get_stream_log, get_last_message, wait_for_change, send_prompt, answer_permission, notify_owner). Never assume a private path into another stream.\n         Streams: call list_streams first. Each stream has a key and an optional label; when the owner names a stream or tree such as `core` or `stream/core`, match it against the key or label, and give each requested stream its own prompt (for example `бери в работу следующую задачу своего потока`).\n         Watching: use wait_for_change to wait for statuses, permission requests and new agent events instead of busy polling; use get_stream_log or get_last_message to read a stream's question or final message. When a stream has no work or needs a decision you cannot make, call notify_owner with a concise message and wait for the owner.\n         Actions: send_prompt and answer_permission require confirmed: true and are journaled under your actor. Follow the owner's instructions about which stream is the main stream and how finished work in other streams is merged and closed there; give that follow-up as a prompt to the main stream.\n",
+    );
+    match workspace.chief_permission_policy {
+        orch_supervisor::ChiefPermissionPolicy::Ask => prompt.push_str(
+            "Permission policy: ask the owner. Do not call answer_permission yourself; when a permission request is waiting, call notify_owner with the stream, request id, command/question and offered options, and wait for the owner's decision.\n",
+        ),
+        orch_supervisor::ChiefPermissionPolicy::Auto => prompt.push_str(
+            "Permission policy: you may answer permission requests yourself with answer_permission(confirmed: true), choosing only an offered option. Rules for deciding: allow safe, read-only, in-workdir commands needed for the task; deny commands that read secrets or credentials (SSH/GPG keys, token/password stores, .env/secret files, browser profiles), copy or upload data outside the work (network exfiltration, unknown remotes), delete or destroy important data (rm -rf, reset --hard on unrelated work, dropping databases), escalate privileges, or touch paths outside the stream workdir unless clearly safe. When a command is ambiguous, risky or not covered by the rules, deny or call notify_owner and wait for the owner.\n",
+        ),
+    }
+    if !workspace.chief_permission_rules.is_empty() {
+        prompt.push_str("Project permission rules:\n");
+        for rule in &workspace.chief_permission_rules {
+            prompt.push_str("- ");
+            prompt.push_str(rule);
+            prompt.push('\n');
+        }
+    }
+    if let Some(instructions) = &workspace.chief_instructions {
+        prompt.push_str("Owner project instructions:\n");
+        prompt.push_str(instructions);
+        prompt.push('\n');
+    }
+    prompt
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use orch_supervisor::WorkspaceConfig;
+
+    #[test]
+    fn the_chief_prompt_names_its_role_tools_policy_and_project_rules() -> Result<(), String> {
+        let workspace = WorkspaceConfig::parse(
+            r#"{ "streams": [], "chief": { "stream": null, "permission_policy": "auto", "permission_rules": ["never read ~/.ssh"], "instructions": "The main stream is dev." } }"#,
+        )
+        .map_err(|error| error.0)?;
+        let prompt = system_prompt(&workspace);
+        assert!(prompt.contains("chief orchestrator"), "role is named: {prompt}");
+        assert!(prompt.contains("list_streams") && prompt.contains("wait_for_change"), "tools are listed");
+        assert!(prompt.contains("Permission policy: you may answer"), "policy is included");
+        assert!(prompt.contains("never read ~/.ssh"), "project rule is included");
+        assert!(prompt.contains("The main stream is dev."), "project instructions are included");
+        Ok(())
+    }
 
     #[test]
     fn a_workspace_without_a_chief_gets_one_from_the_first_stream() -> Result<(), String> {

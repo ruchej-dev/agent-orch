@@ -20,6 +20,21 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **C8** Chief role prompt, project policy and watch/notify tools
+  Why: The chief stream currently has tools but no role instructions, no project-level
+   permission policy or rules, no way to watch changes, and no explicit notice to attract the
+   owner when it delegates a question.
+  Shape: Add chief settings in orch.json (instructions, permission_policy ask|auto,
+   permission_rules), inject a generated chief system prompt through
+   LaunchSpec/--append-system-prompt, add MCP tools wait_for_change, get_last_message and
+   notify_owner, and a socket notify command with a Notice supervisor event shown in the TUI
+   banner.
+  Done: Chief launches receive role/tool/policy instructions; project settings carry
+   instructions/policy/rules and policy ask refuses self-answering; wait_for_change,
+   get_last_message and notify_owner work over the socket; notices are journaled, broadcast and
+   shown in the TUI banner; tests and cargo xtask plan are green.
+  `files: crates,app/src,README.md`
+
 ## Bugs
 
 ## Next

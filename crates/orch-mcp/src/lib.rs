@@ -18,6 +18,7 @@
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use orch_core::json::Json;
 use orch_supervisor::SocketClient;
@@ -29,13 +30,20 @@ pub const DEFAULT_ACTOR: &str = "chief-agent";
 pub struct McpServer {
     socket: PathBuf,
     actor: String,
+    allow_answers: bool,
     client: Option<SocketClient>,
 }
 
 impl McpServer {
     /// Creates a server for the supervisor socket at `socket`, acting as `actor`.
     pub fn new(socket: impl Into<PathBuf>, actor: impl Into<String>) -> Self {
-        Self { socket: socket.into(), actor: actor.into(), client: None }
+        Self { socket: socket.into(), actor: actor.into(), allow_answers: true, client: None }
+    }
+
+    /// Sets whether the chief may answer permission requests itself (false when the project asks the owner).
+    pub fn with_allow_answers(mut self, allow_answers: bool) -> Self {
+        self.allow_answers = allow_answers;
+        self
     }
 
     /// Handles one JSON-RPC line and returns the response line, or `None` for a notification.
@@ -106,8 +114,11 @@ impl McpServer {
                 .map(|result| result.to_json_string()),
             "get_stream_status" => self.tool_stream_command("get_stream_status", &arguments, Vec::new()),
             "get_stream_log" => self.tool_stream_command("get_stream_log", &arguments, vec!["limit"]),
+            "get_last_message" => self.tool_last_message(&arguments),
             "send_prompt" => self.tool_send_prompt(&arguments),
             "answer_permission" => self.tool_answer_permission(&arguments),
+            "notify_owner" => self.tool_notify_owner(&arguments),
+            "wait_for_change" => self.tool_wait_for_change(&arguments),
             other => Err(format!("unknown tool `{other}`")),
         };
         Ok(match outcome {
@@ -155,7 +166,30 @@ impl McpServer {
         Ok(result.to_json_string())
     }
 
+    fn tool_last_message(&mut self, arguments: &Json) -> Result<String, String> {
+        let stream = required_string(arguments, "stream")?;
+        let result = self.call_socket(Json::object(vec![
+            ("command", Json::string("get_stream_log")),
+            ("stream", Json::string(stream)),
+        ]))?;
+        let events = result.get("events").and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default();
+        for logged in events.iter().rev() {
+            let event = logged.get("event").cloned().unwrap_or(Json::Null);
+            if event.get("type").and_then(Json::as_str) == Some("message")
+                && let Some(text) = event.get("text").and_then(Json::as_str)
+            {
+                return Ok(text.to_owned());
+            }
+        }
+        Ok("(no assistant message yet)".to_owned())
+    }
+
     fn tool_answer_permission(&mut self, arguments: &Json) -> Result<String, String> {
+        if !self.allow_answers {
+            return Err(
+                "answer_permission is refused because this project's permission_policy is `ask`; call notify_owner with the question and wait for the owner".to_owned(),
+            );
+        }
         let stream = required_string(arguments, "stream")?;
         let request_id = required_string(arguments, "request_id")?;
         let choice = required_string(arguments, "choice")?;
@@ -173,6 +207,70 @@ impl McpServer {
             ("answered_by", Json::string(self.actor.clone())),
         ]))?;
         Ok(result.to_json_string())
+    }
+
+    fn tool_notify_owner(&mut self, arguments: &Json) -> Result<String, String> {
+        let message = required_string(arguments, "message")?;
+        let result = self.call_socket(Json::object(vec![
+            ("command", Json::string("notify")),
+            ("from", Json::string(self.actor.clone())),
+            ("text", Json::string(message)),
+        ]))?;
+        Ok(result.to_json_string())
+    }
+
+    fn watch_state(&mut self) -> Result<Json, String> {
+        let listed = self.call_socket(Json::object(vec![("command", Json::string("list_streams"))]))?;
+        let permissions = self.call_socket(Json::object(vec![("command", Json::string("list_permissions"))]))?;
+        let mut last_seq = Vec::new();
+        if let Some(streams) = listed.get("streams").and_then(Json::as_array) {
+            for stream in streams {
+                if let Some(key) = stream.get("key").and_then(Json::as_str) {
+                    let log = self.call_socket(Json::object(vec![
+                        ("command", Json::string("get_stream_log")),
+                        ("stream", Json::string(key)),
+                        ("limit", Json::integer(1)),
+                    ]))?;
+                    let seq = log
+                        .get("events")
+                        .and_then(Json::as_array)
+                        .and_then(|events| events.last())
+                        .and_then(|event| event.get("seq"))
+                        .and_then(Json::as_i64)
+                        .unwrap_or(0);
+                    last_seq.push(Json::object(vec![("stream", Json::string(key)), ("seq", Json::integer(seq))]));
+                }
+            }
+        }
+        Ok(Json::object(vec![
+            ("streams", listed.get("streams").cloned().unwrap_or(Json::array(Vec::new()))),
+            ("permissions", permissions.get("permissions").cloned().unwrap_or(Json::array(Vec::new()))),
+            ("last_seq", Json::array(last_seq)),
+        ]))
+    }
+
+    fn tool_wait_for_change(&mut self, arguments: &Json) -> Result<String, String> {
+        let timeout = match arguments.get("timeout_ms") {
+            None | Some(Json::Null) => 5_000,
+            Some(value) => {
+                let raw = value.as_i64().ok_or_else(|| "`timeout_ms` must be a non-negative integer".to_owned())?;
+                u64::try_from(raw).map_err(|_| "`timeout_ms` must be a non-negative integer".to_owned())?
+            }
+        };
+        let timeout = timeout.clamp(0, 30_000);
+        let baseline = self.watch_state()?.to_json_string();
+        let deadline = Instant::now() + Duration::from_millis(timeout);
+        loop {
+            if Instant::now() >= deadline {
+                let state = self.watch_state()?;
+                return Ok(Json::object(vec![("changed", Json::Bool(false)), ("state", state)]).to_json_string());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let state = self.watch_state()?;
+            if state.to_json_string() != baseline {
+                return Ok(Json::object(vec![("changed", Json::Bool(true)), ("state", state)]).to_json_string());
+            }
+        }
     }
 
     fn call_socket(&mut self, command: Json) -> Result<Json, String> {
@@ -197,8 +295,8 @@ impl McpServer {
 }
 
 /// Runs the MCP server on stdin/stdout until stdin closes.
-pub fn run_stdio(socket: PathBuf, actor: String) -> Result<(), String> {
-    let mut server = McpServer::new(socket, actor);
+pub fn run_stdio(socket: PathBuf, actor: String, allow_answers: bool) -> Result<(), String> {
+    let mut server = McpServer::new(socket, actor).with_allow_answers(allow_answers);
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -307,6 +405,44 @@ fn tool_list() -> Json {
                     false,
                 ),
             ),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("get_last_message")),
+            (
+                "description",
+                Json::string("Return the last assistant message text of one stream, or a note that there is none yet."),
+            ),
+            ("inputSchema", schema(vec![("stream", string_property())], &["stream"], false)),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("wait_for_change")),
+            (
+                "description",
+                Json::string(
+                    "Wait up to timeout_ms (default 5000, max 30000) for any stream status, permission or latest-event sequence to change; returns changed: true with the fresh streams/permissions/last_seq state or changed: false on timeout.",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema(
+                    vec![(
+                        "timeout_ms",
+                        Json::object(vec![("type", Json::string("integer")), ("minimum", Json::integer(0))]),
+                    )],
+                    &[],
+                    false,
+                ),
+            ),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("notify_owner")),
+            (
+                "description",
+                Json::string(
+                    "Send an attention notice to the owner's console and journal it; use it when delegating a permission question, reporting no tasks or asking for a decision.",
+                ),
+            ),
+            ("inputSchema", schema(vec![("message", string_property())], &["message"], false)),
         ]),
         Json::object(vec![
             ("name", Json::string("send_prompt")),

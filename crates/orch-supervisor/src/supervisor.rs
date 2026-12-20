@@ -52,11 +52,20 @@ pub struct SupervisorConfig {
     pub chief: Option<StreamKey>,
     /// The tool server handed to the chief stream's backend launch.
     pub tool_server: Option<ToolServer>,
+    /// Role/system instructions handed to the chief stream's backend launch.
+    pub chief_instructions: Option<String>,
 }
 
 impl Default for SupervisorConfig {
     fn default() -> Self {
-        Self { event_ring: 256, journal: None, state_dir: None, chief: None, tool_server: None }
+        Self {
+            event_ring: 256,
+            journal: None,
+            state_dir: None,
+            chief: None,
+            tool_server: None,
+            chief_instructions: None,
+        }
     }
 }
 
@@ -140,6 +149,13 @@ pub enum SupervisorEvent {
         /// The stream that was relaunched.
         key: StreamKey,
     },
+    /// A client asked to attract the owner's attention.
+    Notice {
+        /// Who sent the notice (a stream key, actor or `person`).
+        from: String,
+        /// The notice text.
+        message: String,
+    },
 }
 
 enum Command {
@@ -149,6 +165,7 @@ enum Command {
     SetModel { key: StreamKey, model: ModelChoice },
     Answer { key: StreamKey, answered_by: String, answer: PermissionAnswer },
     Restart(StreamKey),
+    Notify { from: String, message: String },
     ListStreams,
     ListPermissions,
     Stream(StreamKey),
@@ -336,6 +353,20 @@ impl Supervisor {
         }
     }
 
+    /// Broadcasts an attention notice from a named client and journals it.
+    pub fn notify(&self, from: impl Into<String>, message: impl Into<String>) -> Result<(), SupervisorError> {
+        let from = from.into();
+        let message = message.into();
+        if from.trim().is_empty() {
+            return Err(SupervisorError::new("a notice needs a non-empty `from`"));
+        }
+        if message.trim().is_empty() {
+            return Err(SupervisorError::new("a notice needs a non-empty `message`"));
+        }
+        let response = self.request(Command::Notify { from, message })?;
+        expect_unit(response, "notify")
+    }
+
     /// Subscribes to status changes, agent events and other supervisor reports.
     pub fn subscribe(&self) -> Result<Receiver<SupervisorEvent>, SupervisorError> {
         match self.request(Command::Subscribe)? {
@@ -384,7 +415,7 @@ fn wrong_reply(command: &str, response: &Response) -> SupervisorError {
 }
 
 fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: SupervisorConfig, loaded: Vec<LoadedStream>) {
-    let SupervisorConfig { event_ring, journal, state_dir, chief, tool_server } = config;
+    let SupervisorConfig { event_ring, journal, state_dir, chief, tool_server, chief_instructions } = config;
     let mut streams = HashMap::new();
     let mut order = Vec::new();
     for item in loaded {
@@ -406,6 +437,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         state: state_dir.map(StateStore::new),
         chief,
         tool_server,
+        chief_instructions,
         tx,
         backends: HashMap::new(),
         streams,
@@ -431,6 +463,7 @@ struct LoopState {
     state: Option<StateStore>,
     chief: Option<StreamKey>,
     tool_server: Option<ToolServer>,
+    chief_instructions: Option<String>,
     tx: Sender<Message>,
     backends: HashMap<String, Box<dyn AgentBackend>>,
     streams: HashMap<StreamKey, StreamRuntime>,
@@ -475,6 +508,11 @@ impl LoopState {
                 self.answer_stream(&key, &answered_by, answer).map(|()| Response::Unit)
             }
             Command::Restart(key) => self.restart_stream(&key).map(|view| Response::Stream(Box::new(view))),
+            Command::Notify { from, message } => {
+                self.journal.record_notice(&from, &message)?;
+                broadcast(&mut self.subscribers, SupervisorEvent::Notice { from, message });
+                Ok(Response::Unit)
+            }
             Command::ListStreams => {
                 let views =
                     self.order.iter().filter_map(|key| self.streams.get(key)).map(StreamRuntime::view).collect();
@@ -540,7 +578,8 @@ impl LoopState {
         let mut out = Vec::new();
         let mut logged_for_disk = Vec::new();
         let tool_server = self.tool_server_for(&spec.key);
-        match launch_session(&self.backends, &self.tx, &spec, None, tool_server) {
+        let instructions = self.instructions_for(&spec.key);
+        match launch_session(&self.backends, &self.tx, &spec, None, tool_server, instructions) {
             Ok(session) => {
                 let token = session.session_token();
                 runtime.session = Some(session);
@@ -579,6 +618,10 @@ impl LoopState {
         if self.chief.as_ref() == Some(key) { self.tool_server.clone() } else { None }
     }
 
+    fn instructions_for(&self, key: &StreamKey) -> Option<String> {
+        if self.chief.as_ref() == Some(key) { self.chief_instructions.clone() } else { None }
+    }
+
     fn persist_record(&self, key: &StreamKey) {
         let (Some(store), Some(runtime)) = (&self.state, self.streams.get(key)) else {
             return;
@@ -605,6 +648,7 @@ impl LoopState {
         let mut out = Vec::new();
         let mut logged_for_disk = Vec::new();
         let tool_server = self.tool_server_for(key);
+        let instructions = self.instructions_for(key);
         {
             let Some(runtime) = self.streams.get_mut(key) else {
                 return;
@@ -626,7 +670,7 @@ impl LoopState {
                 logged_for_disk.push(failed);
             } else {
                 let resume = if supports_resume { runtime.resume_token() } else { None };
-                match launch_session(&self.backends, &self.tx, &spec, resume, tool_server) {
+                match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions) {
                     Ok(session) => {
                         let token = session.session_token();
                         runtime.session = Some(session);
@@ -835,6 +879,7 @@ impl LoopState {
     fn restart_stream(&mut self, key: &StreamKey) -> Result<StreamView, SupervisorError> {
         let mut out = Vec::new();
         let tool_server = self.tool_server_for(key);
+        let instructions = self.instructions_for(key);
         let view = {
             let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
             if runtime.status != Status::Crashed {
@@ -846,7 +891,7 @@ impl LoopState {
             let spec = runtime.spec.clone();
             let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
             let resume = if supports_resume { runtime.resume_token() } else { None };
-            let session = launch_session(&self.backends, &self.tx, &spec, resume, tool_server)?;
+            let session = launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions)?;
             let token = session.session_token();
             runtime.session = Some(session);
             if token.is_some() {
@@ -996,6 +1041,7 @@ fn launch_session(
     spec: &StreamSpec,
     resume: Option<String>,
     tool_server: Option<ToolServer>,
+    instructions: Option<String>,
 ) -> Result<Box<dyn AgentSession>, SupervisorError> {
     let backend = backends
         .get(&spec.backend)
@@ -1006,6 +1052,7 @@ fn launch_session(
         model: spec.model.clone(),
         resume,
         tool_server,
+        instructions,
     };
     let sink = Arc::new(SupervisorSink { key: spec.key.clone(), tx: Mutex::new(tx.clone()) });
     backend.launch(launch_spec, sink).map_err(|error| {

@@ -78,7 +78,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         );
         Some(chief_key)
     };
-    let workspace = WorkspaceConfig { streams, chief };
+    let workspace = WorkspaceConfig {
+        streams,
+        chief,
+        chief_instructions: None,
+        chief_permission_policy: orch_supervisor::ChiefPermissionPolicy::Ask,
+        chief_permission_rules: Vec::new(),
+    };
     workspace.save(&config_path).map_err(|error| error.0)?;
     println!("wrote {} stream(s) to {}", workspace.streams.len(), config_path.display());
     for spec in &workspace.streams {

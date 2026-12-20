@@ -56,6 +56,8 @@ pub struct LaunchSpec {
     pub resume: Option<String>,
     /// The supervisor tool server this stream should reach as tools, for the chief agent only.
     pub tool_server: Option<ToolServer>,
+    /// Extra role/system instructions for this session, when the stream needs them.
+    pub instructions: Option<String>,
 }
 
 /// Where a backend reports the events of one session.

@@ -290,6 +290,7 @@ pub struct TuiApp {
     picker: Option<PickerState>,
     reconnect: bool,
     last_error: Option<String>,
+    notice: Option<String>,
     refresh_needed: bool,
     palette: Palette,
     image_hits: RefCell<Vec<(Rect, String)>>,
@@ -312,6 +313,7 @@ impl TuiApp {
             picker: None,
             reconnect: false,
             last_error: None,
+            notice: None,
             refresh_needed: false,
             palette: Palette::truecolor(),
             image_hits: RefCell::new(Vec::new()),
@@ -356,6 +358,12 @@ impl TuiApp {
         let Some(kind) = record.get("kind").and_then(Json::as_str) else {
             return;
         };
+        if kind == "notice" {
+            let from = record.get("from").and_then(Json::as_str).unwrap_or("?");
+            let message = record.get("message").and_then(Json::as_str).unwrap_or("");
+            self.notice = Some(format!("NOTICE from {from}: {message}"));
+            return;
+        }
         let Some(stream_text) = record.get("stream").and_then(Json::as_str) else {
             return;
         };
@@ -432,6 +440,11 @@ impl TuiApp {
             }
             "stream_added" | "restarted" => {
                 self.refresh_needed = true;
+            }
+            "notice" => {
+                let from = record.get("from").and_then(Json::as_str).unwrap_or("?");
+                let message = record.get("message").and_then(Json::as_str).unwrap_or("");
+                self.notice = Some(format!("NOTICE from {from}: {message}"));
             }
             _ => {}
         }
@@ -686,6 +699,7 @@ impl TuiApp {
             KeyCode::Char('q') => Some(Action::Quit),
             KeyCode::Esc => {
                 self.last_error = None;
+                self.notice = None;
                 None
             }
             KeyCode::Tab => {
@@ -877,6 +891,8 @@ impl TuiApp {
             )
         } else if let Some(error) = &self.last_error {
             (format!("error: {error}"), Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD))
+        } else if let Some(notice) = &self.notice {
+            (notice.clone(), Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD))
         } else if !self.permissions.is_empty() {
             (
                 format!(
@@ -1388,7 +1404,15 @@ fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
                     app.mark_connected();
                     refresh_from_supervisor(&mut app, &mut client, &socket);
                 }
-                NetMsg::Event(record) => app.apply_event(&record),
+                NetMsg::Event(record) => {
+                    let is_notice = record.get("kind").and_then(Json::as_str) == Some("notice");
+                    app.apply_event(&record);
+                    if is_notice {
+                        let mut stdout = std::io::stdout();
+                        let _ = stdout.write_all(b"\x07");
+                        let _ = stdout.flush();
+                    }
+                }
                 NetMsg::Disconnected(reason) => app.mark_disconnected(reason),
             }
         }
@@ -1971,5 +1995,20 @@ mod tests {
         };
         assert_eq!(format_usage_summary(&usage), "↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto)");
         assert_eq!(format_usage_summary(&UsageSummary::default()), "tokens: no usage yet");
+    }
+    #[test]
+    fn a_notice_shows_in_the_banner_until_escape() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        app.apply_event(&Json::object(vec![
+            ("kind", Json::string("notice")),
+            ("from", Json::string("chief-agent")),
+            ("message", Json::string("stream core has no tasks")),
+        ]));
+        let snap = snapshot(&app, 100, 20)?;
+        assert!(snap.contains("NOTICE from chief-agent: stream core has no tasks"), "notice is visible: {snap}");
+        let _ = press(&mut app, KeyCode::Esc);
+        let cleared = snapshot(&app, 100, 20)?;
+        assert!(!cleared.contains("NOTICE from"), "escape clears the notice: {cleared}");
+        Ok(())
     }
 }

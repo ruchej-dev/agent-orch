@@ -143,7 +143,16 @@ fn a_scripted_chief_watches_the_board_and_acts_only_after_confirmation() -> Test
         .flatten()
         .filter_map(|tool| tool.get("name").and_then(Json::as_str))
         .collect();
-    for required in ["list_streams", "get_stream_status", "get_stream_log", "send_prompt", "answer_permission"] {
+    for required in [
+        "list_streams",
+        "get_stream_status",
+        "get_stream_log",
+        "get_last_message",
+        "wait_for_change",
+        "notify_owner",
+        "send_prompt",
+        "answer_permission",
+    ] {
         assert!(tools.contains(&required), "tool `{required}` is listed: {tools:?}");
     }
 
@@ -260,6 +269,52 @@ fn a_scripted_chief_watches_the_board_and_acts_only_after_confirmation() -> Test
     let answer_record = records.get(1).ok_or("missing answer record")?;
     assert_eq!(answer_record.get("type").and_then(Json::as_str), Some("permission_answer"));
     assert_eq!(answer_record.get("answered_by").and_then(Json::as_str), Some(DEFAULT_ACTOR));
+
+    assert!(control.emit(&dev, AgentEvent::Message { text: "stream core finished".to_owned() }));
+    wait_for(
+        || {
+            supervisor.recent_events(&dev, None).is_ok_and(|events| {
+                events
+                    .iter()
+                    .any(|logged| logged.event == AgentEvent::Message { text: "stream core finished".to_owned() })
+            })
+        },
+        "dev final message",
+    )?;
+    let (last_message, is_error) =
+        tool_call(&mut mcp, "get_last_message", Json::object(vec![("stream", Json::string("dev"))]))?;
+    assert!(!is_error, "get_last_message works: {last_message}");
+    assert_eq!(last_message, "stream core finished");
+
+    let (waited, is_error) =
+        tool_call(&mut mcp, "wait_for_change", Json::object(vec![("timeout_ms", Json::integer(0))]))?;
+    assert!(!is_error, "wait_for_change returns on zero timeout: {waited}");
+    assert!(Json::parse(&waited)?.get("changed").and_then(Json::as_bool) == Some(false));
+
+    let (notified, is_error) =
+        tool_call(&mut mcp, "notify_owner", Json::object(vec![("message", Json::string("core has no tasks"))]))?;
+    assert!(!is_error, "notify_owner succeeds: {notified}");
+    let records = journal_records(&journal_path)?;
+    assert_eq!(records.len(), 3);
+    let notice = records.get(2).ok_or("missing notice record")?;
+    assert_eq!(notice.get("type").and_then(Json::as_str), Some("notice"));
+    assert_eq!(notice.get("from").and_then(Json::as_str), Some(DEFAULT_ACTOR));
+    assert_eq!(notice.get("message").and_then(Json::as_str), Some("core has no tasks"));
+
+    let mut strict = McpServer::new(server.path(), DEFAULT_ACTOR).with_allow_answers(false);
+    let (refused, is_error) = tool_call(
+        &mut strict,
+        "answer_permission",
+        Json::object(vec![
+            ("stream", Json::string("dev")),
+            ("request_id", Json::string("r1")),
+            ("choice", Json::string("Allow once")),
+            ("confirmed", Json::Bool(true)),
+        ]),
+    )?;
+    assert!(is_error, "ask policy refuses self-answering: {refused}");
+    assert!(refused.contains("permission_policy"), "refusal names the policy: {refused}");
+    assert_eq!(journal_records(&journal_path)?.len(), 3, "a refused answer writes no journal record");
     Ok(())
 }
 

@@ -39,6 +39,11 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   bottom info line, and statuses use bright working/waiting/idle colors (B5); the TUI uses explicit
   truecolor RGB colors so themes cannot wash them to gray, and every transcript prefix has its own
   color (B6).
+- The chief stream receives a generated role/system prompt (tools, stream key/label matching,
+  watching and permission policy) plus project settings from `orch.json` (`chief.instructions`,
+  `chief.permission_policy` ask|auto, `chief.permission_rules`); `wait_for_change`,
+  `get_last_message` and `notify_owner` tools watch and alert, and `ask` policy refuses
+  self-answering (C8).
 - Image tool results now show a highlighted `image: <path>` line in the transcript; clicking the
   path opens the image with the system viewer (C7).
 - `orch tui --system-colors` switches the console from its default truecolor RGB palette to the

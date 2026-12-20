@@ -228,6 +228,18 @@ Actor name recorded in the journal for
 actions; default
 .IR chief-agent .
 .TP
+.BI \-\-permission-policy " ask|auto"
+For
+.BR mcp :
+.I ask
+refuses
+.B answer_permission
+so the chief delegates to the owner with
+.BR notify_owner ;
+.I auto
+(default)
+allows it.
+.TP
 .B \-\-print
 Print the embedded manual page text in
 .BR "orch man" .
@@ -254,7 +266,16 @@ Unknown fields are refused so a project-specific field cannot slip in.
 .PP
 A stream key is lowercase letters, digits and
 .BR \- ,
-starting with a letter. The
+starting with a letter.  The root
+.I chief
+may be a stream key string (legacy) or an object with
+.IR stream ,
+.IR instructions ,
+.IR permission_policy
+.RI ( ask " or " auto ),
+and
+.IR permission_rules ;
+the chief stream's system prompt is built from the object and passed to the backend. The
 .I label
 and
 .I model.provider
@@ -302,6 +323,11 @@ exposes
 .B send_prompt
 and
 .BR answer_permission ,
+plus
+.BR get_last_message ,
+.BR wait_for_change
+and
+.BR notify_owner ,
 each mapping to the supervisor socket command. The first four are read-only;
 .B send_prompt
 and

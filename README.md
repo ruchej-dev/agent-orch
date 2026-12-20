@@ -139,17 +139,37 @@ absent and disappears when the console reconnects and reloads the board.
 ## Chief agent over MCP
 
 The chief is the stream named by `"chief"` in `orch.json` (normally the `chief` stream created by
-`orch init` or added by `orch serve`). On a `pi` backend the supervisor writes/updates the `orch`
-entry in `~/.pi/agent/mcp.json` when launching that stream, so no manual `mcp.json` edit is needed;
-other streams get `--exclude-tools mcp__orch__*`. For any other MCP client the server command is:
+`orch init` or added by `orch serve`). The config can carry its role settings and project policy:
 
-```sh
-orch mcp --socket .orch/orch.sock --actor chief-agent
+```json
+"chief": {
+  "stream": "chief",
+  "permission_policy": "ask",
+  "permission_rules": ["never read ~/.ssh or .env files"],
+  "instructions": "The main stream is dev; after core/render finish, ask dev to merge and close the task."
+}
 ```
 
-Tools: `list_streams`, `list_permissions`, `get_stream_status`, `get_stream_log` (read-only) and
-`send_prompt`, `answer_permission` (require `"confirmed": true`). Every chief action is journaled
-with its actor.
+`permission_policy` is `ask` by default (the chief may not answer permissions itself and must
+`notify_owner`) or `auto` (the chief answers following its generic safety rules plus
+`permission_rules`). `instructions` is project-specific text added to the chief's system prompt;
+the generic role/tool description is injected automatically through the backend's
+`--append-system-prompt`. On a `pi` backend the supervisor writes/updates the `orch` entry in
+`~/.pi/agent/mcp.json` when launching the chief stream, preserving other servers; ordinary streams
+get `--exclude-tools mcp__orch__*`.
+
+For any other MCP client:
+
+```sh
+orch mcp --socket .orch/orch.sock --actor chief-agent [--permission-policy ask|auto]
+```
+
+Tools: `list_streams`, `list_permissions`, `get_stream_status`, `get_stream_log`,
+`get_last_message`, `wait_for_change`, `notify_owner` and `send_prompt`, `answer_permission`
+(the mutations require `"confirmed": true`; with policy `ask`, `answer_permission` is refused).
+`wait_for_change` long-polls the board and returns fresh streams/permissions/last sequence numbers;
+`notify_owner` shows a bold `NOTICE from chief-agent: ...` banner in the TUI (and rings the bell)
+and is journaled. Every chief action is journaled with its actor.
 
 ## Manual page
 

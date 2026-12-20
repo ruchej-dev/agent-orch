@@ -261,6 +261,18 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             let view = supervisor.stream(&key).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(stream_view_to_json(&view)))
         }
+        "notify" => {
+            let message = request_text(request)?;
+            let from = match request.get("from") {
+                None | Some(Json::Null) => "person".to_owned(),
+                Some(Json::String(text)) => text.clone(),
+                Some(other) => {
+                    return Err(format!("`from` must be a string or null, found {}", other.kind()));
+                }
+            };
+            supervisor.notify(from, message).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(Json::object(Vec::new())))
+        }
         "list_permissions" => {
             let permissions = supervisor.open_permissions().map_err(|error| error.0)?;
             let items = permissions.iter().map(open_permission_to_json).collect();
