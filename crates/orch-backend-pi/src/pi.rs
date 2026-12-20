@@ -271,6 +271,21 @@ impl PiSession {
         }
     }
 
+    /// Re-reads pi state and refreshes the cached model settings; a failed or slow read
+    /// keeps the previous values, because the next event corrects them.
+    fn refresh_state(&mut self) {
+        let state = self.query_state();
+        if let Some(id) = state.session_id {
+            self.session_id = Some(id);
+        }
+        if let Some(window) = state.context_window {
+            *lock(&self.state.context_window) = Some(window);
+        }
+        if let Some(auto) = state.auto_compact {
+            *lock(&self.state.auto_compact) = Some(auto);
+        }
+    }
+
     fn query_state(&self) -> PiState {
         let response = self.request_with_timeout(
             |id| Json::object(vec![("id", Json::string(id)), ("type", Json::string("get_state"))]),
@@ -327,6 +342,7 @@ impl AgentSession for PiSession {
             let reason = response.get("error").and_then(Json::as_str).unwrap_or("no reason given");
             return Err(BackendError::new(format!("pi refused model `{}`: {reason}", model.model)));
         }
+        self.refresh_state();
         Ok(())
     }
 
@@ -337,14 +353,7 @@ impl AgentSession for PiSession {
             let reason = response.get("error").and_then(Json::as_str).unwrap_or("no reason given");
             return Err(BackendError::new(format!("pi refused new_session: {reason}")));
         }
-        let state = self.query_state();
-        self.session_id = state.session_id;
-        if state.context_window.is_some() {
-            *lock(&self.state.context_window) = state.context_window;
-        }
-        if state.auto_compact.is_some() {
-            *lock(&self.state.auto_compact) = state.auto_compact;
-        }
+        self.refresh_state();
         lock(&self.state.tool_paths).clear();
         Ok(())
     }
@@ -1328,7 +1337,7 @@ mod tests {
             .set_model(ModelChoice { provider: Some("anthropic".to_owned()), model: "claude".to_owned() })
             .expect("set_model writes");
         let lines = written_lines(&harness.written);
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 5);
         assert_eq!(lines.first().and_then(|line| line.get("type")).and_then(Json::as_str), Some("prompt"));
         assert_eq!(lines.first().and_then(|line| line.get("message")).and_then(Json::as_str), Some("hello"));
         assert_eq!(lines.get(1).and_then(|line| line.get("type")).and_then(Json::as_str), Some("steer"));
@@ -1338,10 +1347,12 @@ mod tests {
         assert_eq!(model_line.get("type").and_then(Json::as_str), Some("set_model"));
         assert_eq!(model_line.get("provider").and_then(Json::as_str), Some("anthropic"));
         assert_eq!(model_line.get("modelId").and_then(Json::as_str), Some("claude"));
+        let state_line = lines.get(4).expect("get_state line");
+        assert_eq!(state_line.get("type").and_then(Json::as_str), Some("get_state"));
         let mut ids: Vec<&str> = lines.iter().filter_map(|line| line.get("id").and_then(Json::as_str)).collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 4, "every command has its own id");
+        assert_eq!(ids.len(), 5, "every command has its own id");
     }
 
     #[test]

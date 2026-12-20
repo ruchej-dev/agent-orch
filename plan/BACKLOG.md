@@ -19,16 +19,16 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-
-## Bugs
-
-## Next
-- `[ ]` **X17** A model switch keeps the old models state
+- `[~]` **X17** A model switch keeps the old models state
   Why: set_model never re-reads state, so a stream keeps reporting the old model context window
    after a switch
   Shape: After set_model succeeds the pi backend re-reads get_state and refreshes the cached
    context window, auto-compaction and thinking level, like new_session does
   `files: crates/orch-backend-pi/src/pi.rs`
+
+## Bugs
+
+## Next
 - `[ ]` **C11** Streams carry a thinking level between person and agen
   Why: pi picks a thinking level when the model switches, but orch can neither show it on the
    card nor change it
