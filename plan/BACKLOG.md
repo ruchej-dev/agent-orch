@@ -19,7 +19,13 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **B12** Keep terminal commands out of the agent context and render their output as a framed ANSI block
+
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **B12** Keep terminal commands out of the agent context and render their output as a framed ANSI block
   Why: A person's ! terminal command is sent to the backend with excludeFromContext=false, so
    pi records a bashExecution message that the model receives as a user message (Ran `git
    status`...), and its output is rendered as plain white text with raw ANSI escapes showing up
@@ -31,13 +37,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: Terminal commands no longer reach the agent context, output streams in one green-framed
    ANSI-colored block distinct from agent log lines, raw escape artifacts are gone, and
    tests/docs/CHANGELOG cover it.
-  `files: app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+  `files: app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `a162184`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **B11** Pin the chief stream at the bottom, scroll the other streams and jump to the chief with Space
   Why: The stream list can grow past the left pane with no scrolling and the chief row is not
    fixed, so the owner loses sight of the chief and must step through every stream to reach it.
