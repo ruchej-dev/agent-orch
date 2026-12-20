@@ -807,6 +807,7 @@ pub struct TuiApp {
     logs: HashMap<StreamKey, Vec<LoggedEvent>>,
     permissions: Vec<OpenPermission>,
     selected: usize,
+    return_stream: Option<StreamKey>,
     permission_cursor: usize,
     permission_scroll: usize,
     permission_scroll_limit: Cell<usize>,
@@ -837,6 +838,7 @@ impl TuiApp {
             logs: HashMap::new(),
             permissions: Vec::new(),
             selected: 0,
+            return_stream: None,
             permission_cursor: 0,
             permission_scroll: 0,
             permission_scroll_limit: Cell::new(0),
@@ -1072,6 +1074,7 @@ impl TuiApp {
                     self.selected = self.streams.len().saturating_sub(1);
                 }
                 self.last_error = None;
+                self.remember_selection();
             }
             RequestTag::ListPermissions => {
                 let Some(items) = result.get("permissions").and_then(Json::as_array) else {
@@ -1883,7 +1886,7 @@ impl TuiApp {
                 self.move_up();
                 None
             }
-            KeyCode::Char(' ') => self.jump_to_chief(),
+            KeyCode::Char(' ') => self.toggle_chief(),
             KeyCode::PageDown => {
                 if self.permissions.is_empty() {
                     self.scroll = self.scroll.saturating_sub(10);
@@ -1953,9 +1956,25 @@ impl TuiApp {
         order
     }
 
-    fn jump_to_chief(&mut self) -> Option<Action> {
+    /// Toggles Space between the chief stream and the last non-chief stream selected before it.
+    fn toggle_chief(&mut self) -> Option<Action> {
+        let selected_is_chief = self.selected_key().is_some_and(|key| is_chief_stream(&key));
+        if selected_is_chief {
+            let previous = self.return_stream.take();
+            let index = previous
+                .and_then(|key| self.streams.iter().position(|view| view.key == key && !is_chief_stream(&view.key)));
+            if let Some(index) = index {
+                self.selected = index;
+                self.scroll = 0;
+                self.refresh_needed = true;
+            }
+            return None;
+        }
         match self.streams.iter().position(|view| is_chief_stream(&view.key)) {
             Some(index) => {
+                if let Some(key) = self.selected_key() {
+                    self.return_stream = Some(key);
+                }
                 if self.selected != index {
                     self.selected = index;
                     self.scroll = 0;
@@ -1970,6 +1989,15 @@ impl TuiApp {
         }
     }
 
+    /// Remembers the selected non-chief stream as Space's return target after the chief.
+    fn remember_selection(&mut self) {
+        if let Some(key) = self.selected_key()
+            && !is_chief_stream(&key)
+        {
+            self.return_stream = Some(key);
+        }
+    }
+
     fn move_down(&mut self) {
         match self.focus {
             Focus::Streams => {
@@ -1980,6 +2008,7 @@ impl TuiApp {
                     self.selected = *next;
                     self.scroll = 0;
                     self.refresh_needed = true;
+                    self.remember_selection();
                 }
             }
             Focus::Inbox => {
@@ -2005,6 +2034,7 @@ impl TuiApp {
                     self.selected = *previous;
                     self.scroll = 0;
                     self.refresh_needed = true;
+                    self.remember_selection();
                 }
             }
             Focus::Inbox => {
@@ -2479,7 +2509,7 @@ impl TuiApp {
                 let hint = if self.select_mode {
                     "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
                 } else {
-                    "Tab focus · j/k move/scroll · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
+                    "Tab focus · j/k move/scroll · Space chief toggle · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
                 };
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
@@ -4173,6 +4203,16 @@ mod tests {
         let jumped = snapshot(&app, 80, 24)?;
         let left = left_panel(&jumped);
         assert!(left.contains("> chief"), "the chief row is selected after Space: {left}");
+        let _ = app.take_refresh();
+        let _ = press(&mut app, KeyCode::Char(' '));
+        assert_eq!(
+            app.selected_key().map(|key| key.as_str().to_owned()),
+            Some("s08".to_owned()),
+            "Space again returns to the stream selected before the chief"
+        );
+        assert!(app.take_refresh(), "returning from the chief reloads the stream's transcript");
+        let _ = press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.selected_key().map(|key| key.as_str().to_owned()), Some("chief".to_owned()));
         let _ = press(&mut app, KeyCode::Char('k'));
         assert_eq!(
             app.selected_key().map(|key| key.as_str().to_owned()),

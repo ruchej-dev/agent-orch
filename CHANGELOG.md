@@ -11,6 +11,8 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   the supervisor and protocol carry it, `orch thinking <stream> <level>` sets it from the CLI,
   and `orch tui` shows it on stream cards and the info line, opens a searchable level picker with
   `t` or `/thinking [level]`, and logs level changes in the transcript (C11, B13).
+- `Space` in `orch tui` toggles between the chief stream and the last other stream selected
+  before jumping to the chief (B14).
 
 ## 0.3.1 - 2026-12-20
 

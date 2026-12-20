@@ -235,7 +235,7 @@ not edit pi settings, so a local model whose provider only exposes one level nee
 ┌ Permissions (0)────────────────────────────────────────────────────────────────────────────┐
 │ no open permission requests                                                                │
 └────────────────────────────────────────────────────────────────────────────┘
-Tab focus · j/k move/scroll · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · …
+Tab focus · j/k move/scroll · Space chief toggle · i prompt · x abort · w wake · z sleep · m models · t thinking · …
 stream stream/core (stream/core) · working · model opencode-go-2/deepseek-v4.1-flash · thinking high · /work/…
 ↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto) · CPU 12.5% · RAM 128M
 ```
@@ -252,7 +252,8 @@ field.
 - `Tab` — cycle focus: streams / log / permissions; the focused pane has a bright yellow bold
   border and a `* ` title marker (`* Streams`, `* Stream ... — transcript`, `* Permissions (N)`)
 - `j` / `k` — move in the focused list, or scroll the log
-- `Space` — jump straight to the chief stream and load its transcript
+- `Space` — toggle between the chief stream and the last other stream selected before jumping
+  to the chief, loading the selected transcript
 - `i` or `Enter` — prompt input: the box wraps and grows with multi-line text and has a real
   cursor. `Enter` sends, `Shift+Enter` / `Alt+Enter` / `Ctrl+J` (or a trailing `\` before `Enter`)
   inserts a newline, `Ctrl+S` steers, `Esc` cancels. Edit with arrows/`Home`/`End` (or
@@ -307,7 +308,8 @@ transcript as `— thinking level: <level> —`.
 Stream cards on the left show key, label, status, thinking level (when the backend reports one) and
 last activity without repeating the provider/model; the `chief` stream row is pinned at the bottom
 of the pane under a horizontal divider, while the other streams form a scrolling list above it
-that keeps the selected card in view (and `Space` jumps to the chief), and `started:` lines use
+that keeps the selected card in view (and `Space` toggles between the chief and the last other
+stream selected before it), and `started:` lines use
 their own blue color in the transcript; the selected stream's provider/model, thinking level and
 workdir appear in the bottom info line, and the line below it shows its usage metrics like pi's
 footer:

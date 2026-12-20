@@ -20,6 +20,13 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **B14** Space toggles between the chief stream and the last stream viewed before it
+  Why: Space currently only jumps to the chief stream, so returning to the stream the person
+   was reading takes a walk through the list.
+  Shape: Space toggles between the chief stream and the last other stream selected before
+   jumping to the chief, loading the selected transcript; tests and docs cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
 ## Bugs
 
 ## Next
