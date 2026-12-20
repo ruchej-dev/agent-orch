@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X7** Run terminal ! and !! commands from the TUI through the backend
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X7** Run terminal ! and !! commands from the TUI through the backend
   Why: The TUI prompt input has no way to run a terminal command in the stream's work
    directory: pi lets the person type !command (and !!command without sending output to the
    model), but orch cannot.
@@ -34,13 +39,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    events, the fake records RunCommand, the TUI submits !/!! commands and shows bash-mode
    hint/transcript lines, tests cover backend, supervisor/socket and TUI, and docs/CHANGELOG
    describe ! and !!.
-  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests/socket.rs,app/src/tui.rs,README.md,man/man1/orch.1`
+  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests/socket.rs,app/src/tui.rs,README.md,man/man1/orch.1` — `69d7920`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **X6** TUI transcript wraps long log lines instead of clipping them
   Why: The transcript pane renders each log line as one unwrapped row, so long agent messages,
    tool results and commands are cut off at the pane edge and cannot be read in full.
