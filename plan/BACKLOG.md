@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B6** Use truecolor RGB palette and color transcript prefixes
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **B6** Use truecolor RGB palette and color transcript prefixes
   Why: The kitty theme maps ANSI colors 0-15 to muted pastels so the console looks monochrome,
    and transcript prefixes all read alike.
   Shape: Use explicit truecolor RGB colors for statuses, cards, borders, banners, inbox, picker
@@ -31,13 +36,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    have distinct colors and separate spans; style and snapshot tests pin the RGB colors and
    prefix text; README explains the truecolor palette; cargo test and cargo xtask plan are
    green.
-  `files: app/src,README.md`
+  `files: app/src,README.md` — `7791157`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **B5** Move stream model to the info line and brighten stream status colors
   Why: The left stream cards repeat the provider/model on every row instead of showing the
    selected stream's profile in the info line, and status colors are too muted to tell working,
