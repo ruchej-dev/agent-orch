@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B7** Add a --system-colors flag for the TUI palette
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **B7** Add a --system-colors flag for the TUI palette
   Why: The owner wants the current truecolor palette as the default but also a flag to follow
    the terminal theme ANSI colors.
   Shape: Introduce a Palette with truecolor (current RGB constants) and system (indexed ANSI
@@ -29,13 +34,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: Default TUI keeps the current truecolor RGB colors; orch tui --system-colors uses
    indexed system colors for all panes and transcript prefixes; help/man/README document the
    flag; tests pin both palettes; cargo test and cargo xtask plan are green.
-  `files: app/src,README.md`
+  `files: app/src,README.md` — `e566326`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **C6** Show token, cache, cost and context usage metrics in the TUI
   Why: The console shows only status, model and workdir, not the token, cache, cost and context
    usage the owner sees in pi footer.
