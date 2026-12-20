@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X9** Accept Russian keyboard layout shortcuts in the TUI
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X9** Accept Russian keyboard layout shortcuts in the TUI
   Why: With a Russian keyboard layout the TUI's letter shortcuts type Cyrillic characters (о,
    л, ш, ч, ь, т, ы, к, й, а, п, в) and do not navigate, pick models or answer permissions, so
    the console is unusable without switching layout.
@@ -30,13 +35,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: Normal-mode navigation/actions, model picker j/k and the new-session y confirmation
    accept the corresponding Russian layout keys, prompt input still inserts Cyrillic text
    unchanged, tests cover the mapping, and docs mention it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+  `files: app/src/tui.rs,README.md,man/man1/orch.1` — `14c6e79`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **X8** Add a pi-like slash-command autocomplete menu and built-in console commands
   Why: Pi's editor opens a filtered slash-command menu when the text starts with / and runs
    built-in commands; orch's input treated every slash line as a plain prompt, so there was no
