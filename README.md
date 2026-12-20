@@ -105,8 +105,12 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `1`..`9` — answer with the numbered offered option
 - `r` — refresh, `q` — quit
 
-A banner says `supervisor unavailable — reconnecting…` while `orch serve` is absent and disappears
-when the console reconnects and reloads the board.
+Statuses, stream cards, transcript events (messages, tool calls/results, permissions, failures,
+exits), the permission inbox and the model picker are color-coded. When a permission request is
+waiting, the top banner turns yellow and names the one-key answers (`a` allow once, `f` for the
+session, `d` deny, `1..9` any offered option). A red banner says `supervisor unavailable —
+reconnecting…` while `orch serve` is absent and disappears when the console reconnects and reloads
+the board.
 
 ## Chief agent over MCP
 

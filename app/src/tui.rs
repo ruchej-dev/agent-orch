@@ -27,8 +27,8 @@ use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Text};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -666,17 +666,23 @@ impl TuiApp {
     }
 
     fn render_banner(&self, frame: &mut Frame, area: Rect) {
-        let text = if self.reconnect {
-            "supervisor unavailable — reconnecting…".to_owned()
+        let (text, style) = if self.reconnect {
+            (
+                "supervisor unavailable — reconnecting…".to_owned(),
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            )
         } else if let Some(error) = &self.last_error {
-            format!("error: {error}")
+            (format!("error: {error}"), Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))
+        } else if !self.permissions.is_empty() {
+            (
+                format!(
+                    "{} permission request(s) waiting — a allow once · f session · d deny · 1..9 option (Tab inbox)",
+                    self.permissions.len()
+                ),
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            )
         } else {
-            format!("connected · focus: {} · q quit", self.focus.word())
-        };
-        let style = if self.reconnect || self.last_error.is_some() {
-            Style::default().add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
+            (format!("connected · focus: {} · q quit", self.focus.word()), Style::default().fg(Color::Green))
         };
         frame.render_widget(Paragraph::new(Line::from(text)).style(style), area);
     }
@@ -687,21 +693,38 @@ impl TuiApp {
             .iter()
             .enumerate()
             .map(|(index, view)| {
-                let marker = if index == self.selected { "> " } else { "  " };
+                let selected = index == self.selected;
+                let marker = if selected { "> " } else { "  " };
                 let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
                 let activity = self.last_activity.get(&view.key).cloned().unwrap_or_default();
-                let head = format!("{marker}{}{label} · {}", view.key, view.status.word());
-                let detail = format!("   {} · {activity}", format_model(&view.model));
-                let style = if index == self.selected {
-                    Style::default().add_modifier(Modifier::REVERSED)
+                let base = if selected {
+                    Style::default().bg(Color::DarkGray).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                 };
-                ListItem::new(Text::from(vec![Line::from(head), Line::from(detail)])).style(style)
+                let head = Line::from(vec![
+                    Span::styled(marker.to_owned(), base.fg(status_color(view.status))),
+                    Span::styled(view.key.to_string(), base.fg(Color::White).add_modifier(Modifier::BOLD)),
+                    Span::styled(label, base.fg(Color::Gray)),
+                    Span::styled(" · ".to_owned(), base.fg(Color::DarkGray)),
+                    Span::styled(
+                        view.status.word().to_owned(),
+                        base.fg(status_color(view.status)).add_modifier(Modifier::BOLD),
+                    ),
+                ]);
+                let detail = Line::from(vec![
+                    Span::styled("   ".to_owned(), base),
+                    Span::styled(format_model(&view.model), base.fg(Color::Cyan)),
+                    Span::styled(" · ".to_owned(), base.fg(Color::DarkGray)),
+                    Span::styled(activity, base.fg(Color::Gray)),
+                ]);
+                ListItem::new(Text::from(vec![head, detail]))
             })
             .collect();
         let title = if self.streams.is_empty() { "Streams (none)".to_owned() } else { "Streams".to_owned() };
-        let list = List::new(items).block(Block::default().borders(Borders::ALL).title(title));
+        let block =
+            Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::DarkGray)).title(title);
+        let list = List::new(items).block(block);
         frame.render_widget(list, area);
     }
 
@@ -716,53 +739,70 @@ impl TuiApp {
         let visible = usize::from(area.height).saturating_sub(3).max(1);
         let end = lines.len().saturating_sub(self.scroll.min(lines.len()));
         let start = end.saturating_sub(visible);
-        let shown: Vec<Line> = lines.get(start..end).unwrap_or(&[]).iter().cloned().map(Line::from).collect();
+        let shown: Vec<Line> = lines.get(start..end).map(<[Line]>::to_vec).unwrap_or_default();
         let title = match &view.label {
             Some(label) => format!("Stream `{}` ({label}) — transcript", view.key),
             None => format!("Stream `{}` — transcript", view.key),
         };
-        let paragraph = Paragraph::new(Text::from(shown)).block(Block::default().borders(Borders::ALL).title(title));
+        let block =
+            Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::DarkGray)).title(title);
+        let paragraph = Paragraph::new(Text::from(shown)).block(block);
         frame.render_widget(paragraph, area);
     }
 
     fn render_inbox(&self, frame: &mut Frame, area: Rect) {
         let items: Vec<ListItem> = if self.permissions.is_empty() {
-            vec![ListItem::new(Line::from("no open permission requests"))]
+            vec![ListItem::new(Line::styled("no open permission requests", Style::default().fg(Color::Gray)))]
         } else {
             self.permissions
                 .iter()
                 .enumerate()
                 .map(|(index, open)| {
-                    let marker = if index == self.permission_cursor { "> " } else { "  " };
-                    let line = format!(
-                        "{marker}{} {}: {} [{}]",
-                        open.stream,
-                        open.request.id,
-                        open.request.title,
-                        open.request.options.join(", ")
-                    );
-                    let style = if index == self.permission_cursor && self.focus == Focus::Inbox {
-                        Style::default().add_modifier(Modifier::REVERSED)
+                    let selected = index == self.permission_cursor;
+                    let marker = if selected { "> " } else { "  " };
+                    let base = if selected && self.focus == Focus::Inbox {
+                        Style::default().bg(Color::Blue).fg(Color::White).add_modifier(Modifier::BOLD)
+                    } else if selected {
+                        Style::default().add_modifier(Modifier::BOLD)
                     } else {
                         Style::default()
                     };
-                    ListItem::new(Line::from(line)).style(style)
+                    let line = Line::from(vec![
+                        Span::styled(marker.to_owned(), base.fg(Color::Red)),
+                        Span::styled(open.stream.to_string(), base.fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+                        Span::styled(" ".to_owned(), base),
+                        Span::styled(open.request.id.clone(), base.fg(Color::Cyan)),
+                        Span::styled(format!(": {}", open.request.title), base),
+                        Span::styled(format!(" [{}]", open.request.options.join(", ")), base.fg(Color::Gray)),
+                    ]);
+                    ListItem::new(line)
                 })
                 .collect()
         };
         let title = format!("Permissions ({})", self.permissions.len());
-        let list = List::new(items).block(Block::default().borders(Borders::ALL).title(title));
+        let border = if self.permissions.is_empty() { Color::DarkGray } else { Color::Red };
+        let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(border)).title(title);
+        let list = List::new(items).block(block);
         frame.render_widget(list, area);
     }
 
     fn render_input(&self, frame: &mut Frame, area: Rect) {
         let lines = match self.mode {
             Mode::Input => vec![
-                Line::from(format!("> {}_", self.input_text)),
-                Line::from("Enter send · Ctrl+S steer · Esc cancel"),
+                Line::from(vec![
+                    Span::styled("> ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("{}_", self.input_text), Style::default().fg(Color::White)),
+                ]),
+                Line::styled("Enter send · Ctrl+S steer · Esc cancel", Style::default().fg(Color::DarkGray)),
             ],
             Mode::ModelPicker => {
-                vec![Line::from("model picker: j/k choose · Enter switch · Esc cancel"), Line::from("")]
+                vec![
+                    Line::styled(
+                        "model picker: j/k choose · Enter switch · Esc cancel",
+                        Style::default().fg(Color::Cyan),
+                    ),
+                    Line::styled("", Style::default()),
+                ]
             }
             Mode::Normal => {
                 let hint = "Tab focus · j/k move/scroll · i prompt · x abort · m models · a/f/d answer · 1..9 option · r refresh · q quit";
@@ -773,7 +813,12 @@ impl TuiApp {
                         format!("selected permission: {} {} — {}", open.stream, open.request.id, open.request.detail)
                     })
                     .unwrap_or_default();
-                vec![Line::from(hint), Line::from(second)]
+                let second_style = if self.permissions.is_empty() {
+                    Style::default().fg(Color::DarkGray)
+                } else {
+                    Style::default().fg(Color::Yellow)
+                };
+                vec![Line::styled(hint, Style::default().fg(Color::DarkGray)), Line::styled(second, second_style)]
             }
         };
         frame.render_widget(Paragraph::new(Text::from(lines)), area);
@@ -790,67 +835,94 @@ impl TuiApp {
         let popup = Rect::new(x, y, width, height);
         frame.render_widget(Clear, popup);
         let items: Vec<ListItem> = if picker.models.is_empty() {
-            vec![ListItem::new(Line::from("no models reported by the backend"))]
+            vec![ListItem::new(Line::styled("no models reported by the backend", Style::default().fg(Color::Gray)))]
         } else {
             picker
                 .models
                 .iter()
                 .enumerate()
                 .map(|(index, model)| {
-                    let marker = if index == picker.cursor { "> " } else { "  " };
-                    let style = if index == picker.cursor {
-                        Style::default().add_modifier(Modifier::REVERSED)
+                    let selected = index == picker.cursor;
+                    let marker = if selected { "> " } else { "  " };
+                    let style = if selected {
+                        Style::default().bg(Color::Blue).fg(Color::White).add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default()
+                        Style::default().fg(Color::White)
                     };
-                    ListItem::new(Line::from(format!("{marker}{}", format_model(model)))).style(style)
+                    ListItem::new(Line::styled(format!("{marker}{}", format_model(model)), style))
                 })
                 .collect()
         };
         let providers = if picker.providers.is_empty() { "none".to_owned() } else { picker.providers.join(", ") };
         let title = format!("Models for `{}` · providers: {providers}", picker.key);
-        let list = List::new(items).block(Block::default().borders(Borders::ALL).title(title));
+        let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Cyan)).title(title);
+        let list = List::new(items).block(block);
         frame.render_widget(list, popup);
     }
 
-    fn transcript_lines(&self, key: &StreamKey) -> Vec<String> {
+    fn transcript_lines(&self, key: &StreamKey) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         let Some(events) = self.logs.get(key) else {
             return lines;
         };
         for logged in events {
-            match &logged.event {
-                AgentEvent::Started { detail } => lines.push(format!("• started: {detail}")),
-                AgentEvent::Message { text } => {
-                    for part in text.lines() {
-                        lines.push(format!("agent: {part}"));
-                    }
-                }
-                AgentEvent::ToolCall { name, summary } => lines.push(format!("tool call {name}: {summary}")),
-                AgentEvent::ToolResult { name, ok, summary } => {
-                    let status = if *ok { "ok" } else { "error" };
-                    lines.push(format!("tool result {name} {status}: {summary}"));
-                }
-                AgentEvent::Permission(request) => {
-                    lines.push(format!(
-                        "permission {}: {} [{}]",
-                        request.id,
-                        request.title,
-                        request.options.join(", ")
-                    ));
-                }
-                AgentEvent::TurnEnded => lines.push("— turn ended —".to_owned()),
-                AgentEvent::Failed { message } => lines.push(format!("failed: {message}")),
-                AgentEvent::Exited { code } => match code {
-                    Some(code) => lines.push(format!("exited (code {code})")),
-                    None => lines.push("exited".to_owned()),
-                },
-            }
+            lines.extend(event_lines(&logged.event));
         }
         lines
     }
 }
 
+fn status_color(status: Status) -> Color {
+    match status {
+        Status::Idle => Color::Green,
+        Status::Working => Color::Yellow,
+        Status::WaitingForPermission => Color::Red,
+        Status::Crashed => Color::Magenta,
+        Status::Resuming => Color::Cyan,
+    }
+}
+
+fn event_lines(event: &AgentEvent) -> Vec<Line<'static>> {
+    match event {
+        AgentEvent::Started { detail } => {
+            vec![Line::styled(format!("• started: {detail}"), Style::default().fg(Color::DarkGray))]
+        }
+        AgentEvent::Message { text } => text
+            .lines()
+            .map(|part| {
+                Line::from(vec![
+                    Span::styled("agent: ", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+                    Span::styled(part.to_owned(), Style::default().fg(Color::White)),
+                ])
+            })
+            .collect(),
+        AgentEvent::ToolCall { name, summary } => {
+            vec![Line::styled(format!("tool call {name}: {summary}"), Style::default().fg(Color::Cyan))]
+        }
+        AgentEvent::ToolResult { name, ok, summary } => {
+            let status = if *ok { "ok" } else { "error" };
+            let color = if *ok { Color::Green } else { Color::Red };
+            vec![Line::styled(format!("tool result {name} {status}: {summary}"), Style::default().fg(color))]
+        }
+        AgentEvent::Permission(request) => {
+            vec![Line::styled(
+                format!("permission {}: {} [{}]", request.id, request.title, request.options.join(", ")),
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            )]
+        }
+        AgentEvent::TurnEnded => vec![Line::styled("— turn ended —", Style::default().fg(Color::DarkGray))],
+        AgentEvent::Failed { message } => {
+            vec![Line::styled(
+                format!("failed: {message}"),
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            )]
+        }
+        AgentEvent::Exited { code } => match code {
+            Some(code) => vec![Line::styled(format!("exited (code {code})"), Style::default().fg(Color::Magenta))],
+            None => vec![Line::styled("exited", Style::default().fg(Color::Magenta))],
+        },
+    }
+}
 impl Default for TuiApp {
     fn default() -> Self {
         Self::new()
@@ -910,7 +982,12 @@ fn option_matches(shortcut: char, option: &str) -> bool {
                 || lower == "yes"
                 || (lower.contains("allow") && !lower.contains("stream") && !lower.contains("always"))
         }
-        'f' => lower.contains("stream") || lower.contains("always") || lower.contains("project"),
+        'f' => {
+            lower.contains("stream")
+                || lower.contains("session")
+                || lower.contains("always")
+                || lower.contains("project")
+        }
         'd' => lower.contains("deny") || lower == "no" || lower == "reject" || lower == "cancel",
         _ => false,
     }
@@ -1280,6 +1357,10 @@ mod tests {
         drain_until(&mut event_client, &mut app, |app| !app.permissions.is_empty())?;
         let inbox = snapshot(&app, 100, 30)?;
         assert!(inbox.contains("Permissions (1)") && inbox.contains("r1"), "inbox lists the request: {inbox}");
+        assert!(
+            inbox.contains("permission request(s) waiting") && inbox.contains("1..9 option"),
+            "waiting permission shows the instruction banner: {inbox}"
+        );
         let action = press(&mut app, KeyCode::Char('a')).ok_or("a key answers allow once")?;
         assert!(matches!(action, Action::Request { tag: RequestTag::Answer { .. }, .. }));
         let _ = dispatch_action(action, &mut app, &mut request_client, server.path());
@@ -1351,5 +1432,32 @@ mod tests {
             "reopened console shows model and log: {again}"
         );
         Ok(())
+    }
+    #[test]
+    fn styles_distinguish_statuses_events_and_permission_shortcuts() {
+        assert_eq!(status_color(Status::Idle), Color::Green);
+        assert_eq!(status_color(Status::Working), Color::Yellow);
+        assert_eq!(status_color(Status::WaitingForPermission), Color::Red);
+        assert_eq!(status_color(Status::Crashed), Color::Magenta);
+        assert_eq!(status_color(Status::Resuming), Color::Cyan);
+        let call = event_lines(&AgentEvent::ToolCall { name: "read".to_owned(), summary: "a.rs".to_owned() });
+        assert_eq!(call.first().and_then(|line| line.style.fg), Some(Color::Cyan));
+        let failed_result =
+            event_lines(&AgentEvent::ToolResult { name: "bash".to_owned(), ok: false, summary: "denied".to_owned() });
+        assert_eq!(failed_result.first().and_then(|line| line.style.fg), Some(Color::Red));
+        let ok_result =
+            event_lines(&AgentEvent::ToolResult { name: "bash".to_owned(), ok: true, summary: "done".to_owned() });
+        assert_eq!(ok_result.first().and_then(|line| line.style.fg), Some(Color::Green));
+        let permission = event_lines(&AgentEvent::Permission(PermissionRequest {
+            id: "r1".to_owned(),
+            title: "Run?".to_owned(),
+            detail: "ls".to_owned(),
+            options: vec!["Yes".to_owned()],
+        }));
+        assert_eq!(permission.first().and_then(|line| line.style.fg), Some(Color::Yellow));
+        assert!(option_matches('a', "Yes"));
+        assert!(option_matches('f', "Yes, allow bash \"x\" for this session"));
+        assert!(option_matches('d', "No"));
+        assert!(!option_matches('f', "No, provide reason"));
     }
 }

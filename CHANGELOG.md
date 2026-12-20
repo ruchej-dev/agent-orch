@@ -31,6 +31,8 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   rows (C2).
 - `orch man` shows the embedded `man/man1/orch.1` manual page through `man -l`, and `orch man
   --print` prints the roff text (C3).
+- `orch tui` color-codes stream statuses and cards, transcript events, the permission inbox and the
+  model picker, and shows a waiting-permission banner with one-key answer hints (B2).
 - `scripts/install.sh` builds the release binary as the invoking user and installs `orch` and its
   man page into the local prefix (`/usr/local` by default, `--user` for `~/.local`), using sudo only
   for the install steps when needed (C4, X1).

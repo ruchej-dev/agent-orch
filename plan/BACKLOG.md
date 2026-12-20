@@ -20,6 +20,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **B2** Color-code the TUI and guide permission answers
+  Why: The console is monochrome, so stream cards blur together and transcript events and a
+   waiting permission request are hard to tell apart at a glance.
+  Shape: Color-code TUI panes: status colors and selected card highlight on the left, per-event
+   colors in the transcript (messages, tool calls/results, permissions, failures, exits),
+   colored permission inbox and model picker; show a bold permission-waiting banner with
+   one-key instructions when the queue is non-empty and accept session-allow options with f.
+  Done: Stream cards, transcript events, inbox and picker use distinct styles; a waiting
+   permission request shows an instruction banner and answering shortcuts cover pi's
+   Yes/session/No options; driven snapshot and style tests pass; cargo test and cargo xtask
+   plan are green.
+  `files: app/src,README.md`
+
 ## Bugs
 
 ## Next
