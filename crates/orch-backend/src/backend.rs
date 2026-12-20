@@ -38,6 +38,8 @@ pub struct LaunchSpec {
     pub workdir: PathBuf,
     /// The provider and model the session starts with.
     pub model: ModelChoice,
+    /// An opaque session reference the backend may resume, when it supports resuming.
+    pub resume: Option<String>,
 }
 
 /// Where a backend reports the events of one session.
@@ -64,6 +66,10 @@ pub trait AgentSession: Send {
     fn set_model(&mut self, model: ModelChoice) -> Result<(), BackendError>;
     /// Answers an open permission request.
     fn answer_permission(&mut self, answer: PermissionAnswer) -> Result<(), BackendError>;
+    /// The opaque session reference this session can be resumed with, when the backend has one.
+    fn session_token(&self) -> Option<String> {
+        None
+    }
     /// Releases the agent process; called when the supervisor shuts down.
     fn shutdown(&mut self) -> Result<(), BackendError>;
 }
@@ -136,6 +142,10 @@ pub trait AgentBackend: Send {
     /// the supervisor accepts the profile as configured.
     fn available_models(&self, _workdir: &Path) -> Result<ModelCatalog, BackendError> {
         Ok(ModelCatalog::default())
+    }
+    /// Whether this backend can resume a session from the reference stored in a stream snapshot.
+    fn supports_resume(&self) -> bool {
+        false
     }
     /// Starts one session for `spec`; events emitted through `events` belong to that stream.
     fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError>;

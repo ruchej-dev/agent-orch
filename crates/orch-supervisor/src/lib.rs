@@ -26,6 +26,7 @@ mod journal;
 pub mod protocol;
 mod runtime;
 pub mod server;
+mod state;
 mod supervisor;
 
 pub use client::{ClientError, SocketClient};

@@ -37,6 +37,7 @@ struct FakeShared {
     fail_next_launch: bool,
     catalog: Option<ModelCatalog>,
     set_model_error: Option<String>,
+    supports_resume: bool,
 }
 
 fn lock(shared: &Mutex<FakeShared>) -> MutexGuard<'_, FakeShared> {
@@ -70,6 +71,10 @@ impl AgentBackend for FakeBackend {
         Ok(lock(&self.shared).catalog.clone().unwrap_or_default())
     }
 
+    fn supports_resume(&self) -> bool {
+        lock(&self.shared).supports_resume
+    }
+
     fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError> {
         {
             let mut guard = lock(&self.shared);
@@ -81,7 +86,12 @@ impl AgentBackend for FakeBackend {
             guard.sinks.insert(spec.key.clone(), events.clone());
         }
         events.emit(AgentEvent::Started { detail: format!("fake session for `{}`", spec.key) });
-        Ok(Box::new(FakeSession { key: spec.key, shared: Arc::clone(&self.shared) }))
+        let resume_token = if lock(&self.shared).supports_resume {
+            Some(spec.resume.clone().unwrap_or_else(|| format!("fake:{}", spec.key)))
+        } else {
+            None
+        };
+        Ok(Box::new(FakeSession { key: spec.key, shared: Arc::clone(&self.shared), resume_token }))
     }
 }
 
@@ -124,11 +134,17 @@ impl FakeControl {
     pub fn fail_set_model(&self, reason: impl Into<String>) {
         lock(&self.shared).set_model_error = Some(reason.into());
     }
+
+    /// Marks the fake backend as resume-capable; it then hands out a `fake:<key>` session token.
+    pub fn enable_resume(&self) {
+        lock(&self.shared).supports_resume = true;
+    }
 }
 
 struct FakeSession {
     key: StreamKey,
     shared: Arc<Mutex<FakeShared>>,
+    resume_token: Option<String>,
 }
 
 impl FakeSession {
@@ -164,6 +180,10 @@ impl AgentSession for FakeSession {
     fn answer_permission(&mut self, answer: PermissionAnswer) -> Result<(), BackendError> {
         self.record(FakeCall::Answer(answer));
         Ok(())
+    }
+
+    fn session_token(&self) -> Option<String> {
+        self.resume_token.clone()
     }
 
     fn shutdown(&mut self) -> Result<(), BackendError> {

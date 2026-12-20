@@ -144,6 +144,11 @@ pub(crate) fn stream_spec_to_json(spec: &StreamSpec) -> Json {
     Json::object(fields)
 }
 
+/// Parses one stream config row, refusing unknown fields and naming the stream in errors.
+pub(crate) fn stream_spec_from_json(json: &Json) -> Result<StreamSpec, ConfigError> {
+    parse_stream(json.clone())
+}
+
 /// Serializes a stream's provider/model profile.
 pub(crate) fn model_to_json(model: &ModelChoice) -> Json {
     let mut fields = Vec::new();

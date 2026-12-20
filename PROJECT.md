@@ -36,9 +36,13 @@ Three parts, one boundary each:
 1. **Supervisor (`orch serve`)** — owns one agent process per stream, discovered from a
    configuration (`orch.json`: stream key, working directory, optional label, backend, model
    profile). It speaks the backends, holds every stream's state (`idle` / `working` / `waiting` /
-   `crashed`), routes events, keeps one permission queue and one append-only journal of decisions,
-   and serves a local JSONL API on a Unix socket (one JSON record per line, commands with an `id`,
-   responses matched by it, events pushed to subscribers).
+   `crashed` / `resuming`), routes events, keeps one permission queue and one append-only journal
+   of decisions, and serves a local JSONL API on a Unix socket (one JSON record per line, commands
+   with an `id`, responses matched by it, events pushed to subscribers). Each stream's config
+   snapshot, last status, session reference and append-only event log are written under `.orch/`;
+   on start it rebuilds the board, shows restored streams as `resuming` until their first event,
+   resumes the agent when its backend supports the saved session and relaunches it otherwise, and
+   reports a stream whose workdir is gone as a named error while the others keep working.
 2. **Backends** — a trait (`AgentBackend` / `AgentSession` in `orch-core` or its own crate) with
    `launch`, `prompt`, `steer`, `abort`, `set_model`, `answer_permission`, `events`, `shutdown`.
    `PiRpc` is the first implementation: child process `pi --mode rpc` in the stream's worktree,
@@ -60,7 +64,8 @@ Rules the architecture keeps:
 - The supervisor is the only owner of agent processes and stream state; a client never spawns an
   agent and never writes another stream's session.
 - Closing the console leaves the agents running; reopening it reattaches to the state on disk and
-  in the supervisor.
+  in the supervisor. Restarting the supervisor rebuilds every stream from `.orch/`, reattaches the
+  decision journal and resumes or relaunches each agent with its stored model profile.
 - A permission answer names the stream and the request id; the supervisor checks them against the
   open request, records the answer, and only then unblocks the backend.
 - **No project coupling, in code or in data.** Nothing in `orch-core`, the supervisor, the console

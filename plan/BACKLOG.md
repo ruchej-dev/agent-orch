@@ -19,7 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[ ]` **D2** A stream survives a supervisor restart: its record and log are on disk, and the stream reattaches or relaunches its agent
+- `[~]` **D2** A stream survives a supervisor restart: its record and log are on disk, and the stream reattaches or relaunches its agent
   Why: Closing the console must not kill the agents, and restarting the supervisor (an update,
    a crash) must not lose which streams existed, what they were doing or the permission
    decisions already made (ADR 0001).

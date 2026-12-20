@@ -109,10 +109,21 @@ fn run_serve(args: &[String]) -> Result<(), String> {
     let root = config_path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let socket_path = socket_path.unwrap_or_else(|| root.join(DEFAULT_SOCKET));
     let workspace = WorkspaceConfig::load(&config_path).map_err(|error| error.0)?;
-    let config = SupervisorConfig { journal: Some(root.join(".orch/journal.jsonl")), ..SupervisorConfig::default() };
+    let state_dir = root.join(".orch");
+    let config = SupervisorConfig {
+        journal: Some(state_dir.join("journal.jsonl")),
+        state_dir: Some(state_dir),
+        ..SupervisorConfig::default()
+    };
     let supervisor = Arc::new(Supervisor::with_config(config).map_err(|error| error.0)?);
     supervisor.register(Box::new(PiRpc::new())).map_err(|error| error.0)?;
-    let views = supervisor.add_streams(&workspace).map_err(|error| error.0)?;
+    let restored = supervisor.list_streams().map_err(|error| error.0)?;
+    for spec in &workspace.streams {
+        if !restored.iter().any(|view| view.key == spec.key) {
+            supervisor.add_stream(spec.clone()).map_err(|error| error.0)?;
+        }
+    }
+    let views = supervisor.list_streams().map_err(|error| error.0)?;
     let server = SocketServer::start(&socket_path, Arc::clone(&supervisor)).map_err(|error| error.0)?;
     eprintln!("orch: serving {} stream(s) on {}", views.len(), server.path().display());
     loop {

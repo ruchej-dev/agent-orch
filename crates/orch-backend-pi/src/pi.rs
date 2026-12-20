@@ -55,6 +55,10 @@ impl AgentBackend for PiRpc {
         "pi"
     }
 
+    fn supports_resume(&self) -> bool {
+        true
+    }
+
     fn available_models(&self, workdir: &Path) -> Result<ModelCatalog, BackendError> {
         if let Some(cached) = lock(&self.catalog).clone() {
             return Ok(cached);
@@ -72,6 +76,9 @@ impl AgentBackend for PiRpc {
             command.arg("--provider").arg(provider);
         }
         command.arg("--model").arg(&spec.model.model);
+        if let Some(session) = &spec.resume {
+            command.arg("--session-id").arg(session);
+        }
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = command.spawn().map_err(|error| {
             BackendError::new(format!(
@@ -94,7 +101,8 @@ impl AgentBackend for PiRpc {
             child.wait().ok().and_then(|status| status.code())
         });
         let detail = format!("pi rpc pid {pid}");
-        let session = PiSession::start(Box::new(stdout), Box::new(stdin), events, detail, wait_exit)?;
+        let mut session = PiSession::start(Box::new(stdout), Box::new(stdin), events, detail, wait_exit)?;
+        session.session_id = session.query_session_id();
         Ok(Box::new(session))
     }
 }
@@ -114,6 +122,7 @@ struct PiSession {
     dialogs: Dialogs,
     pending: Pending,
     next_id: Arc<AtomicU64>,
+    session_id: Option<String>,
     reader: Option<JoinHandle<()>>,
 }
 
@@ -139,7 +148,7 @@ impl PiSession {
                 run_reader(&mut reader, &thread_writer, &thread_dialogs, &thread_pending, events, detail, wait_exit);
             })
             .map_err(|error| BackendError::new(format!("cannot start the pi reader thread: {error}")))?;
-        Ok(Self { writer, dialogs, pending, next_id, reader: Some(handle) })
+        Ok(Self { writer, dialogs, pending, next_id, session_id: None, reader: Some(handle) })
     }
 
     fn command_id(&self) -> String {
@@ -167,6 +176,10 @@ impl PiSession {
 
     /// Writes a command that expects a matching `response` record and waits for it.
     fn request(&self, build: impl FnOnce(&str) -> Json) -> Result<Json, BackendError> {
+        self.request_with_timeout(build, Duration::from_secs(30))
+    }
+
+    fn request_with_timeout(&self, build: impl FnOnce(&str) -> Json, timeout: Duration) -> Result<Json, BackendError> {
         let id = self.command_id();
         let (sender, receiver) = mpsc::sync_channel(1);
         lock(&self.pending).insert(id.clone(), sender);
@@ -175,7 +188,7 @@ impl PiSession {
             lock(&self.pending).remove(&id);
             return Err(error);
         }
-        match receiver.recv_timeout(Duration::from_secs(30)) {
+        match receiver.recv_timeout(timeout) {
             Ok(response) => Ok(response),
             Err(_) => {
                 lock(&self.pending).remove(&id);
@@ -183,6 +196,24 @@ impl PiSession {
                 Err(BackendError::new(format!("pi did not answer `{command}` in time")))
             }
         }
+    }
+
+    fn query_session_id(&self) -> Option<String> {
+        let response = self
+            .request_with_timeout(
+                |id| Json::object(vec![("id", Json::string(id)), ("type", Json::string("get_state"))]),
+                Duration::from_secs(2),
+            )
+            .ok()?;
+        if response.get("success").and_then(Json::as_bool) == Some(false) {
+            return None;
+        }
+        response
+            .get("data")
+            .and_then(|data| data.get("sessionId"))
+            .and_then(Json::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
     }
 }
 
@@ -264,6 +295,10 @@ impl AgentSession for PiSession {
         self.write_record(&response)?;
         lock(&self.dialogs).remove(&answer.request_id);
         Ok(())
+    }
+
+    fn session_token(&self) -> Option<String> {
+        self.session_id.clone()
     }
 
     fn shutdown(&mut self) -> Result<(), BackendError> {
@@ -1033,12 +1068,47 @@ mod tests {
     }
 
     #[test]
+    fn launch_passes_a_resume_token_as_the_session_id_and_reports_the_session_token() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("orch-pi-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let args_file = dir.join("args.txt");
+        let script = dir.join("fake-pi");
+        let body = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{{\"id\":\"orch-1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{{\"sessionId\":\"sess-42\"}}}}'\n",
+            args_file.display()
+        );
+        assert!(std::fs::write(&script, body).is_ok());
+        if let Ok(mut permissions) = std::fs::metadata(&script).map(|meta| meta.permissions()) {
+            permissions.set_mode(0o755);
+            let _ = std::fs::set_permissions(&script, permissions);
+        }
+        let backend = PiRpc::with_program(script.to_string_lossy().into_owned());
+        assert!(backend.supports_resume());
+        let spec = LaunchSpec {
+            key: StreamKey::new("dev").expect("valid key"),
+            workdir: dir.clone(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            resume: Some("sess-42".to_owned()),
+        };
+        let mut session = backend.launch(spec, Arc::new(NoopSink)).expect("script launches");
+        let args = std::fs::read_to_string(&args_file).expect("script wrote its args");
+        assert!(args.lines().any(|arg| arg == "--session-id"), "resume launches with --session-id: {args}");
+        assert!(args.lines().any(|arg| arg == "sess-42"), "the saved session id is passed: {args}");
+        assert_eq!(session.session_token().as_deref(), Some("sess-42"));
+        let _ = session.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn launching_a_missing_program_is_a_named_backend_error() {
         let backend = PiRpc::with_program("orch-no-such-program-for-test");
         let spec = LaunchSpec {
             key: StreamKey::new("dev").expect("valid key"),
             workdir: std::env::temp_dir(),
             model: ModelChoice { provider: None, model: "m".to_owned() },
+            resume: None,
         };
         let error = backend.launch(spec, Arc::new(NoopSink)).err().map(|error| error.0).unwrap_or_default();
         assert!(error.contains("orch-no-such-program-for-test"), "error names the program: {error}");

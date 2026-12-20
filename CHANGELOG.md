@@ -23,3 +23,6 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - `orch tui` is the terminal console: stream cards with status, model and last activity, the
   selected stream's transcript with prompt/steer/abort, a one-keypress permission inbox, a model
   picker calling `set_model`, j/k navigation and a reconnect banner (B1).
+- Streams survive a supervisor restart: their config snapshot, last status, session reference and
+  append-only event log live under `.orch/`, restored streams show `resuming` until their agent
+  relaunches or resumes, a missing workdir is a named error and the permission journal persists (D2).

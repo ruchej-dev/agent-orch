@@ -352,7 +352,8 @@ fn set_model_updates_the_record_the_backend_and_the_next_launch() -> TestResult 
 
 #[test]
 fn the_event_ring_is_bounded_and_keeps_per_stream_sequence_numbers() -> TestResult {
-    let (supervisor, control) = setup(SupervisorConfig { event_ring: 3, journal: None })?;
+    let (supervisor, control) =
+        setup(SupervisorConfig { event_ring: 3, journal: None, ..SupervisorConfig::default() })?;
     let events = supervisor.subscribe()?;
     let dev = key("dev")?;
     supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;

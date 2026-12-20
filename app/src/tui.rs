@@ -870,6 +870,7 @@ fn status_from_word(word: &str) -> Option<Status> {
         "working" => Some(Status::Working),
         "waiting" => Some(Status::WaitingForPermission),
         "crashed" => Some(Status::Crashed),
+        "resuming" => Some(Status::Resuming),
         _ => None,
     }
 }

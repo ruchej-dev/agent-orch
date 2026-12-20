@@ -70,6 +70,7 @@ pub(crate) struct StreamRuntime {
     pub(crate) spec: StreamSpec,
     pub(crate) status: Status,
     pub(crate) exit_code: Option<i32>,
+    pub(crate) resume_token: Option<String>,
     pub(crate) session: Option<Box<dyn AgentSession>>,
     pub(crate) events: EventRing,
     next_seq: u64,
@@ -85,6 +86,7 @@ impl StreamRuntime {
             spec,
             status: Status::Idle,
             exit_code: None,
+            resume_token: None,
             session: None,
             events: EventRing::new(ring_capacity),
             next_seq: 0,
@@ -93,6 +95,33 @@ impl StreamRuntime {
             closed_permissions: VecDeque::new(),
             status_before_wait: None,
         }
+    }
+
+    /// Rebuilds a stream from a snapshot and its bounded log, marked `resuming` until its first event.
+    pub(crate) fn restore(
+        spec: StreamSpec,
+        ring_capacity: usize,
+        exit_code: Option<i32>,
+        resume_token: Option<String>,
+        events: Vec<LoggedEvent>,
+    ) -> Self {
+        let mut runtime = Self::new(spec, ring_capacity);
+        runtime.status = Status::Resuming;
+        runtime.exit_code = exit_code;
+        runtime.resume_token = resume_token;
+        for logged in events {
+            runtime.next_seq = runtime.next_seq.max(logged.seq);
+            runtime.events.push(logged);
+        }
+        runtime
+    }
+
+    pub(crate) fn resume_token(&self) -> Option<String> {
+        self.resume_token.clone()
+    }
+
+    pub(crate) fn set_resume_token(&mut self, token: Option<String>) {
+        self.resume_token = token;
     }
 
     /// Logs one event in the bounded ring and returns it with its sequence number.

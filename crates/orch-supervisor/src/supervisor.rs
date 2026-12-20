@@ -18,6 +18,7 @@ use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, St
 use crate::config::{StreamSpec, WorkspaceConfig};
 use crate::journal::Journal;
 use crate::runtime::{LoggedEvent, StreamRuntime, StreamView};
+use crate::state::{LoadedStream, StateStore, StreamRecord};
 
 /// A supervisor command failed, with a sentence a reader can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,11 +46,13 @@ pub struct SupervisorConfig {
     pub event_ring: usize,
     /// The append-only permission decision journal to write, when configured.
     pub journal: Option<PathBuf>,
+    /// The directory holding stream snapshots and event logs, when configured.
+    pub state_dir: Option<PathBuf>,
 }
 
 impl Default for SupervisorConfig {
     fn default() -> Self {
-        Self { event_ring: 256, journal: None }
+        Self { event_ring: 256, journal: None, state_dir: None }
     }
 }
 
@@ -186,11 +189,15 @@ impl Supervisor {
         if config.event_ring == 0 {
             return Err(SupervisorError::new("the event ring capacity must be at least 1"));
         }
+        let loaded = match &config.state_dir {
+            Some(dir) => StateStore::new(dir.clone()).load(config.event_ring)?,
+            None => Vec::new(),
+        };
         let (tx, rx) = mpsc::channel();
         let loop_tx = tx.clone();
         let join = std::thread::Builder::new()
             .name("orch-supervisor".to_owned())
-            .spawn(move || run_loop(rx, loop_tx, config))
+            .spawn(move || run_loop(rx, loop_tx, config, loaded))
             .map_err(|error| SupervisorError::new(format!("cannot start the supervisor thread: {error}")))?;
         Ok(Self { tx, join: Some(join) })
     }
@@ -372,14 +379,30 @@ fn wrong_reply(command: &str, response: &Response) -> SupervisorError {
     SupervisorError::new(format!("the supervisor answered `{command}` with {kind} instead of its own reply"))
 }
 
-fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: SupervisorConfig) {
+fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: SupervisorConfig, loaded: Vec<LoadedStream>) {
+    let SupervisorConfig { event_ring, journal, state_dir } = config;
+    let mut streams = HashMap::new();
+    let mut order = Vec::new();
+    for item in loaded {
+        let key = item.record.spec.key.clone();
+        let runtime = StreamRuntime::restore(
+            item.record.spec,
+            event_ring,
+            item.record.exit_code,
+            item.record.resume_token,
+            item.events,
+        );
+        order.push(key.clone());
+        streams.insert(key, runtime);
+    }
     let mut state = LoopState {
-        event_ring: config.event_ring,
-        journal: Journal::new(config.journal),
+        event_ring,
+        journal: Journal::new(journal),
+        state: state_dir.map(StateStore::new),
         tx,
         backends: HashMap::new(),
-        streams: HashMap::new(),
-        order: Vec::new(),
+        streams,
+        order,
         subscribers: Vec::new(),
     };
     while let Ok(message) = receiver.recv() {
@@ -398,6 +421,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
 struct LoopState {
     event_ring: usize,
     journal: Journal,
+    state: Option<StateStore>,
     tx: Sender<Message>,
     backends: HashMap<String, Box<dyn AgentBackend>>,
     streams: HashMap<StreamKey, StreamRuntime>,
@@ -415,7 +439,22 @@ impl LoopState {
                 if self.backends.contains_key(&name) {
                     return Err(SupervisorError::new(format!("backend `{name}` is already registered")));
                 }
-                self.backends.insert(name, backend);
+                self.backends.insert(name.clone(), backend);
+                let pending: Vec<StreamKey> = self
+                    .order
+                    .iter()
+                    .filter(|key| {
+                        self.streams.get(*key).is_some_and(|runtime| {
+                            runtime.status == Status::Resuming
+                                && runtime.session.is_none()
+                                && runtime.spec.backend == name
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                for key in pending {
+                    self.resume_stream(&key);
+                }
                 Ok(Response::Unit)
             }
             Command::AddStream(spec) => self.add_stream(spec).map(Response::Stream),
@@ -490,24 +529,116 @@ impl LoopState {
         }
         let mut runtime = StreamRuntime::new(spec.clone(), self.event_ring);
         let mut out = Vec::new();
-        match launch_session(&self.backends, &self.tx, &spec) {
-            Ok(session) => runtime.session = Some(session),
+        let mut logged_for_disk = Vec::new();
+        match launch_session(&self.backends, &self.tx, &spec, None) {
+            Ok(session) => {
+                let token = session.session_token();
+                runtime.session = Some(session);
+                if token.is_some() {
+                    runtime.set_resume_token(token);
+                }
+            }
             Err(error) => {
                 runtime.set_status(Status::Crashed);
                 let failed = runtime.record(AgentEvent::Failed { message: error.0 });
-                out.push(SupervisorEvent::Agent { key: spec.key.clone(), seq: failed.seq, event: failed.event });
+                out.push(SupervisorEvent::Agent {
+                    key: spec.key.clone(),
+                    seq: failed.seq,
+                    event: failed.event.clone(),
+                });
                 out.push(SupervisorEvent::StatusChanged { key: spec.key.clone(), status: Status::Crashed });
+                logged_for_disk.push(failed);
             }
         }
         let view = runtime.view();
         let key = spec.key.clone();
         self.streams.insert(key.clone(), runtime);
         self.order.push(key.clone());
+        for logged in &logged_for_disk {
+            self.persist_event(&key, logged);
+        }
+        self.persist_record(&key);
         broadcast(&mut self.subscribers, SupervisorEvent::StreamAdded { key });
         for event in out {
             broadcast(&mut self.subscribers, event);
         }
         Ok(view)
+    }
+
+    fn persist_record(&self, key: &StreamKey) {
+        let (Some(store), Some(runtime)) = (&self.state, self.streams.get(key)) else {
+            return;
+        };
+        let order = self.order.iter().position(|known| known == key).unwrap_or(0);
+        let record = StreamRecord {
+            spec: runtime.spec.clone(),
+            status: runtime.status,
+            exit_code: runtime.exit_code,
+            resume_token: runtime.resume_token.clone(),
+            order,
+        };
+        let _ = store.write_record(&record);
+    }
+
+    fn persist_event(&self, key: &StreamKey, logged: &LoggedEvent) {
+        if let Some(store) = &self.state {
+            let _ = store.append_event(key, logged);
+        }
+    }
+
+    fn resume_stream(&mut self, key: &StreamKey) {
+        let mut out = Vec::new();
+        let mut logged_for_disk = Vec::new();
+        {
+            let Some(runtime) = self.streams.get_mut(key) else {
+                return;
+            };
+            if runtime.status != Status::Resuming || runtime.session.is_some() {
+                return;
+            }
+            let spec = runtime.spec.clone();
+            let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
+            if !spec.workdir.is_dir() {
+                let message = format!(
+                    "stream `{key}` cannot resume: working directory `{}` no longer exists",
+                    spec.workdir.display()
+                );
+                runtime.set_status(Status::Crashed);
+                let failed = runtime.record(AgentEvent::Failed { message });
+                out.push(SupervisorEvent::Agent { key: key.clone(), seq: failed.seq, event: failed.event.clone() });
+                out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
+                logged_for_disk.push(failed);
+            } else {
+                let resume = if supports_resume { runtime.resume_token() } else { None };
+                match launch_session(&self.backends, &self.tx, &spec, resume) {
+                    Ok(session) => {
+                        let token = session.session_token();
+                        runtime.session = Some(session);
+                        if token.is_some() {
+                            runtime.set_resume_token(token);
+                        }
+                    }
+                    Err(error) => {
+                        runtime.set_status(Status::Crashed);
+                        let failed = runtime.record(AgentEvent::Failed { message: error.0 });
+                        out.push(SupervisorEvent::Agent {
+                            key: key.clone(),
+                            seq: failed.seq,
+                            event: failed.event.clone(),
+                        });
+                        out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
+                        logged_for_disk.push(failed);
+                    }
+                }
+            }
+        }
+        for logged in &logged_for_disk {
+            self.persist_event(key, logged);
+        }
+        self.persist_record(key);
+        for event in out {
+            broadcast(&mut self.subscribers, event);
+        }
     }
 
     fn send_to_stream(
@@ -533,6 +664,11 @@ impl LoopState {
                     Status::Crashed => {
                         return Err(SupervisorError::new(format!(
                             "stream `{key}` is crashed; restart it before sending a prompt"
+                        )));
+                    }
+                    Status::Resuming => {
+                        return Err(SupervisorError::new(format!(
+                            "stream `{key}` is resuming; wait for its first event before sending a prompt"
                         )));
                     }
                     Status::Idle => {
@@ -566,6 +702,11 @@ impl LoopState {
                             "stream `{key}` is crashed; restart it before steering"
                         )));
                     }
+                    Status::Resuming => {
+                        return Err(SupervisorError::new(format!(
+                            "stream `{key}` is resuming; wait for its first event before steering"
+                        )));
+                    }
                     Status::Working | Status::WaitingForPermission => {
                         let session = runtime.session.as_mut().ok_or_else(|| no_session(key))?;
                         session.steer(text).map_err(|error| {
@@ -575,7 +716,7 @@ impl LoopState {
                     }
                 },
                 SendCommand::Abort => match runtime.status {
-                    Status::Idle => SendOutcome::Idle,
+                    Status::Idle | Status::Resuming => SendOutcome::Idle,
                     Status::Crashed => {
                         return Err(SupervisorError::new(format!(
                             "stream `{key}` is crashed; there is no running turn to abort"
@@ -599,6 +740,7 @@ impl LoopState {
         if sent_by != "person" {
             self.journal.record_send(key, action_word, &action_text, sent_by)?;
         }
+        self.persist_record(key);
         for event in out {
             broadcast(&mut self.subscribers, event);
         }
@@ -623,6 +765,7 @@ impl LoopState {
                 out.push(SupervisorEvent::ModelChanged { key: key.clone(), model });
             }
         }
+        self.persist_record(key);
         for event in out {
             broadcast(&mut self.subscribers, event);
         }
@@ -666,6 +809,7 @@ impl LoopState {
                 answered_by: answered_by.to_owned(),
             });
         }
+        self.persist_record(key);
         for event in out {
             broadcast(&mut self.subscribers, event);
         }
@@ -683,8 +827,14 @@ impl LoopState {
                 )));
             }
             let spec = runtime.spec.clone();
-            let session = launch_session(&self.backends, &self.tx, &spec)?;
+            let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
+            let resume = if supports_resume { runtime.resume_token() } else { None };
+            let session = launch_session(&self.backends, &self.tx, &spec, resume)?;
+            let token = session.session_token();
             runtime.session = Some(session);
+            if token.is_some() {
+                runtime.set_resume_token(token);
+            }
             runtime.exit_code = None;
             runtime.clear_waiting("the stream was restarted");
             runtime.clear_pending_prompts();
@@ -693,6 +843,7 @@ impl LoopState {
             out.push(SupervisorEvent::Restarted { key: key.clone() });
             runtime.view()
         };
+        self.persist_record(key);
         for event in out {
             broadcast(&mut self.subscribers, event);
         }
@@ -701,12 +852,20 @@ impl LoopState {
 
     fn handle_backend_event(&mut self, key: &StreamKey, event: AgentEvent) {
         let mut out = Vec::new();
+        let logged_for_disk;
         {
             let Some(runtime) = self.streams.get_mut(key) else {
                 return;
             };
             let logged = runtime.record(event);
+            logged_for_disk = logged.clone();
             out.push(SupervisorEvent::Agent { key: key.clone(), seq: logged.seq, event: logged.event.clone() });
+            if runtime.status == Status::Resuming
+                && !matches!(logged.event, AgentEvent::Exited { .. })
+                && runtime.set_status(Status::Idle)
+            {
+                out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
+            }
             match logged.event {
                 AgentEvent::Permission(request) => {
                     if runtime.status != Status::Crashed {
@@ -777,6 +936,8 @@ impl LoopState {
                 | AgentEvent::Failed { .. } => {}
             }
         }
+        self.persist_event(key, &logged_for_disk);
+        self.persist_record(key);
         for event in out {
             broadcast(&mut self.subscribers, event);
         }
@@ -812,11 +973,13 @@ fn launch_session(
     backends: &HashMap<String, Box<dyn AgentBackend>>,
     tx: &Sender<Message>,
     spec: &StreamSpec,
+    resume: Option<String>,
 ) -> Result<Box<dyn AgentSession>, SupervisorError> {
     let backend = backends
         .get(&spec.backend)
         .ok_or_else(|| SupervisorError::new(format!("unknown backend `{}` for stream `{}`", spec.backend, spec.key)))?;
-    let launch_spec = LaunchSpec { key: spec.key.clone(), workdir: spec.workdir.clone(), model: spec.model.clone() };
+    let launch_spec =
+        LaunchSpec { key: spec.key.clone(), workdir: spec.workdir.clone(), model: spec.model.clone(), resume };
     let sink = Arc::new(SupervisorSink { key: spec.key.clone(), tx: Mutex::new(tx.clone()) });
     backend.launch(launch_spec, sink).map_err(|error| {
         SupervisorError::new(format!("could not start backend `{}` for stream `{}`: {error}", spec.backend, spec.key))

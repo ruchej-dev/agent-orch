@@ -75,6 +75,8 @@ pub enum Status {
     WaitingForPermission,
     /// The agent process is gone, by its own exit or the supervisor's failure to start it.
     Crashed,
+    /// The supervisor restored the stream from disk and is waiting for the relaunched agent's first event.
+    Resuming,
 }
 
 impl Status {
@@ -85,6 +87,7 @@ impl Status {
             Self::Working => "working",
             Self::WaitingForPermission => "waiting",
             Self::Crashed => "crashed",
+            Self::Resuming => "resuming",
         }
     }
 }
