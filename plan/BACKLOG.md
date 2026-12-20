@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **C6** Show token, cache, cost and context usage metrics in the TUI
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **C6** Show token, cache, cost and context usage metrics in the TUI
   Why: The console shows only status, model and workdir, not the token, cache, cost and context
    usage the owner sees in pi footer.
   Shape: Carry a generic AgentEvent::Usage from backend message usage, aggregate a UsageSummary
@@ -33,13 +38,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    up/down/R/W/CH/cost/context metrics for the selected stream and updates live; tests cover
    parsing, protocol, restart persistence and snapshot metrics; cargo test and cargo xtask plan
    are green.
-  `files: crates,app/src`
+  `files: crates,app/src` — `4e8cf89`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **B6** Use truecolor RGB palette and color transcript prefixes
   Why: The kitty theme maps ANSI colors 0-15 to muted pastels so the console looks monochrome,
    and transcript prefixes all read alike.
