@@ -152,7 +152,9 @@ The chief is the stream named by `"chief"` in `orch.json` (normally the `chief` 
 }
 ```
 
-`permission_policy` is `ask` by default (the chief may not answer permissions itself and must
+A `chief` object may name the default `chief` stream even when `streams` has no `chief` row
+(`orch serve` creates `.orch/chief` for it automatically); any other missing chief stream key is
+refused. `permission_policy` is `ask` by default (the chief may not answer permissions itself and must
 `notify_owner`) or `auto` (the chief answers following its generic safety rules plus
 `permission_rules`). `instructions` is project-specific text added to the chief's system prompt;
 the generic role/tool description is injected automatically through the backend's

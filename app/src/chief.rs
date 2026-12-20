@@ -11,13 +11,19 @@ use orch_supervisor::{StreamSpec, WorkspaceConfig};
 
 /// Returns the chief stream key, adding a default chief stream to `workspace` when it has none.
 pub fn ensure(workspace: &mut WorkspaceConfig, root: &Path) -> Result<StreamKey, String> {
-    if let Some(chief) = &workspace.chief {
-        if workspace.streams.iter().any(|spec| &spec.key == chief) {
-            return Ok(chief.clone());
-        }
+    if let Some(chief) = &workspace.chief
+        && workspace.streams.iter().any(|spec| &spec.key == chief)
+    {
+        return Ok(chief.clone());
+    }
+    if let Some(chief) = &workspace.chief
+        && chief.as_str() != "chief"
+    {
         return Err(format!("config `chief` names stream `{chief}`, which is not in `streams`"));
     }
-    if let Some(existing) = workspace.streams.iter().find(|spec| spec.key.as_str() == "chief") {
+    if workspace.chief.is_none()
+        && let Some(existing) = workspace.streams.iter().find(|spec| spec.key.as_str() == "chief")
+    {
         let key = existing.key.clone();
         workspace.chief = Some(key.clone());
         return Ok(key);
@@ -26,15 +32,14 @@ pub fn ensure(workspace: &mut WorkspaceConfig, root: &Path) -> Result<StreamKey,
         .streams
         .first()
         .ok_or_else(|| "the config has no streams to take the chief's backend and model from".to_owned())?;
+    let backend = template.backend.clone();
+    let model = template.model.clone();
     let workdir = root.join(".orch").join("chief");
     std::fs::create_dir_all(&workdir)
         .map_err(|error| format!("cannot create the chief workdir `{}`: {error}", workdir.display()))?;
     let workdir = std::fs::canonicalize(&workdir).unwrap_or(workdir);
     let key = StreamKey::new("chief").map_err(|error| error.0)?;
-    workspace.streams.push(
-        StreamSpec::new(key.clone(), workdir, template.backend.clone(), template.model.clone())
-            .with_label("chief agent"),
-    );
+    workspace.streams.push(StreamSpec::new(key.clone(), workdir, backend, model).with_label("chief agent"));
     workspace.chief = Some(key.clone());
     Ok(key)
 }
@@ -72,6 +77,27 @@ pub fn system_prompt(workspace: &WorkspaceConfig) -> String {
 mod tests {
     use super::*;
     use orch_supervisor::WorkspaceConfig;
+
+    #[test]
+    fn chief_settings_can_name_the_default_chief_without_a_chief_stream_row() -> Result<(), String> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("orch-chief-settings-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        let mut workspace = WorkspaceConfig::parse(
+            r#"{ "streams": [ { "key": "dev", "workdir": "/tmp/dev", "backend": "pi", "model": { "provider": "p", "model": "m" } } ], "chief": { "stream": "chief", "permission_policy": "auto", "instructions": "main is dev" } }"#,
+        )
+        .map_err(|error| error.0)?;
+        assert_eq!(workspace.chief.as_ref().map(StreamKey::as_str), Some("chief"));
+        let key = ensure(&mut workspace, &root)?;
+        assert_eq!(key.as_str(), "chief");
+        assert!(workspace.streams.iter().any(|spec| spec.key.as_str() == "chief"));
+        assert_eq!(workspace.chief_permission_policy, orch_supervisor::ChiefPermissionPolicy::Auto);
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
 
     #[test]
     fn the_chief_prompt_names_its_role_tools_policy_and_project_rules() -> Result<(), String> {

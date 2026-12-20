@@ -20,10 +20,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-## Bugs
-
-## Next
-- `[ ]` **C10** Allow chief settings without an explicit chief stream row
+- `[~]` **C10** Allow chief settings without an explicit chief stream row
   Why: An existing config should be able to add a chief settings block with stream chief
    without also hand-editing a chief stream row; serve can create the default chief stream.
   Shape: Allow config `chief` object to name stream chief even when streams lacks it, and let
@@ -33,6 +30,10 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    stream using the first stream backend/model in .orch/chief; missing custom chief keys still
    error; tests and cargo xtask plan are green.
   `files: crates,app/src`
+
+## Bugs
+
+## Next
 
 ## Done
 - `[x]` **B8** Separate chief in the stream list and color started lines

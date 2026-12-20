@@ -251,6 +251,7 @@ impl WorkspaceConfig {
             }
         }
         if let Some(key) = &chief
+            && key.as_str() != "chief"
             && !streams.iter().any(|spec| &spec.key == key)
         {
             return Err(ConfigError::new(format!(

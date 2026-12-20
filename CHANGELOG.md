@@ -39,6 +39,8 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   bottom info line, and statuses use bright working/waiting/idle colors (B5); the TUI uses explicit
   truecolor RGB colors so themes cannot wash them to gray, and every transcript prefix has its own
   color (B6).
+- A config `chief` settings object with `"stream": "chief"` no longer requires a hand-written
+  `chief` row in `streams`; `orch serve` creates the default `.orch/chief` stream (C10).
 - In `orch tui` the `chief` stream is separated by a horizontal divider in the stream list and
   `started:` transcript lines use their own color (B8).
 - `orch new-session <stream>` and the confirmed MCP `new_session` tool start a fresh session in an
