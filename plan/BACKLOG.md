@@ -19,6 +19,17 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
+- `[~]` **B11** Pin the chief stream at the bottom, scroll the other streams and jump to the chief with Space
+  Why: The stream list can grow past the left pane with no scrolling and the chief row is not
+   fixed, so the owner loses sight of the chief and must step through every stream to reach it.
+  Shape: Pin the chief stream row at the bottom of the stream list with a divider above it,
+   render the other streams in a scrollable list above it that keeps the selected row visible,
+   and bind Space to jump straight to the chief stream and load its log.
+  Done: The chief row stays fixed at the bottom of the left pane while non-chief streams scroll
+   above it, Space selects the chief stream and reloads its transcript, selection navigation
+   follows the displayed order, and snapshot tests plus docs cover the pinned row, scrolling
+   and the key.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Bugs
 

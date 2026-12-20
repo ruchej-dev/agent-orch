@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=11a930a updated=2026-12-20
+STATE: milestone=M1 phase=A task=B11 state=doing base=11a930a updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,8 @@ streams survive a supervisor restart.
 
 ## Next
 
-Nothing is scheduled: the backlog holds no open task.
+B11 is next: Pin the chief stream at the bottom, scroll the other streams and jump to the chief with
+Space
 
 ## Index
 

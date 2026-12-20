@@ -5,6 +5,11 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ## Unreleased
 
+### Added
+
+- The chief stream row is pinned at the bottom of the stream list, the other streams scroll above
+  it to keep the selected card visible, and `Space` jumps straight to the chief stream (B11).
+
 ### Fixed
 
 - Prompts and steering messages sent to a stream are now logged in its transcript with their sender

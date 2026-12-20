@@ -230,7 +230,7 @@ Model switches are refused with the backend's reason and leave the old model in 
 ┌ Permissions (0)────────────────────────────────────────────────────────────────────────────┐
 │ no open permission requests                                                                │
 └────────────────────────────────────────────────────────────────────────────┘
-Tab focus · j/k move/scroll · i prompt · x abort · w wake · z sleep · m models · n new session · …
+Tab focus · j/k move/scroll · Space chief · i prompt · x abort · w wake · z sleep · m models · …
 stream stream/core (stream/core) · working · model opencode-go-2/deepseek-v4.1-flash · /work/…
 ↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto) · CPU 12.5% · RAM 128M
 ```
@@ -246,6 +246,7 @@ the input box grows with multi-line prompts and the model picker has a search fi
 - `Tab` — cycle focus: streams / log / permissions; the focused pane has a bright yellow bold
   border and a `* ` title marker (`* Streams`, `* Stream ... — transcript`, `* Permissions (N)`)
 - `j` / `k` — move in the focused list, or scroll the log
+- `Space` — jump straight to the chief stream and load its transcript
 - `i` or `Enter` — prompt input: the box wraps and grows with multi-line text and has a real
   cursor. `Enter` sends, `Shift+Enter` / `Alt+Enter` / `Ctrl+J` (or a trailing `\` before `Enter`)
   inserts a newline, `Ctrl+S` steers, `Esc` cancels. Edit with arrows/`Home`/`End` (or
@@ -291,8 +292,10 @@ own lines are labeled `you:`, while prompts from the chief or the supervisor car
 name.
 
 Stream cards on the left show key, label, status and last activity without repeating the
-provider/model; a horizontal divider separates the `chief` stream from the worker streams, and
-`started:` lines use their own blue color in the transcript; the selected stream's provider/model and workdir appear in the bottom info line,
+provider/model; the `chief` stream row is pinned at the bottom of the pane under a horizontal
+divider, while the other streams form a scrolling list above it that keeps the selected card in
+view (and `Space` jumps to the chief), and `started:` lines use their own blue color in the
+transcript; the selected stream's provider/model and workdir appear in the bottom info line,
 and the line below it shows its usage metrics like pi's footer:
 `↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto)` (input tokens, output tokens, cache read,
 cache write `W`, latest cache-hit rate, cost, context used/window and auto-compaction); when the

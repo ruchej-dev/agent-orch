@@ -1673,6 +1673,7 @@ impl TuiApp {
                 self.move_up();
                 None
             }
+            KeyCode::Char(' ') => self.jump_to_chief(),
             KeyCode::PageDown => {
                 if self.permissions.is_empty() {
                     self.scroll = self.scroll.saturating_sub(10);
@@ -1724,11 +1725,45 @@ impl TuiApp {
         }
     }
 
+    fn display_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = self
+            .streams
+            .iter()
+            .enumerate()
+            .filter(|(_, view)| !is_chief_stream(&view.key))
+            .map(|(index, _)| index)
+            .collect();
+        if let Some(index) = self.streams.iter().position(|view| is_chief_stream(&view.key)) {
+            order.push(index);
+        }
+        order
+    }
+
+    fn jump_to_chief(&mut self) -> Option<Action> {
+        match self.streams.iter().position(|view| is_chief_stream(&view.key)) {
+            Some(index) => {
+                if self.selected != index {
+                    self.selected = index;
+                    self.scroll = 0;
+                    self.refresh_needed = true;
+                }
+                None
+            }
+            None => {
+                self.last_error = Some("no chief stream is configured".to_owned());
+                None
+            }
+        }
+    }
+
     fn move_down(&mut self) {
         match self.focus {
             Focus::Streams => {
-                if self.selected.saturating_add(1) < self.streams.len() {
-                    self.selected = self.selected.saturating_add(1);
+                let order = self.display_order();
+                if let Some(position) = order.iter().position(|index| *index == self.selected)
+                    && let Some(next) = order.get(position.saturating_add(1))
+                {
+                    self.selected = *next;
                     self.scroll = 0;
                     self.refresh_needed = true;
                 }
@@ -1748,8 +1783,12 @@ impl TuiApp {
     fn move_up(&mut self) {
         match self.focus {
             Focus::Streams => {
-                if self.selected > 0 {
-                    self.selected = self.selected.saturating_sub(1);
+                let order = self.display_order();
+                if let Some(position) = order.iter().position(|index| *index == self.selected)
+                    && position > 0
+                    && let Some(previous) = order.get(position - 1)
+                {
+                    self.selected = *previous;
                     self.scroll = 0;
                     self.refresh_needed = true;
                 }
@@ -1955,47 +1994,89 @@ impl TuiApp {
         frame.render_widget(Paragraph::new(Line::from(text)).style(style), area);
     }
 
+    fn stream_lines(&self, index: usize) -> Vec<Line<'static>> {
+        let Some(view) = self.streams.get(index) else {
+            return Vec::new();
+        };
+        let selected = index == self.selected;
+        let marker = if selected { "> " } else { "  " };
+        let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
+        let activity = self.last_activity.get(&view.key).cloned().unwrap_or_default();
+        let base = if selected {
+            Style::default().bg(self.palette.selected_bg).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        let status_style = self.palette.status_color(view.status);
+        let head = Line::from(vec![
+            Span::styled(marker.to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
+            Span::styled(view.key.to_string(), base.fg(status_style).add_modifier(Modifier::BOLD)),
+            Span::styled(label, base.fg(status_style)),
+            Span::styled(" · ".to_owned(), base.fg(status_style)),
+            Span::styled(view.status.word().to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
+        ]);
+        let detail = Line::from(vec![
+            Span::styled("   ".to_owned(), base.fg(status_style)),
+            Span::styled(activity, base.fg(status_style)),
+        ]);
+        vec![head, detail]
+    }
+
     fn render_streams(&self, frame: &mut Frame, area: Rect) {
         let inner_width = usize::from(area.width.saturating_sub(2)).max(1);
-        let mut items: Vec<ListItem> = Vec::new();
-        for (index, view) in self.streams.iter().enumerate() {
-            if view.key.as_str() == "chief" && !items.is_empty() {
-                items.push(ListItem::new(Line::styled(
-                    "─".repeat(inner_width),
-                    Style::default().fg(self.palette.muted),
-                )));
-            }
-            let selected = index == self.selected;
-            let marker = if selected { "> " } else { "  " };
-            let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
-            let activity = self.last_activity.get(&view.key).cloned().unwrap_or_default();
-            let base = if selected {
-                Style::default().bg(self.palette.selected_bg).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-            };
-            let status_style = self.palette.status_color(view.status);
-            let head = Line::from(vec![
-                Span::styled(marker.to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
-                Span::styled(view.key.to_string(), base.fg(status_style).add_modifier(Modifier::BOLD)),
-                Span::styled(label, base.fg(status_style)),
-                Span::styled(" · ".to_owned(), base.fg(status_style)),
-                Span::styled(view.status.word().to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
-            ]);
-            let detail = Line::from(vec![
-                Span::styled("   ".to_owned(), base.fg(status_style)),
-                Span::styled(activity, base.fg(status_style)),
-            ]);
-            items.push(ListItem::new(Text::from(vec![head, detail])));
-        }
         let focused = self.focus == Focus::Streams;
         let title = if self.streams.is_empty() { "Streams (none)" } else { "Streams" };
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(self.palette.pane_border_style(focused))
             .title(pane_title(focused, title));
-        let list = List::new(items).block(block);
-        frame.render_widget(list, area);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let chief_index = self.streams.iter().position(|view| is_chief_stream(&view.key));
+        let others: Vec<usize> = self
+            .streams
+            .iter()
+            .enumerate()
+            .filter(|(_, view)| !is_chief_stream(&view.key))
+            .map(|(index, _)| index)
+            .collect();
+        let chief_rows = match chief_index {
+            Some(_) if others.is_empty() => 2,
+            Some(_) => 3,
+            None => 0,
+        };
+        let chief_height = u16::try_from(chief_rows).unwrap_or(0).min(inner.height);
+        let top_height = inner.height.saturating_sub(chief_height);
+        let top_area = Rect::new(inner.x, inner.y, inner.width, top_height);
+        if !others.is_empty() && top_height > 0 {
+            let visible_items = (usize::from(top_height) / 2).max(1);
+            let selected_position = others.iter().position(|index| *index == self.selected);
+            let start_item = match selected_position {
+                Some(position) if position >= visible_items => position.saturating_add(1).saturating_sub(visible_items),
+                _ => 0,
+            };
+            let visible_lines: Vec<Line<'static>> = others
+                .iter()
+                .skip(start_item)
+                .take(visible_items)
+                .flat_map(|index| self.stream_lines(*index))
+                .collect();
+            frame.render_widget(Paragraph::new(Text::from(visible_lines)), top_area);
+        }
+        if let Some(index) = chief_index
+            && chief_height > 0
+        {
+            let mut lines = Vec::new();
+            if !others.is_empty() && chief_height >= 3 {
+                lines.push(Line::styled("─".repeat(inner_width), Style::default().fg(self.palette.muted)));
+            }
+            lines.extend(self.stream_lines(index));
+            let chief_area = Rect::new(inner.x, inner.y.saturating_add(top_height), inner.width, chief_height);
+            frame.render_widget(Paragraph::new(Text::from(lines)), chief_area);
+        }
     }
 
     fn render_transcript(&self, frame: &mut Frame, area: Rect) {
@@ -2168,7 +2249,7 @@ impl TuiApp {
                 let hint = if self.select_mode {
                     "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
                 } else {
-                    "Tab focus · j/k move/scroll · i prompt · x abort · w wake · z sleep · m models · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
+                    "Tab focus · j/k move/scroll · Space chief · i prompt · x abort · w wake · z sleep · m models · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
                 };
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
@@ -2498,6 +2579,10 @@ fn format_usage_summary(usage: &UsageSummary) -> String {
         parts.push(format!("{}.{}%/{}{}", tenths / 10, tenths % 10, format_tokens(window), suffix));
     }
     if parts.is_empty() { "tokens: no usage yet".to_owned() } else { parts.join(" ") }
+}
+
+fn is_chief_stream(key: &StreamKey) -> bool {
+    key.as_str() == "chief"
 }
 
 fn pane_title(focused: bool, title: &str) -> String {
@@ -3543,6 +3628,74 @@ mod tests {
         assert!(divider_row.contains("────"), "a horizontal divider sits above chief: {snap}");
         Ok(())
     }
+    #[test]
+    fn chief_row_stays_pinned_bottom_and_other_streams_scroll_with_space_jump() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let view = |name: &str| StreamView {
+            key: StreamKey::new(name).expect("valid key"),
+            workdir: PathBuf::from(format!("/tmp/{name}")),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+            resources: None,
+        };
+        let mut app = TuiApp::new();
+        let mut streams: Vec<StreamView> = (0..12).map(|index| view(&format!("s{index:02}"))).collect();
+        streams.insert(2, view("chief"));
+        app.streams = streams;
+        let snap = snapshot(&app, 80, 24)?;
+        let left = left_panel(&snap);
+        assert!(left.contains("> s00"), "the first stream is selected: {left}");
+        assert!(left.contains("chief ·"), "the chief row is visible: {left}");
+        assert!(!left.contains("s11"), "later streams are off the view until scrolled: {left}");
+        let lines: Vec<&str> = left.lines().collect();
+        let chief_row = lines.iter().position(|line| line.contains("chief ·")).ok_or("chief row")?;
+        assert!(
+            lines.get(chief_row.wrapping_sub(1)).is_some_and(|line| line.contains("────")),
+            "a divider sits above the pinned chief row: {left}"
+        );
+        assert_eq!(chief_row.saturating_add(2), lines.len(), "the chief row is the last thing in the pane: {left}");
+
+        for _ in 0..8 {
+            let _ = press(&mut app, KeyCode::Char('j'));
+        }
+        let _ = app.take_refresh();
+        assert_eq!(app.selected_key().map(|key| key.as_str().to_owned()), Some("s08".to_owned()));
+        let scrolled = snapshot(&app, 80, 24)?;
+        let left = left_panel(&scrolled);
+        assert!(left.contains("> s08"), "moving down scrolls the selected stream into view: {left}");
+        assert!(left.contains("chief ·"), "the chief row stays pinned while others scroll: {left}");
+        assert!(!left.contains("s00"), "early streams scroll out of the list: {left}");
+
+        let action = press(&mut app, KeyCode::Char(' '));
+        assert!(action.is_none(), "Space only selects the stream");
+        assert_eq!(app.selected_key().map(|key| key.as_str().to_owned()), Some("chief".to_owned()));
+        assert!(app.take_refresh(), "jumping to the chief reloads its transcript");
+        let jumped = snapshot(&app, 80, 24)?;
+        let left = left_panel(&jumped);
+        assert!(left.contains("> chief"), "the chief row is selected after Space: {left}");
+        let _ = press(&mut app, KeyCode::Char('k'));
+        assert_eq!(
+            app.selected_key().map(|key| key.as_str().to_owned()),
+            Some("s11".to_owned()),
+            "moving up from the pinned chief goes to the last other stream"
+        );
+
+        let mut solo = TuiApp::new();
+        solo.streams = vec![view("solo")];
+        let _ = press(&mut solo, KeyCode::Char(' '));
+        assert!(
+            solo.last_error.as_deref().is_some_and(|error| error.contains("chief")),
+            "Space without a chief stream says so"
+        );
+        Ok(())
+    }
+
     #[test]
     fn exclamation_routes_terminal_commands_and_marks_bash_mode() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = TuiApp::new();
