@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=187f521 updated=2026-12-20
+STATE: milestone=M1 phase=A task=D4 state=doing base=187f521 updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,7 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-Nothing is scheduled: 1 open task waits in `## Next`.
+D4 is next: Grant the chief stream its orch MCP tools without per-tool pi permission prompts
 
 ## Index
 

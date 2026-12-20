@@ -283,7 +283,14 @@ may be a stream key string (legacy) or an object with
 .RI ( ask " or " auto ),
 and
 .IR permission_rules ;
-the chief stream's system prompt is built from the object and passed to the backend. The
+the chief stream's system prompt is built from the object and passed to the backend. When the
+chief runs on a pi install with the permission-system extension, the backend writes the chief
+workdir's project permission config allowing the
+.I orch
+MCP server and launches the chief with
+.IR \-\-approve ,
+so its own MCP tool calls do not ask the owner one by one; other rules and fields are preserved
+and ordinary streams are untouched. The
 .I label
 and
 .I model.provider

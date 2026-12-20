@@ -160,7 +160,10 @@ refused. `permission_policy` is `ask` by default (the chief may not answer permi
 the generic role/tool description is injected automatically through the backend's
 `--append-system-prompt`. On a `pi` backend the supervisor writes/updates the `orch` entry in
 `~/.pi/agent/mcp.json` when launching the chief stream, preserving other servers; ordinary streams
-get `--exclude-tools mcp__orch__*`.
+get `--exclude-tools mcp__orch__*`. It also writes/updates the chief workdir's pi permission config
+(`<workdir>/.pi/extensions/pi-permission-system/config.json`) allowing the `orch` MCP server and
+launches the chief with `--approve`, so the chief's own tool calls do not ask the owner once per
+tool; other permission rules and fields are preserved, and ordinary streams are untouched.
 
 For any other MCP client:
 

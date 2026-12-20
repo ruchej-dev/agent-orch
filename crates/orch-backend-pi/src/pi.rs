@@ -103,6 +103,8 @@ impl AgentBackend for PiRpc {
         }
         if let Some(server) = &spec.tool_server {
             install_tool_server(server, &self.mcp_config_path()?)?;
+            install_tool_permissions(server, &spec.workdir)?;
+            command.arg("--approve");
         } else {
             command.arg("--exclude-tools").arg(format!("mcp__{TOOL_SERVER_NAME}__*"));
         }
@@ -402,6 +404,81 @@ impl Drop for PiSession {
     fn drop(&mut self) {
         self.close_stdin();
     }
+}
+
+/// Adds an allow rule for the orch MCP server to the chief workdir's pi permission config, so the
+/// chief's tool calls are not sent to the owner as permission prompts. Other rules and fields are
+/// preserved; pi loads this project-scoped file when the chief launches with `--approve`.
+fn install_tool_permissions(server: &ToolServer, workdir: &Path) -> Result<(), BackendError> {
+    let path = workdir.join(".pi").join("extensions").join("pi-permission-system").join("config.json");
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".to_owned(),
+        Err(error) => {
+            return Err(BackendError::new(format!("cannot read pi permission config `{}`: {error}", path.display())));
+        }
+    };
+    let root = Json::parse(&existing).map_err(|error| {
+        BackendError::new(format!("pi permission config `{}` is not valid JSON: {error}", path.display()))
+    })?;
+    let Json::Object(mut fields) = root else {
+        return Err(BackendError::new(format!(
+            "pi permission config `{}` must be a JSON object, found {}",
+            path.display(),
+            root.kind()
+        )));
+    };
+    let mut permission = match take_field(&mut fields, "permission") {
+        None => Vec::new(),
+        Some(Json::Object(items)) => items,
+        Some(other) => {
+            return Err(BackendError::new(format!(
+                "pi permission config `{}` has a non-object `permission` field: {}",
+                path.display(),
+                other.kind()
+            )));
+        }
+    };
+    let mut mcp = match take_field(&mut permission, "mcp") {
+        None => Vec::new(),
+        Some(Json::Object(items)) => items,
+        Some(Json::String(state)) => vec![("*".to_owned(), Json::String(state))],
+        Some(other) => {
+            return Err(BackendError::new(format!(
+                "pi permission config `{}` has an unsupported `permission.mcp` field: {}",
+                path.display(),
+                other.kind()
+            )));
+        }
+    };
+    if let Some((_, value)) = mcp.iter_mut().find(|(name, _)| name == &server.name) {
+        *value = Json::string("allow");
+    } else {
+        mcp.push((server.name.clone(), Json::string("allow")));
+    }
+    permission.push(("mcp".to_owned(), Json::Object(mcp)));
+    fields.push(("permission".to_owned(), Json::Object(permission)));
+    let mut text = Json::Object(fields).to_json_string();
+    text.push('\n');
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            BackendError::new(format!("cannot create pi permission directory `{}`: {error}", parent.display()))
+        })?;
+    }
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, text)
+        .map_err(|error| BackendError::new(format!("cannot write `{}`: {error}", temp.display())))?;
+    std::fs::rename(&temp, &path).map_err(|error| {
+        BackendError::new(format!("cannot replace pi permission config `{}`: {error}", path.display()))
+    })?;
+    Ok(())
+}
+
+fn take_field(fields: &mut Vec<(String, Json)>, name: &str) -> Option<Json> {
+    let index = fields.iter().position(|(key, _)| key == name)?;
+    Some(fields.remove(index).1)
 }
 
 /// Adds or replaces one stdio server in pi's `mcp.json`, preserving every other server and field.
@@ -1353,6 +1430,60 @@ mod tests {
     }
 
     #[test]
+    fn installing_the_orch_permission_rule_preserves_other_pi_permission_settings() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("orch-pi-permissions-{}-{unique}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(".pi/extensions/pi-permission-system/config.json");
+        assert!(std::fs::create_dir_all(path.parent().unwrap_or(&dir)).is_ok());
+        let original = r#"{"debugLog":true,"permission":{"bash":{"*":"allow"},"mcp":{"*":"ask","bimcraft":"allow"}}}"#;
+        assert!(std::fs::write(&path, original).is_ok());
+        let server = ToolServer {
+            name: "orch".to_owned(),
+            command: PathBuf::from("/usr/local/bin/orch"),
+            args: vec!["mcp".to_owned()],
+        };
+        install_tool_permissions(&server, &dir).expect("permission config is updated");
+        let text = std::fs::read_to_string(&path).expect("permission config is readable");
+        let parsed = Json::parse(&text).expect("updated permission config is JSON");
+        assert_eq!(parsed.get("debugLog").and_then(Json::as_bool), Some(true), "root fields survive");
+        let permission = parsed.get("permission").expect("permission exists");
+        assert_eq!(
+            permission.get("bash").and_then(|value| value.get("*")).and_then(Json::as_str),
+            Some("allow"),
+            "other surfaces survive"
+        );
+        let mcp = permission.get("mcp").expect("mcp surface exists");
+        assert_eq!(mcp.get("*").and_then(Json::as_str), Some("ask"), "the catch-all survives");
+        assert_eq!(mcp.get("bimcraft").and_then(Json::as_str), Some("allow"), "other servers survive");
+        assert_eq!(mcp.get("orch").and_then(Json::as_str), Some("allow"), "orch is allowed");
+
+        let string_mcp = dir.join("string-mcp");
+        let string_path = string_mcp.join(".pi/extensions/pi-permission-system/config.json");
+        assert!(std::fs::create_dir_all(string_path.parent().unwrap_or(&dir)).is_ok());
+        assert!(std::fs::write(&string_path, r#"{"permission":{"mcp":"ask"}}"#).is_ok());
+        install_tool_permissions(&server, &string_mcp).expect("string mcp state is widened to a map");
+        let text = std::fs::read_to_string(&string_path).expect("permission config is readable");
+        let parsed = Json::parse(&text).expect("updated permission config is JSON");
+        let mcp = parsed.get("permission").and_then(|value| value.get("mcp")).expect("mcp surface exists");
+        assert_eq!(mcp.get("*").and_then(Json::as_str), Some("ask"), "the old state stays the catch-all");
+        assert_eq!(mcp.get("orch").and_then(Json::as_str), Some("allow"), "orch is allowed");
+
+        let broken = dir.join("broken");
+        let broken_path = broken.join(".pi/extensions/pi-permission-system/config.json");
+        assert!(std::fs::create_dir_all(broken_path.parent().unwrap_or(&dir)).is_ok());
+        assert!(std::fs::write(&broken_path, "not json").is_ok());
+        let error = install_tool_permissions(&server, &broken).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains("not valid JSON"), "malformed config is refused: {error}");
+        assert_eq!(std::fs::read_to_string(&broken_path).unwrap_or_default(), "not json", "broken config is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_chief_launch_installs_the_tool_server_without_excluding_it() {
         use std::os::unix::fs::PermissionsExt;
         let _script_guard = SCRIPT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1395,11 +1526,24 @@ mod tests {
         assert!(!args.lines().any(|arg| arg == "--exclude-tools"), "the chief keeps the tools: {args}");
         assert!(args.lines().any(|arg| arg == "--append-system-prompt"), "chief instructions are passed: {args}");
         assert!(args.lines().any(|arg| arg == "You are the chief."), "the instruction text is passed: {args}");
+        assert!(args.lines().any(|arg| arg == "--approve"), "chief trusts its own project permissions: {args}");
         let text = std::fs::read_to_string(&mcp_path).expect("mcp config was written");
         let parsed = Json::parse(&text).expect("mcp config is JSON");
         assert!(parsed.get("mcpServers").and_then(|value| value.get("z3l")).is_some(), "other server kept");
         let orch = parsed.get("mcpServers").and_then(|value| value.get("orch")).expect("orch entry is installed");
         assert_eq!(orch.get("command").and_then(Json::as_str), Some("/usr/local/bin/orch"));
+        let permissions_path = dir.join(".pi/extensions/pi-permission-system/config.json");
+        let permissions_text = std::fs::read_to_string(&permissions_path).expect("permission config is written");
+        let permissions = Json::parse(&permissions_text).expect("permission config is JSON");
+        assert_eq!(
+            permissions
+                .get("permission")
+                .and_then(|value| value.get("mcp"))
+                .and_then(|value| value.get("orch"))
+                .and_then(Json::as_str),
+            Some("allow"),
+            "the orch MCP server is allowed in the chief workdir"
+        );
         drop(session);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1552,6 +1696,11 @@ mod tests {
         assert!(args.lines().any(|arg| arg == "sess-42"), "the saved session id is passed: {args}");
         assert!(args.lines().any(|arg| arg == "--exclude-tools"), "ordinary streams exclude orch MCP tools: {args}");
         assert!(args.lines().any(|arg| arg == "mcp__orch__*"), "the exclusion names the orch tool namespace: {args}");
+        assert!(!args.lines().any(|arg| arg == "--approve"), "ordinary streams do not trust project config: {args}");
+        assert!(
+            !dir.join(".pi/extensions/pi-permission-system/config.json").exists(),
+            "ordinary streams get no permission override"
+        );
         assert_eq!(session.session_token().as_deref(), Some("sess-42"));
         let _ = session.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
