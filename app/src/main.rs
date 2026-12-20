@@ -15,6 +15,7 @@
 )]
 
 mod init;
+mod man;
 mod tui;
 
 use std::path::{Path, PathBuf};
@@ -45,6 +46,7 @@ commands:
   model [--socket <path>] <stream> <model> [--provider <name>]   switch the stream's model profile
   mcp [--socket <path>] [--actor <name>]      serve the supervisor commands as MCP tools for the chief agent
   tui [--socket <path>]                       open the terminal console against a running supervisor
+  man [--print]                               show the manual page through man (--print prints it raw)
   help                                        print this text
 ";
 
@@ -66,6 +68,7 @@ fn main() {
         Some("model") => finish(run_model(&args[1..])),
         Some("mcp") => finish(run_mcp(&args[1..])),
         Some("tui") => finish(run_tui(&args[1..])),
+        Some("man") => finish(man::run(&args[1..])),
         Some(other) => {
             eprintln!("orch: unknown command `{other}`\n\n{USAGE}");
             std::process::exit(2);

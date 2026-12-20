@@ -1,0 +1,325 @@
+.TH ORCH 1 "2026-12-20" "orch 0.1.0" "User Commands"
+.SH NAME
+orch \- terminal orchestrator for parallel coding agents
+.SH SYNOPSIS
+.B orch
+.I command
+.RI [ options ]
+.br
+.B orch init
+.RI [ options ]
+.br
+.B orch serve
+.RB [ \-\-config
+.IR path ]
+.RB [ \-\-socket
+.IR path ]
+.SH DESCRIPTION
+.B orch
+runs several coding agents in parallel, one per stream, keeps their state, transcript and
+permission queue in one supervisor, and serves it to a terminal console, a CLI and a chief agent
+over a local Unix socket.
+.PP
+A stream is one config row: key, working directory (usually a git worktree), optional label,
+backend and model profile. The supervisor owns all agent processes and state; clients only talk
+to it through the socket. Closing the console leaves the agents running, and restarting the
+supervisor restores streams, logs and permission decisions from
+.IR .orch/ .
+.SH COMMANDS
+.TP
+.B init
+.RB [ \-\-config
+.IR path ]
+.RB [ \-\-force ]
+.RB [ \-\-backend
+.IR name ]
+.RB [ \-\-provider
+.IR name ]
+.RB [ \-\-model
+.IR name ]
+.RB [ \-\-workdir
+.IR key=path ]...
+Write a local
+.I orch.json
+from existing git worktrees. Without
+.B \-\-workdir
+it runs
+.B git worktree list \-\-porcelain
+and creates one stream per worktree keyed by branch (sanitized to lowercase letters, digits and
+hyphens, with
+.I \-2
+suffixes for collisions); bare repositories are skipped and detached worktrees use the directory
+name. Repeatable
+.B \-\-workdir
+.I key=path
+(or just
+.IR path )
+skips git entirely and lists the given directories as streams; a missing directory is an error.
+.TP
+.B serve
+.RB [ \-\-config
+.IR path ]
+.RB [ \-\-socket
+.IR path ]
+Run the supervisor that owns the agent streams. Default config is
+.I orch.json
+and default socket is
+.IR <config\ dir>/.orch/orch.sock .
+Each stream's config snapshot, last status, session reference and append-only event log are
+written under
+.IR .orch/ .
+.TP
+.B status
+.RB [ \-\-socket
+.IR path ]
+Print each stream's key, status, model, label, workdir, crash code and open permission count.
+.TP
+.B prompt
+.RB [ \-\-socket
+.IR path ]
+.I stream text
+Send a prompt to one stream and print its agent events in order until the turn ends.
+.TP
+.B steer
+.RB [ \-\-socket
+.IR path ]
+.I stream text
+Add a steering message to a running turn.
+.TP
+.B abort
+.RB [ \-\-socket
+.IR path ]
+.I stream
+Ask a stream to stop its running turn.
+.TP
+.B permissions
+.RB [ \-\-socket
+.IR path ]
+List every open permission request across streams with stream, request id, title, options and
+detail.
+.TP
+.B answer
+.RB [ \-\-socket
+.IR path ]
+.I stream id choice
+Answer one open permission request. The request must be open and
+.I choice
+must be one of its offered options; the decision is journaled before the agent is unblocked.
+.TP
+.B models
+.RB [ \-\-socket
+.IR path ]
+.I stream
+List the providers and models the stream's backend reports.
+.TP
+.B model
+.RB [ \-\-socket
+.IR path ]
+.I stream model
+.RB [ \-\-provider
+.IR name ]
+Switch the stream's model profile. A refused switch returns the backend's reason and keeps the old
+model.
+.TP
+.B tui
+.RB [ \-\-socket
+.IR path ]
+Open the terminal console against a running supervisor.
+.TP
+.B mcp
+.RB [ \-\-socket
+.IR path ]
+.RB [ \-\-actor
+.IR name ]
+Serve supervisor commands as MCP tools over JSON-RPC 2.0 on stdin/stdout for the chief agent.
+Default actor is
+.IR chief-agent .
+.TP
+.B man
+.RB [ \-\-print ]
+Show this manual page through
+.BR man\ \-l .
+With
+.B \-\-print
+the embedded roff text is printed instead, which also works when
+.B man
+is not installed.
+.TP
+.B help
+Print the short usage line.
+.SH OPTIONS
+Options are parsed per command; an unknown option or argument is an error naming the offending
+word.
+.TP
+.BI \-\-config " path"
+Config file for
+.B init
+and
+.BR serve .
+.TP
+.BI \-\-socket " path"
+Supervisor Unix socket. Clients default to
+.I .orch/orch.sock
+in the current directory; the supervisor defaults to
+.I .orch/orch.sock
+next to its config file.
+.TP
+.B \-\-force
+Let
+.B init
+overwrite an existing config file.
+.TP
+.BI \-\-backend " name"
+Backend used by
+.B init
+for every stream; default
+.IR pi .
+.TP
+.BI \-\-provider " name"
+Provider for
+.B init
+streams. An empty string (or a blank prompt answer) means no provider. If
+.B \-\-model
+is not given,
+.B init
+prompts for the provider when
+.B \-\-provider
+was absent.
+.TP
+.BI \-\-model " name"
+Model for
+.B init
+streams. If it is not given,
+.B init
+prompts on standard input for provider and model.
+.TP
+.BI \-\-workdir " key=path"
+Add one stream by hand to
+.B init
+and skip git discovery. Repeatable; without
+.IR key= ,
+the key comes from the directory name.
+.TP
+.B \-\-actor
+.IR name
+Actor name recorded in the journal for
+.B mcp
+actions; default
+.IR chief-agent .
+.TP
+.B \-\-print
+Print the embedded manual page text in
+.BR "orch man" .
+.SH CONFIGURATION
+The local config is
+.IR orch.json
+(written by
+.BR "orch init" ).
+Unknown fields are refused so a project-specific field cannot slip in.
+.PP
+.nf
+{
+  "streams": [
+    {
+      "key": "dev",
+      "workdir": "/abs/path/to/worktree",
+      "label": "development",
+      "backend": "pi",
+      "model": { "provider": "opencode-go-2", "model": "deepseek-v4.1-flash" }
+    }
+  ]
+}
+.fi
+.PP
+A stream key is lowercase letters, digits and
+.BR \- ,
+starting with a letter. The
+.I label
+and
+.I model.provider
+fields are optional; an absent optional provider is valid. A stream's unknown provider or model is
+a config error naming the stream.
+.SH TUI KEYS
+.TP
+.B Tab
+Cycle focus between streams, log and permissions.
+.TP
+.B j / k
+Move in the focused list; when the log is focused, scroll it.
+.TP
+.B i / Enter
+Open the input line: Enter sends a prompt, Ctrl+S sends a steer, Esc cancels.
+.TP
+.B x
+Abort the selected stream's turn.
+.TP
+.B m
+Open the model picker from the backend catalog; Enter switches the stream's model.
+.TP
+.B a / f / d
+Answer the selected permission request with allow-once, allow-for-stream or deny.
+.TP
+.B 1 .. 9
+Answer the selected permission request with the numbered offered option.
+.TP
+.B r / q
+Refresh the board or quit. A banner says
+.I supervisor unavailable \-\-\- reconnecting...
+while the supervisor is absent.
+.SH MCP TOOLS
+.B orch mcp
+exposes
+.BR list_streams ,
+.BR list_permissions ,
+.BR get_stream_status ,
+.BR get_stream_log ,
+.B send_prompt
+and
+.BR answer_permission ,
+each mapping to the supervisor socket command. The first four are read-only;
+.B send_prompt
+and
+.B answer_permission
+are refused unless the arguments include
+.IR confirmed:\ true .
+Non-person actions are journaled with the actor's name.
+.SH RUNTIME FILES
+Under
+.IR <config\ dir>/.orch/ :
+.TP
+.I orch.sock
+The supervisor's Unix socket.
+.TP
+.I streams/<key>.json
+Config snapshot, last status, exit code, session reference and order of one stream.
+.TP
+.I logs/<key>.jsonl
+Append-only event log of one stream, rebuilt into the recent event ring on start.
+.TP
+.I journal.jsonl
+Append-only permission decisions and non-person actions, with actor and UTC time.
+.PP
+Restored streams show status
+.I resuming
+until their agent's first event. A backend that supports resuming receives the saved session
+reference (pi uses
+.BI \-\-session\-id " id" );
+other backends are relaunched fresh. A stream whose workdir no longer exists becomes
+.I crashed
+with a named
+.I Failed
+event while other streams keep working.
+.SH FILES
+.TP
+.I orch.json
+Local workspace configuration.
+.TP
+.I man/man1/orch.1
+The manual page source in this repository; use
+.B MANPATH=./man man orch
+from the repository root after building.
+.SH EXIT STATUS
+0 on success; 1 when a command reports an error; 2 on an unknown command or missing command line.
+.SH SEE ALSO
+.BR git-worktree (1),
+.BR pi (1)

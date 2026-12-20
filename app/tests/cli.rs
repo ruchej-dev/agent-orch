@@ -740,3 +740,17 @@ fn init_workdir_flag_skips_git_and_works_outside_a_repository() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn man_prints_the_embedded_page_and_help_lists_it() -> TestResult {
+    let printed = run_orch(&["man", "--print"])?;
+    assert!(printed.status.success(), "man --print failed: {}", String::from_utf8_lossy(&printed.stderr));
+    let text = String::from_utf8(printed.stdout)?;
+    assert!(text.contains(".TH ORCH 1"), "raw roff manual page is printed: {text:.80}");
+    assert!(text.contains(".B init") && text.contains(".B tui"), "manual page covers the commands");
+    let help = run_orch(&["help"])?;
+    assert!(help.status.success());
+    let usage = String::from_utf8(help.stdout)?;
+    assert!(usage.contains("man [--print]"), "help lists the man command: {usage}");
+    Ok(())
+}

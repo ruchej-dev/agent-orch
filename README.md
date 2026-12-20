@@ -74,6 +74,7 @@ orch models <stream>                     # providers and models the backend repo
 orch model <stream> <model> [--provider <name>]  # switch a stream's model profile
 orch mcp [--socket <path>] [--actor <name>]      # MCP stdio server for the chief agent
 orch tui [--socket <path>]               # terminal console
+orch man [--print]                       # manual page via man -l, or raw roff with --print
 orch help
 ```
 
@@ -105,6 +106,18 @@ orch mcp --socket .orch/orch.sock --actor chief-agent
 Tools: `list_streams`, `list_permissions`, `get_stream_status`, `get_stream_log` (read-only) and
 `send_prompt`, `answer_permission` (require `"confirmed": true`). Every chief action is journaled
 with its actor.
+
+## Manual page
+
+`orch man` displays the embedded manual page through `man -l`; `orch man --print` prints the raw
+roff text when `man` is unavailable. The same page lives in `man/man1/orch.1`:
+
+```sh
+MANPATH=./man man orch
+# or install it for your user:
+install -Dm644 man/man1/orch.1 ~/.local/share/man/man1/orch.1
+man orch
+```
 
 ## Runtime files
 

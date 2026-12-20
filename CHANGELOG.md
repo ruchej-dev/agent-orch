@@ -29,3 +29,5 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - `orch init` writes `orch.json` from `git worktree list` (one stream per branch/worktree), prompts
   for provider/model unless flags are given, and skips git with repeatable `--workdir <key>=<path>`
   rows (C2).
+- `orch man` shows the embedded `man/man1/orch.1` manual page through `man -l`, and `orch man
+  --print` prints the roff text (C3).
