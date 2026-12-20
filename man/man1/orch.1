@@ -339,8 +339,10 @@ and /quit; unknown /text is sent to the agent as a prompt.
 Abort the selected stream's turn.
 .TP
 .B m
-Open the model picker from the backend catalog; j/k or PgUp/PgDn scroll the list, Home/End jump
-to its ends, and Enter switches the stream's model.
+Open the model picker from the backend catalog with a live search input: typing filters
+provider/model by case-insensitive tokens, Backspace edits the query and Ctrl+U clears it.
+Up/Down, PgUp/PgDn and Home/End move over the filtered list and Enter switches the stream's
+model; Esc cancels.
 .TP
 .B n
 Ask to start a fresh session for the selected stream; Enter or

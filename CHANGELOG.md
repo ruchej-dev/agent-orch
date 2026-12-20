@@ -46,6 +46,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - `orch serve` prints concise timestamped lifecycle lines to stderr for stream add/start/working/
   idle/crashed, permissions asked/answered, failures, commands, model switches, restarts and new
   sessions, while skipping messages, tool calls, usage and resource samples (X11).
+- The `orch tui` model picker has live search: typing filters provider/model by tokens,
+  Backspace/Ctrl+U edit the query, arrows/PgUp/PgDn/Home/End move over the filtered list, and
+  Enter switches the selected match (X12).
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.

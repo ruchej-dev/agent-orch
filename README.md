@@ -134,8 +134,10 @@ Model switches are refused with the backend's reason and leave the old model in 
   stream), `/new`, `/abort`, `/select`, `/refresh`, `/help`, `/quit`; unknown `/text` is sent to
   the agent as a prompt
 - `x` — abort the selected stream's turn
-- `m` — open model picker: `j`/`k` or `PgUp`/`PgDn` scroll the list (the title shows the
-  cursor position), `Home`/`End` jump, `Enter` switches
+- `m` — open model picker with live search: type to filter `provider/model` by tokens,
+  `Backspace` edits the query and `Ctrl+U` clears it; `↑`/`↓`, `PgUp`/`PgDn` and
+  `Home`/`End` move over the filtered list (the title shows the query and cursor position),
+  `Enter` switches, `Esc` cancels
 - `n` — start a fresh session for the selected stream (asks `y`/`Enter` to confirm): resets its
   context, usage and transcript and archives the old log, like `orch new-session <stream>`
 - `a` / `f` / `d` — answer selected request allow-once / allow-for-stream / deny

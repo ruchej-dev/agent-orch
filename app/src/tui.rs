@@ -314,7 +314,23 @@ struct PickerState {
     key: StreamKey,
     providers: Vec<String>,
     models: Vec<ModelChoice>,
+    query: String,
     cursor: usize,
+}
+
+fn picker_filtered(picker: &PickerState) -> Vec<&ModelChoice> {
+    let tokens: Vec<String> = picker.query.split_whitespace().map(|token| token.to_lowercase()).collect();
+    if tokens.is_empty() {
+        return picker.models.iter().collect();
+    }
+    picker
+        .models
+        .iter()
+        .filter(|model| {
+            let haystack = format_model(model).to_lowercase();
+            tokens.iter().all(|token| haystack.contains(token))
+        })
+        .collect()
 }
 
 /// The prompt editor: multi-line text with a cursor, prompt history and a small kill buffer.
@@ -1032,8 +1048,13 @@ impl TuiApp {
                         return;
                     }
                 };
-                self.picker =
-                    Some(PickerState { key, providers: catalog.providers, models: catalog.models, cursor: 0 });
+                self.picker = Some(PickerState {
+                    key,
+                    providers: catalog.providers,
+                    models: catalog.models,
+                    query: String::new(),
+                    cursor: 0,
+                });
                 self.mode = Mode::ModelPicker;
                 self.last_error = None;
             }
@@ -1490,30 +1511,36 @@ impl TuiApp {
     }
 
     fn move_picker_cursor(&mut self, forward: bool, step: usize) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let total = picker_filtered(picker).len();
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
-        if picker.models.is_empty() {
+        if total == 0 {
             return;
         }
-        let last = picker.models.len().saturating_sub(1);
+        let last = total.saturating_sub(1);
         picker.cursor =
             if forward { picker.cursor.saturating_add(step).min(last) } else { picker.cursor.saturating_sub(step) };
     }
 
     fn handle_picker_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             KeyCode::Esc => {
                 self.picker = None;
                 self.mode = Mode::Normal;
                 None
             }
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.move_picker_cursor(true, 1);
+            KeyCode::Up => {
+                self.move_picker_cursor(false, 1);
                 None
             }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.move_picker_cursor(false, 1);
+            KeyCode::Down => {
+                self.move_picker_cursor(true, 1);
                 None
             }
             KeyCode::PageDown => {
@@ -1531,24 +1558,52 @@ impl TuiApp {
                 None
             }
             KeyCode::End => {
+                let picker = self.picker.as_ref()?;
+                let last = picker_filtered(picker).len().saturating_sub(1);
                 if let Some(picker) = self.picker.as_mut() {
-                    picker.cursor = picker.models.len().saturating_sub(1);
+                    picker.cursor = last;
                 }
                 None
             }
             KeyCode::Enter => {
-                let picker = self.picker.take()?;
-                let model = picker.models.get(picker.cursor)?.clone();
+                let picker = self.picker.as_ref()?;
+                let filtered = picker_filtered(picker);
+                let model = filtered.get(picker.cursor).map(|model| (*model).clone())?;
+                let key = picker.key.clone();
+                self.picker = None;
                 self.mode = Mode::Normal;
                 let mut fields = vec![
                     ("command".to_owned(), Json::string("set_model")),
-                    ("stream".to_owned(), Json::string(picker.key.as_str())),
+                    ("stream".to_owned(), Json::string(key.as_str())),
                     ("model".to_owned(), Json::string(model.model.clone())),
                 ];
                 if let Some(provider) = &model.provider {
                     fields.push(("provider".to_owned(), Json::string(provider.clone())));
                 }
                 Some(Action::Request { tag: RequestTag::SetModel, command: Json::Object(fields) })
+            }
+            KeyCode::Backspace => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.query.pop();
+                    picker.cursor = 0;
+                }
+                None
+            }
+            KeyCode::Char('u') if ctrl => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.query.clear();
+                    picker.cursor = 0;
+                }
+                None
+            }
+            KeyCode::Char(ch) if !ctrl && !alt => {
+                if let Some(picker) = self.picker.as_mut() {
+                    if picker.query.chars().count() < 128 {
+                        picker.query.push(ch);
+                    }
+                    picker.cursor = 0;
+                }
+                None
             }
             _ => None,
         }
@@ -2010,7 +2065,7 @@ impl TuiApp {
             Mode::ModelPicker => {
                 vec![
                     Line::styled(
-                        "model picker: j/k choose · PgUp/PgDn scroll · Enter switch · Esc cancel",
+                        "model picker: type to search · ↑/↓ choose · PgUp/PgDn scroll · Backspace edit · Enter switch · Esc cancel",
                         Style::default().fg(self.palette.cyan),
                     ),
                     Line::styled("", Style::default()),
@@ -2173,44 +2228,61 @@ impl TuiApp {
         let y = area.y.saturating_add(area.height.saturating_sub(height) / 2);
         let popup = Rect::new(x, y, width, height);
         frame.render_widget(Clear, popup);
-        let visible_rows = usize::from(height.saturating_sub(2)).max(1);
-        let total = picker.models.len();
-        let (start, end) = picker_window(picker.cursor, total, visible_rows);
-        let items: Vec<ListItem> = if picker.models.is_empty() {
-            vec![ListItem::new(Line::styled(
-                "no models reported by the backend",
-                Style::default().fg(self.palette.dim),
-            ))]
-        } else {
-            picker
-                .models
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(end.saturating_sub(start))
-                .map(|(index, model)| {
-                    let selected = index == picker.cursor;
-                    let marker = if selected { "> " } else { "  " };
-                    let style = if selected {
-                        Style::default().bg(self.palette.selected_bg).fg(self.palette.text).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(self.palette.text)
-                    };
-                    ListItem::new(Line::styled(format!("{marker}{}", format_model(model)), style))
-                })
-                .collect()
-        };
+        let filtered = picker_filtered(picker);
+        let total = filtered.len();
         let providers = if picker.providers.is_empty() { "none".to_owned() } else { picker.providers.join(", ") };
         let position = if total == 0 {
-            "no models".to_owned()
+            if picker.models.is_empty() { "no models".to_owned() } else { "0/0".to_owned() }
         } else {
             format!("{}/{total}", picker.cursor.saturating_add(1).min(total))
         };
-        let title = format!("Models for `{}` · {position} · providers: {providers}", picker.key);
+        let search = if picker.query.is_empty() { String::new() } else { format!(" · search \"{}\"", picker.query) };
+        let title = format!("Models for `{}`{search} · {position} · providers: {providers}", picker.key);
         let block =
             Block::default().borders(Borders::ALL).border_style(Style::default().fg(self.palette.cyan)).title(title);
-        let list = List::new(items).block(block);
-        frame.render_widget(list, popup);
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(0)])
+            .split(inner);
+        let search_area = chunks.first().copied().unwrap_or(inner);
+        let list_area = chunks.get(1).copied().unwrap_or(inner);
+        let search_line = Line::from(vec![
+            Span::styled("search: ".to_owned(), Style::default().fg(self.palette.dim)),
+            Span::styled(format!("{}_", picker.query), Style::default().fg(self.palette.text)),
+        ]);
+        frame.render_widget(Paragraph::new(search_line), search_area);
+        if total == 0 {
+            let empty = if picker.models.is_empty() {
+                "no models reported by the backend".to_owned()
+            } else {
+                format!("no models match `{}`", picker.query)
+            };
+            let paragraph = Paragraph::new(Line::styled(empty, Style::default().fg(self.palette.dim)));
+            frame.render_widget(paragraph, list_area);
+            return;
+        }
+        let visible_rows = usize::from(list_area.height).max(1);
+        let (start, end) = picker_window(picker.cursor, total, visible_rows);
+        let items: Vec<ListItem> = filtered
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .map(|(index, model)| {
+                let selected = index == picker.cursor;
+                let marker = if selected { "> " } else { "  " };
+                let style = if selected {
+                    Style::default().bg(self.palette.selected_bg).fg(self.palette.text).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(self.palette.text)
+                };
+                ListItem::new(Line::styled(format!("{marker}{}", format_model(model)), style))
+            })
+            .collect();
+        let list = List::new(items);
+        frame.render_widget(list, list_area);
     }
 
     fn transcript_lines(&self, key: &StreamKey, width: usize) -> Vec<(Line<'static>, Option<String>)> {
@@ -3155,7 +3227,7 @@ mod tests {
             picker.contains("Models for `dev`") && picker.contains("p/m1") && picker.contains("q/m2"),
             "picker shows catalog: {picker}"
         );
-        let _ = press(&mut app, KeyCode::Char('j'));
+        let _ = press(&mut app, KeyCode::Down);
         let action = press(&mut app, KeyCode::Enter).ok_or("Enter switches the model")?;
         assert!(matches!(action, Action::Request { tag: RequestTag::SetModel, .. }));
         let _ = dispatch_action(action, &mut app, &mut request_client, server.path());
@@ -3618,14 +3690,16 @@ mod tests {
             models: (0..30)
                 .map(|index| ModelChoice { provider: Some("p".to_owned()), model: format!("m{index:02}") })
                 .collect(),
+            query: String::new(),
             cursor: 0,
         });
         app.mode = Mode::ModelPicker;
         let first = snapshot(&app, 80, 16)?;
         assert!(first.contains("Models for `dev` · 1/30"), "picker names cursor and total: {first}");
+        assert!(first.contains("search: _"), "picker shows the search input: {first}");
         assert!(first.contains("> p/m00") && !first.contains("p/m29"), "first page starts at the top: {first}");
         for _ in 0..15 {
-            let _ = press(&mut app, KeyCode::Char('j'));
+            let _ = press(&mut app, KeyCode::Down);
         }
         assert_eq!(app.picker.as_ref().map(|picker| picker.cursor), Some(15));
         let scrolled = snapshot(&app, 80, 16)?;
@@ -3643,6 +3717,81 @@ mod tests {
         let home = snapshot(&app, 80, 16)?;
         assert!(home.contains("1/30") && home.contains("> p/m00"), "Home returns to the first row: {home}");
         assert!(!home.contains("p/m29"), "the window scrolls back up: {home}");
+        Ok(())
+    }
+
+    #[test]
+    fn model_picker_search_filters_and_selects() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        let models = || {
+            vec![
+                ModelChoice { provider: Some("p".to_owned()), model: "alpha".to_owned() },
+                ModelChoice { provider: Some("p".to_owned()), model: "m10".to_owned() },
+                ModelChoice { provider: Some("q".to_owned()), model: "m11".to_owned() },
+                ModelChoice { provider: Some("q".to_owned()), model: "m25".to_owned() },
+            ]
+        };
+        app.picker = Some(PickerState {
+            key: dev.clone(),
+            providers: vec!["p".to_owned(), "q".to_owned()],
+            models: models(),
+            query: String::new(),
+            cursor: 0,
+        });
+        app.mode = Mode::ModelPicker;
+        for ch in "m1".chars() {
+            let _ = press(&mut app, KeyCode::Char(ch));
+        }
+        let filtered = snapshot(&app, 100, 24)?;
+        assert!(filtered.contains("search: m1_"), "search line shows the query: {filtered}");
+        assert!(
+            filtered.contains("Models for `dev` · search \"m1\" · 1/2"),
+            "title shows query and filtered count: {filtered}"
+        );
+        assert!(
+            filtered.contains("> p/m10")
+                && filtered.contains("q/m11")
+                && !filtered.contains("p/alpha")
+                && !filtered.contains("q/m25"),
+            "only matching models are listed: {filtered}"
+        );
+        let _ = press(&mut app, KeyCode::Down);
+        let action = press(&mut app, KeyCode::Enter).ok_or("Enter switches the filtered model")?;
+        match action {
+            Action::Request { tag: RequestTag::SetModel, command } => {
+                assert_eq!(command.get("model").and_then(Json::as_str), Some("m11"));
+                assert_eq!(command.get("provider").and_then(Json::as_str), Some("q"));
+            }
+            other => return Err(format!("expected a set_model request, got {other:?}").into()),
+        }
+        app.picker = Some(PickerState {
+            key: dev,
+            providers: vec!["p".to_owned(), "q".to_owned()],
+            models: models(),
+            query: String::new(),
+            cursor: 0,
+        });
+        app.mode = Mode::ModelPicker;
+        for ch in "q m25".chars() {
+            let _ = press(&mut app, KeyCode::Char(ch));
+        }
+        let single = snapshot(&app, 100, 24)?;
+        assert!(single.contains("search: q m25_") && single.contains("> q/m25"), "tokens filter together: {single}");
+        assert!(!single.contains("p/alpha") && !single.contains("p/m10"), "other models are filtered out: {single}");
+        let _ = press(&mut app, KeyCode::Backspace);
+        assert_eq!(app.picker.as_ref().map(|picker| picker.query.as_str()), Some("q m2"));
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(app.picker.as_ref().map(|picker| picker.query.as_str()), Some(""));
+        for ch in "zzz".chars() {
+            let _ = press(&mut app, KeyCode::Char(ch));
+        }
+        let none = snapshot(&app, 100, 24)?;
+        assert!(none.contains("no models match `zzz`"), "no match is named: {none}");
+        assert!(press(&mut app, KeyCode::Enter).is_none(), "Enter with no match does nothing");
+        assert_eq!(app.mode, Mode::ModelPicker, "the picker stays open after a no-match Enter");
+        let _ = press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
         Ok(())
     }
 
@@ -3789,16 +3938,19 @@ mod tests {
                 ModelChoice { provider: None, model: "m1".to_owned() },
                 ModelChoice { provider: None, model: "m2".to_owned() },
             ],
+            query: String::new(),
             cursor: 0,
         });
         app.mode = Mode::ModelPicker;
-        let _ = press(&mut app, KeyCode::Char('о'));
-        assert_eq!(app.picker.as_ref().map(|picker| picker.cursor), Some(1), "Cyrillic о moves in the picker like j");
-        let _ = press(&mut app, KeyCode::Char('л'));
+        let _ = press(&mut app, KeyCode::Down);
+        assert_eq!(app.picker.as_ref().map(|picker| picker.cursor), Some(1), "Down moves in the picker");
+        let _ = press(&mut app, KeyCode::Up);
+        assert_eq!(app.picker.as_ref().map(|picker| picker.cursor), Some(0), "Up moves back in the picker");
+        let _ = press(&mut app, KeyCode::Char('й'));
         assert_eq!(
-            app.picker.as_ref().map(|picker| picker.cursor),
-            Some(0),
-            "Cyrillic л moves back in the picker like k"
+            app.picker.as_ref().map(|picker| picker.query.as_str()),
+            Some("q"),
+            "Russian й types Latin q into the picker search"
         );
         Ok(())
     }

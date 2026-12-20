@@ -20,6 +20,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X12** Add search filtering to the TUI model picker
+  Why: The model picker only scrolls a long catalog; with many models and providers the owner
+   has to step through every row instead of typing to find a model.
+  Shape: Add a live search query to the model picker like pi's selector: printable keys append
+   to the query and filter by case-insensitive tokens over provider/model, Backspace edits it
+   and Ctrl+U clears it, the cursor moves with arrows/PgUp/PgDn/Home/End over the filtered
+   list, Enter switches the selected filtered model, Esc closes the picker, and the popup shows
+   the search line and filtered position.
+  Done: Typing in the model picker filters the catalog by tokens, Backspace/Ctrl+U edit the
+   query, navigation and Enter operate on the filtered list, no-match is shown explicitly,
+   tests cover filtering/selection/clearing and existing picker tests use arrows, and
+   README/man/CHANGELOG describe search.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+
 ## Bugs
 
 ## Next
