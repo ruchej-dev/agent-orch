@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X12** Add search filtering to the TUI model picker
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X12** Add search filtering to the TUI model picker
   Why: The model picker only scrolls a long catalog; with many models and providers the owner
    has to step through every row instead of typing to find a model.
   Shape: Add a live search query to the model picker like pi's selector: printable keys append
@@ -32,13 +37,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    query, navigation and Enter operate on the filtered list, no-match is shown explicitly,
    tests cover filtering/selection/clearing and existing picker tests use arrows, and
    README/man/CHANGELOG describe search.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+  `files: app/src/tui.rs,README.md,man/man1/orch.1` — `e397d4b`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **X11** Log stream lifecycle lines from orch serve
   Why: orch serve only prints its startup line, so when it runs in a terminal the owner cannot
    tell which stream started, finished a turn, asked a permission, crashed or ran a command
