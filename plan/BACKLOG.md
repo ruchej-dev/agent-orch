@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B3** Show a permission request popup with the full question and options
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **B3** Show a permission request popup with the full question and options
   Why: A waiting permission request is easy to miss in the inbox line and long
    questions/options are clipped, so the owner did not see what was asked or what to press.
   Shape: Render a prominent Permission Required popup over the console whenever a request is
@@ -29,13 +34,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: A waiting request shows a centered popup with the question, detail, numbered options
    and key hints; the driven snapshot asserts the popup text appears for a request and
    disappears after answering; cargo test and cargo xtask plan are green.
-  `files: app/src,README.md`
+  `files: app/src,README.md` — `5545d90`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **C5** Orch creates the chief stream and wires its MCP tools automatically
   Why: The chief agent works only after the owner manually adds a chief stream to orch.json and
    an orch entry to pi's mcp.json, which is exactly the setup friction the end goal should not
