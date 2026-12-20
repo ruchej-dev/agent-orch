@@ -19,14 +19,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **C11** Streams carry a thinking level between person and agen
-  Why: pi picks a thinking level when the model switches, but orch can neither show it on the
-   card nor change it
-  Shape: A ThinkingLevelChanged agent event carries pi thinking_level_changed through the
-   backend into supervisor stream state and the card JSON; a socket set_thinking_level command
-   validates a level and sends it to the backend trait like pi RPC does; the CLI gains a
-   thinking subcommand next to model
-  `files: crates/orch-core,crates/orch-backend,crates/orch-backend-pi,crates/orch-supervisor,app`
 
 ## Bugs
 
@@ -39,6 +31,15 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **C11** Streams carry a thinking level between person and agen
+  Why: pi picks a thinking level when the model switches, but orch can neither show it on the
+   card nor change it
+  Shape: A ThinkingLevelChanged agent event carries pi thinking_level_changed through the
+   backend into supervisor stream state and the card JSON; a socket set_thinking_level command
+   validates a level and sends it to the backend trait like pi RPC does; the CLI gains a
+   thinking subcommand next to model
+  `files: crates/orch-core,crates/orch-backend,crates/orch-backend-pi,crates/orch-supervisor,app` — `4d9bd2a`
+
 - `[x]` **X17** A model switch keeps the old models state
   Why: set_model never re-reads state, so a stream keeps reporting the old model context window
    after a switch
