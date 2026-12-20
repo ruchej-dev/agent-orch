@@ -19,18 +19,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **B13** The console shows and chanages the thinkng level o
-  Why: the card shows the model but not the thinning level, and orch has no way to change that
-   level
-  Shape: Card lines show each streams thinking level; a kye opens a level picker beside the
-   moel picker; transcript logs level changes; docs and changelg cover it
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Bugs
 
 ## Next
 
 ## Done
+- `[x]` **B13** The console shows and chanages the thinkng level o
+  Why: the card shows the model but not the thinning level, and orch has no way to change that
+   level
+  Shape: Card lines show each streams thinking level; a kye opens a level picker beside the
+   moel picker; transcript logs level changes; docs and changelg cover it
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `f24d2ce`
+
 - `[x]` **C11** Streams carry a thinking level between person and agen
   Why: pi picks a thinking level when the model switches, but orch can neither show it on the
    card nor change it
