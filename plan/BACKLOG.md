@@ -1,0 +1,137 @@
+# Backlog
+
+One entry per task, stable id in front; a long entry may wrap onto indented lines. `[ ]` open, `[~]`
+in progress (exactly one, in `## Now`, matching `plan/SESSION.md`), `[x]` done and in `## Done` with
+the commit that closed it.
+
+The `files:` hint names where the work starts and is required on every unfinished task: each path
+must exist, so name a directory for a file the task creates.
+
+Order is the order of work. The first unfinished task in `## Now` is the one `STATE: task=` must
+name; `## Bugs` and `## Next` are not part of that order. Phases come from the legend below;
+`cargo xtask task phase` owns this list.
+
+Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
+`A` — the supervisor, its stream state and its socket API
+`B` — the terminal console
+`C` — agent backends and model profiles
+`D` — the chief agent and project adapters
+`X` — a defect in behaviour that already shipped
+
+## Now
+
+- `[ ]` **A1** A stream record is owned by one supervisor: its config row, status, model and recent events are queryable, and two streams move independently over a fake backend
+  Why: The first promise is one owner for all stream state (ADR 0001). Built against a fake
+   backend first, so the state machine is tested before any agent program's wire is involved
+   (ADR 0002).
+  Shape: Add a crates/orch-supervisor crate: StreamSpec from a small workspace config (key,
+   workdir, backend, model profile), StreamRuntime (status, session handle, bounded event
+   ring), Supervisor with add_stream, send(Prompt|Steer|Abort), set_model, answer, subscribe,
+   and a FakeBackend test double; status transitions Idle, Working, WaitingForPermission,
+   Crashed; a crashed session keeps its exit code and can be restarted; no socket yet.
+  Done: A supervisor over the fake backend moves two streams independently through idle,
+   working, waiting and idle; a prompt during a turn is steered or queued by name; status
+   reflects each stream; a crashed session is reported with its exit code and restarts; a test
+   proves one stream's blocked turn does not block the other; cargo test and cargo xtask plan
+   are green.
+  `files: crates,app/src/main.rs`
+
+## Bugs
+
+## Next
+- `[ ]` **A2** pi is the first backend: the trait AgentBackend/AgentSession and an adapter over a child pi --mode rpc in the stream worktree
+  Why: Every agent program must be replaceable behind one trait (ADR 0002); pi speaks JSONL on
+   stdin/stdout in RPC mode, the documented integration path.
+  Shape: Define the backend traits and LaunchSpec in orch-core or a crates/orch-backend crate;
+   implement PiRpc: spawn pi --mode rpc with the stream's workdir, provider and model, strict
+   JSONL framing on a byte reader split on LF, commands prompt, steer, abort, set_model and
+   extension_ui_response, and map session events to AgentEvent; an extension_ui_request dialog
+   becomes PermissionRequest; a failed spawn and an unexpected exit become Failed/Exited.
+  Done: A recorded fixture of pi RPC records replays through PiRpc into the documented
+   AgentEvent sequence, including a permission dialog and its answer and a process exit; the pi
+   name appears in no module outside the adapter; launching a real pi is a manual check noted
+   in the task note; cargo test and cargo xtask plan are green.
+  `files: crates,app/src/main.rs`
+- `[ ]` **A3** The supervisor serves its state and commands on a local Unix socket, and a CLI client proves the loop from another process
+  Why: Clients must reach the supervisor and nothing else (ADR 0001); the socket is the one
+   door the console and the chief agent will use.
+  Shape: JSONL on a Unix socket: client commands with an id (list_streams, subscribe, get_log,
+   prompt, steer, abort, set_model, answer_permission), responses matching the id, and pushed
+   events with a stream key and sequence number; orch serve runs the supervisor, orch status
+   and orch prompt <stream> <text> are the first CLI clients; a missing socket fails with a
+   sentence that says to run orch serve; reconnecting resubscribes.
+  Done: With orch serve running, orch status prints each stream's status and model, orch prompt
+   works from a second terminal and its events arrive in order; two clients can watch one
+   stream; a wrong command or bad record is a named error and the server keeps serving; cargo
+   test and cargo xtask plan are green.
+  `files: crates,app/src/main.rs`
+- `[ ]` **A4** Every permission question from every agent lands in one supervisor queue, and an answer is validated and journaled before the agent is unblocked
+  Why: One inbox replaces approval dialogs scattered across terminals, and one audited answer
+   path is what the chief agent will also use (ADR 0003).
+  Shape: The supervisor keeps open PermissionRequests per stream; answer_permission names
+   stream, request id and option and is refused unless it matches an open request and one
+   offered option (PermissionRequest::accepts); the decision is appended to .orch/journal.jsonl
+   (who answered, choice, time) before the backend is unblocked; cancelling or restarting
+   clears a stream's open requests with a named reason.
+  Done: Requests from two streams show as waiting in one list; an answer to the wrong stream,
+   wrong id or an invented option is refused and changes nothing; an accepted answer unblocks
+   only its stream and appends one journal record; a cancelled request is refused as stale;
+   cargo test and cargo xtask plan are green.
+  `files: crates,app/src/main.rs`
+- `[ ]` **B1** orch tui is the terminal console: streams on one side, the selected stream's log and chat, the permission inbox and the model switch
+  Why: The owner's window: one place to watch every agent, talk to each and answer every
+   request instead of switching terminals.
+  Shape: ratatui and crossterm over the socket client: a stream list with key, status, task
+   (when a project adapter exists), model and last activity; the selected stream's transcript
+   with tool calls and results; an input line for prompt/steer and abort; a permission inbox
+   listing open requests across streams with allow-once/allow-for-stream/deny answered in one
+   keypress; a model picker calling set_model; reconnect banner when the supervisor is absent;
+   j/k navigation and scrolling the log.
+  Done: With orch serve running, orch tui lists streams and updates their status live;
+   selecting a stream shows its events and sends a prompt; a permission request appears in the
+   inbox and answering unblocks the stream; switching the model shows on the card; closing and
+   reopening orch tui loses nothing; the interface builds with cargo build and is verified by a
+   driven terminal snapshot or a live run noted in the note; cargo test and cargo xtask plan
+   are green.
+  `files: app/src,crates,app,Cargo.toml`
+- `[ ]` **C1** A stream's model and provider are its config profile: any backend model can be chosen per stream, switched at run time
+  Why: The owner has one provider today and wants any model or provider later without code
+   changes.
+  Shape: A stream profile in the config carries backend, provider and model; the supervisor
+   passes provider/model at launch and on set_model; the backend exposes the available models
+   (pi: get_available_models) and names its providers; a model change is refused with the
+   backend's reason and never silently keeps the old one; unknown provider or model is a config
+   error naming the stream.
+  Done: Two streams configured with different providers/models run side by side; orch prompt
+   plus a model switch takes effect on the next turn; an unavailable model is refused with its
+   reason; the profile round-trips in the config file and a missing optional provider is valid;
+   cargo test and cargo xtask plan are green.
+  `files: crates,app/src/main.rs,PROJECT.md`
+- `[ ]` **D1** The chief agent watches all streams through supervisor commands exposed as MCP tools, read-only first, and acts only after confirmation
+  Why: The owner's end goal: a chief agent that follows the process, the queue and the helpers
+   while never having a private path into a stream.
+  Shape: Add an MCP surface over the supervisor client with list_streams, get_stream_status,
+   get_stream_log and answer_permission/send_prompt (the latter two only with a confirmation
+   step); a config entry launches the chief agent as an ordinary stream through a backend; its
+   tools map one-to-one to socket commands; every action it takes appears in the journal with
+   who answered.
+  Done: A scripted chief agent drives a fake supervisor through list_streams and
+   get_stream_status and explains the board; send_prompt and answer_permission are refused
+   without confirmation and pass with it, with one journal record; the chief agent uses no path
+   except the socket API; cargo test and cargo xtask plan are green.
+  `files: crates,app/src/main.rs,PROJECT.md`
+- `[ ]` **D2** The console shows each stream's task and progress from its project's own plan, read in the stream's worktree
+  Why: The stream list must answer what each agent works on (the owner's tasks are in Z3L
+   plan/STATUS.md and BACKLOG.md), without the orchestrator becoming a second source of truth
+   for the plan.
+  Shape: A project adapter trait: given a worktree path, return the current task id, lead and
+   state by running the project's own command (Z3L cargo xtask status in the worktree, and
+   cargo xtask status --json once Z3L offers it); the supervisor refreshes it on demand or on a
+   slow timer; a missing tool or a broken plan shows a sentence, not a wrong task.
+  Done: With a Z3L worktree as a stream, the card shows the task id, its lead and idle/doing
+   from that worktree; a worktree with no plan shows a clear message and the rest of the
+   console still works; a refresh never blocks the event loop; cargo test and cargo xtask plan
+   are green.
+  `files: crates,app/src/main.rs,PROJECT.md`
+
+## Done
