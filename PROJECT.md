@@ -56,8 +56,10 @@ Three parts, one boundary each:
    over the socket client (`list_streams`, `list_permissions`, `get_stream_status`,
    `get_stream_log`, `send_prompt`, `answer_permission`). The read-only tools run freely; prompt
    and permission actions require an explicit confirmation and are journaled under the chief's actor.
-   All console state comes from the socket: reopening reloads the board and logs, and a missing
-   supervisor shows a reconnect banner with automatic resubscribe.
+   The supervisor wakes the chief with a concise prompt when another stream finishes its turn,
+   asks for a permission or crashes (ADR 0006); the chief never polls, so it costs nothing while
+   no stream needs attention. All console state comes from the socket: reopening reloads the
+   board and logs, and a missing supervisor shows a reconnect banner with automatic resubscribe.
 
 Rules the architecture keeps:
 

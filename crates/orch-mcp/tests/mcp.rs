@@ -143,12 +143,12 @@ fn a_scripted_chief_watches_the_board_and_acts_only_after_confirmation() -> Test
         .flatten()
         .filter_map(|tool| tool.get("name").and_then(Json::as_str))
         .collect();
+    assert!(!tools.contains(&"wait_for_change"), "polling tool is gone: {tools:?}");
     for required in [
         "list_streams",
         "get_stream_status",
         "get_stream_log",
         "get_last_message",
-        "wait_for_change",
         "notify_owner",
         "send_prompt",
         "new_session",
@@ -287,10 +287,9 @@ fn a_scripted_chief_watches_the_board_and_acts_only_after_confirmation() -> Test
     assert!(!is_error, "get_last_message works: {last_message}");
     assert_eq!(last_message, "stream core finished");
 
-    let (waited, is_error) =
+    let (unknown, is_error) =
         tool_call(&mut mcp, "wait_for_change", Json::object(vec![("timeout_ms", Json::integer(0))]))?;
-    assert!(!is_error, "wait_for_change returns on zero timeout: {waited}");
-    assert!(Json::parse(&waited)?.get("changed").and_then(Json::as_bool) == Some(false));
+    assert!(is_error && unknown.contains("unknown tool"), "wait_for_change is no longer a tool: {unknown}");
 
     let (notified, is_error) =
         tool_call(&mut mcp, "notify_owner", Json::object(vec![("message", Json::string("core has no tasks"))]))?;

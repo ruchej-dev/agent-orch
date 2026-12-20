@@ -169,9 +169,13 @@ orch mcp --socket .orch/orch.sock --actor chief-agent [--permission-policy ask|a
 ```
 
 Tools: `list_streams`, `list_permissions`, `get_stream_status`, `get_stream_log`,
-`get_last_message`, `wait_for_change`, `notify_owner` and `send_prompt`, `answer_permission`
+`get_last_message`, `notify_owner`, `new_session` and `send_prompt`, `answer_permission`
 (the mutations require `"confirmed": true`; with policy `ask`, `answer_permission` is refused).
-`wait_for_change` long-polls the board and returns fresh streams/permissions/last sequence numbers;
+The chief does not poll: the supervisor sends it a short `[supervisor]` prompt when another stream
+finishes its turn and settles idle, asks for a permission or crashes; the chief reads that stream
+with `get_stream_status`/`get_stream_log`/`get_last_message` and answers or acts, or ends its turn
+when nothing needs attention, so it spends no tokens while no stream needs it. Wake prompts are
+journaled under `supervisor` and queued like any prompt while the chief is busy.
 `notify_owner` shows a bold `NOTICE from chief-agent: ...` banner in the TUI (and rings the bell)
 and is journaled. `new_session` (confirmed) starts a fresh session in an idle stream like pi
 `/new`: the agent's context is reset, usage and the transcript ring are cleared, the old log is

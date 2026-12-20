@@ -7,6 +7,10 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- The supervisor sends the chief a short prompt when another stream finishes its turn, asks for a
+  permission or crashes; the `wait_for_change` polling tool is removed and the chief spends no
+  tokens while no stream needs it (D3).
+
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.
 - `orch serve` owns the streams on a local Unix socket; `orch status` and `orch prompt <stream> <text>`

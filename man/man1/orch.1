@@ -333,7 +333,6 @@ and
 .BR answer_permission ,
 plus
 .BR get_last_message ,
-.BR wait_for_change ,
 .BR notify_owner
 and
 .BR new_session
@@ -345,6 +344,14 @@ and
 are refused unless the arguments include
 .IR confirmed:\ true .
 Non-person actions are journaled with the actor's name.
+.PP
+The chief does not poll for changes: the supervisor sends it a short prompt when another stream
+finishes its turn and settles idle, asks for a permission or crashes. The chief inspects that
+stream through the read tools, acts or notifies the owner through
+.BR notify_owner ,
+and ends its turn; wake prompts are journaled under
+.I supervisor
+and queued like any prompt while the chief is busy.
 .SH RUNTIME FILES
 Under
 .IR <config\ dir>/.orch/ :

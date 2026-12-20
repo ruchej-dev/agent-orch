@@ -19,10 +19,38 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
+- `[~]` **D3** The supervisor wakes the chief with prompts on significant stream events instead of polling
+  Why: The chief watches streams with an MCP wait_for_change tool: every tool return is a full
+   LLM turn, so while any stream works the chief wakes on every agent event, pays a turn each
+   time (~350 micros, 1.3k context tokens) and grows its session context without bound.
+  Shape: Drop the wait_for_change tool and watch_state polling. The supervisor sends the chief
+   a short prompt when another stream settles idle after a turn, asks for a permission or
+   crashes; it names the stream and says to inspect with the read tools, act or notify_owner,
+   and end the turn. Chief wake prompts are journaled under supervisor; the chief prompt
+   describes event-driven watching instead of polling; map, README, man and an ADR record the
+   boundary.
+  Done: No wait_for_change tool is listed or implemented; a fake worker TurnEnded, Permission
+   or Exited makes the supervisor send one prompt to the configured chief (and a stream's own
+   events or an intermediate queued-prompt turn do not); supervisor, MCP and chief prompt tests
+   cover it; docs and plan gate are green.
+  `files: crates,app/src,README.md,man/man1/orch.1,docs/decisions`
 
 ## Bugs
 
 ## Next
+- `[ ]` **D4** Grant the chief stream its orch MCP tools without per-tool pi permission prompts
+  Why: On a pi install with the permission-system extension every orch MCP tool call is an ask,
+   so the owner has to approve list_streams, get_stream_log, send_prompt and the others for the
+   chief session one by one.
+  Shape: When the pi backend launches the chief stream it also writes the project permission
+   config in the chief workdir allowing the orch MCP server, and passes --approve so that
+   project config is trusted for the chief run; ordinary streams keep their tools excluded and
+   their permissions untouched. Existing fields in the target config are preserved; a malformed
+   file is refused without writing.
+  Done: A chief launch writes or updates the chief workdir's pi permission config with
+   permission.mcp.orch=allow, preserves other fields, passes --approve, leaves mcp.json
+   handling intact, and a fake-pi test pins the config and args.
+  `files: crates/orch-backend-pi/src/pi.rs,README.md`
 
 ## Done
 - `[x]` **C10** Allow chief settings without an explicit chief stream row

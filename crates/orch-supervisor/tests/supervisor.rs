@@ -1,6 +1,7 @@
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use orch_core::json::Json;
 use orch_core::{AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
 use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
 use orch_supervisor::{
@@ -60,6 +61,45 @@ fn wait_for_agent_seq(events: &Receiver<SupervisorEvent>, key: &StreamKey, seq: 
             }
         }
     }
+}
+
+fn wait_for_chief_prompt(control: &FakeControl, chief: &StreamKey, needle: &str) -> Result<(), SupervisorError> {
+    for _ in 0..400 {
+        if control.calls(chief).iter().any(|call| matches!(call, FakeCall::Prompt(text) if text.contains(needle))) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err(SupervisorError::new(format!("timed out waiting for a chief prompt containing `{needle}`")))
+}
+
+fn wait_for_calls(control: &FakeControl, key: &StreamKey, count: usize) -> Result<(), SupervisorError> {
+    for _ in 0..400 {
+        if control.calls(key).len() >= count {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err(SupervisorError::new(format!("timed out waiting for {count} calls on stream `{key}`")))
+}
+
+fn prompts(control: &FakeControl, key: &StreamKey) -> Vec<String> {
+    control
+        .calls(key)
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Prompt(text) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn temp_journal(name: &str) -> std::path::PathBuf {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("orch-supervisor-{name}-{}-{unique}", std::process::id())).join("journal.jsonl")
 }
 
 fn permission(id: &str, detail: &str) -> PermissionRequest {
@@ -566,5 +606,103 @@ fn new_session_resets_usage_events_and_refuses_busy_streams() -> TestResult {
     let error = supervisor.new_session(&dev).err().map(|error| error.0).unwrap_or_default();
     assert!(error.contains("busy") && error.contains("working"), "busy stream is refused: {error}");
     assert_eq!(control.calls(&dev).iter().filter(|call| matches!(call, FakeCall::NewSession)).count(), 1);
+    Ok(())
+}
+
+#[test]
+fn the_supervisor_wakes_the_chief_on_worker_turn_end_permission_and_crash() -> TestResult {
+    let chief = key("chief")?;
+    let dev = key("dev")?;
+    let journal_path = temp_journal("wake");
+    let config = SupervisorConfig {
+        chief: Some(chief.clone()),
+        journal: Some(journal_path.clone()),
+        ..SupervisorConfig::default()
+    };
+    let (supervisor, control) = setup(config)?;
+    let events = supervisor.subscribe()?;
+    let workspace = WorkspaceConfig::parse(
+        r#"{ "streams": [
+            { "key": "dev", "workdir": "/tmp/dev", "label": "development", "backend": "fake", "model": { "provider": "p", "model": "m1" } },
+            { "key": "chief", "workdir": "/tmp/chief", "label": "chief agent", "backend": "fake", "model": { "provider": "p", "model": "m2" } }
+        ] }"#,
+    )?;
+    supervisor.add_streams(&workspace)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    wait_for_agent_seq(&events, &chief, 1)?;
+    assert!(prompts(&control, &chief).is_empty(), "launching streams does not wake the chief");
+
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("work".to_owned()))?, SendOutcome::Started);
+    assert!(control.emit(&dev, AgentEvent::Permission(permission("r1", "cargo test"))));
+    wait_for_chief_prompt(&control, &chief, "waiting for a permission request `r1`")?;
+    let first = prompts(&control, &chief).into_iter().next().unwrap_or_default();
+    assert!(first.contains("stream `dev` (development)"), "wake names the stream and label: {first}");
+    assert!(first.contains("Run a command?"), "wake names the request title: {first}");
+    assert!(first.contains("end your turn"), "wake tells the chief to settle: {first}");
+    assert_eq!(supervisor.stream(&chief)?.status, Status::Working, "the wake prompt starts the chief's turn");
+    assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("work".to_owned())], "the worker is not disturbed");
+    let journal = std::fs::read_to_string(&journal_path)?;
+    let record = Json::parse(journal.lines().next().ok_or("missing journal record")?)?;
+    assert_eq!(record.get("sent_by").and_then(Json::as_str), Some("supervisor"), "wakes are journaled as supervisor");
+    assert_eq!(record.get("stream").and_then(Json::as_str), Some("chief"));
+    assert_eq!(record.get("action").and_then(Json::as_str), Some("prompt"));
+
+    assert!(control.emit(&chief, AgentEvent::TurnEnded));
+    wait_for_status(&events, &chief, Status::Idle)?;
+    assert_eq!(prompts(&control, &chief).len(), 1, "the chief's own turn end wakes nobody");
+
+    supervisor.answer(&dev, PermissionAnswer { request_id: "r1".to_owned(), choice: "Allow once".to_owned() })?;
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    wait_for_chief_prompt(&control, &chief, "finished its turn and is idle")?;
+    let second = prompts(&control, &chief).get(1).cloned().unwrap_or_default();
+    assert!(second.contains("stream `dev` (development)"), "turn-end wake names the stream: {second}");
+    assert!(control.emit(&chief, AgentEvent::TurnEnded));
+    wait_for_status(&events, &chief, Status::Idle)?;
+
+    assert_eq!(supervisor.send(&chief, SendCommand::Prompt("owner question".to_owned()))?, SendOutcome::Started);
+    wait_for_calls(&control, &chief, 3)?;
+    assert!(control.emit(&dev, AgentEvent::Exited { code: Some(7) }));
+    wait_for_status(&events, &dev, Status::Crashed)?;
+    assert_eq!(supervisor.stream(&chief)?.pending_prompts, 1, "a wake during the chief's turn is queued");
+    assert_eq!(prompts(&control, &chief).len(), 3, "the queued wake waits for the turn to end");
+    assert!(control.emit(&chief, AgentEvent::TurnEnded));
+    wait_for_chief_prompt(&control, &chief, "crashed: the agent process exited with code 7")?;
+    assert_eq!(supervisor.stream(&chief)?.pending_prompts, 0);
+    assert!(control.emit(&chief, AgentEvent::TurnEnded));
+    wait_for_status(&events, &chief, Status::Idle)?;
+
+    let before = prompts(&control, &chief).len();
+    assert!(control.emit(&chief, AgentEvent::Permission(permission("r9", "chief command"))));
+    wait_for_status(&events, &chief, Status::WaitingForPermission)?;
+    assert_eq!(prompts(&control, &chief).len(), before, "the chief is not woken about its own events");
+
+    if let Some(dir) = journal_path.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_turn_that_starts_a_queued_prompt_does_not_wake_the_chief() -> TestResult {
+    let chief = key("chief")?;
+    let dev = key("dev")?;
+    let config = SupervisorConfig { chief: Some(chief.clone()), ..SupervisorConfig::default() };
+    let (supervisor, control) = setup(config)?;
+    let events = supervisor.subscribe()?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    supervisor.add_stream(spec("chief", "/tmp/chief", "m2")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    wait_for_agent_seq(&events, &chief, 1)?;
+
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("first".to_owned()))?, SendOutcome::Started);
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("second".to_owned()))?, SendOutcome::Queued);
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    wait_for_calls(&control, &dev, 2)?;
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Working, "the queued prompt keeps the turn going");
+    assert!(prompts(&control, &chief).is_empty(), "an intermediate turn end does not wake the chief");
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    wait_for_chief_prompt(&control, &chief, "finished its turn and is idle")?;
+    let wake = prompts(&control, &chief).into_iter().next().unwrap_or_default();
+    assert!(wake.contains("stream `dev`"), "the settled turn wakes the chief once: {wake}");
     Ok(())
 }

@@ -18,7 +18,6 @@
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use orch_core::json::Json;
 use orch_supervisor::SocketClient;
@@ -119,7 +118,6 @@ impl McpServer {
             "new_session" => self.tool_new_session(&arguments),
             "answer_permission" => self.tool_answer_permission(&arguments),
             "notify_owner" => self.tool_notify_owner(&arguments),
-            "wait_for_change" => self.tool_wait_for_change(&arguments),
             other => Err(format!("unknown tool `{other}`")),
         };
         Ok(match outcome {
@@ -234,60 +232,6 @@ impl McpServer {
             ("text", Json::string(message)),
         ]))?;
         Ok(result.to_json_string())
-    }
-
-    fn watch_state(&mut self) -> Result<Json, String> {
-        let listed = self.call_socket(Json::object(vec![("command", Json::string("list_streams"))]))?;
-        let permissions = self.call_socket(Json::object(vec![("command", Json::string("list_permissions"))]))?;
-        let mut last_seq = Vec::new();
-        if let Some(streams) = listed.get("streams").and_then(Json::as_array) {
-            for stream in streams {
-                if let Some(key) = stream.get("key").and_then(Json::as_str) {
-                    let log = self.call_socket(Json::object(vec![
-                        ("command", Json::string("get_stream_log")),
-                        ("stream", Json::string(key)),
-                        ("limit", Json::integer(1)),
-                    ]))?;
-                    let seq = log
-                        .get("events")
-                        .and_then(Json::as_array)
-                        .and_then(|events| events.last())
-                        .and_then(|event| event.get("seq"))
-                        .and_then(Json::as_i64)
-                        .unwrap_or(0);
-                    last_seq.push(Json::object(vec![("stream", Json::string(key)), ("seq", Json::integer(seq))]));
-                }
-            }
-        }
-        Ok(Json::object(vec![
-            ("streams", listed.get("streams").cloned().unwrap_or(Json::array(Vec::new()))),
-            ("permissions", permissions.get("permissions").cloned().unwrap_or(Json::array(Vec::new()))),
-            ("last_seq", Json::array(last_seq)),
-        ]))
-    }
-
-    fn tool_wait_for_change(&mut self, arguments: &Json) -> Result<String, String> {
-        let timeout = match arguments.get("timeout_ms") {
-            None | Some(Json::Null) => 5_000,
-            Some(value) => {
-                let raw = value.as_i64().ok_or_else(|| "`timeout_ms` must be a non-negative integer".to_owned())?;
-                u64::try_from(raw).map_err(|_| "`timeout_ms` must be a non-negative integer".to_owned())?
-            }
-        };
-        let timeout = timeout.clamp(0, 30_000);
-        let baseline = self.watch_state()?.to_json_string();
-        let deadline = Instant::now() + Duration::from_millis(timeout);
-        loop {
-            if Instant::now() >= deadline {
-                let state = self.watch_state()?;
-                return Ok(Json::object(vec![("changed", Json::Bool(false)), ("state", state)]).to_json_string());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            let state = self.watch_state()?;
-            if state.to_json_string() != baseline {
-                return Ok(Json::object(vec![("changed", Json::Bool(true)), ("state", state)]).to_json_string());
-            }
-        }
     }
 
     fn call_socket(&mut self, command: Json) -> Result<Json, String> {
@@ -430,26 +374,6 @@ fn tool_list() -> Json {
                 Json::string("Return the last assistant message text of one stream, or a note that there is none yet."),
             ),
             ("inputSchema", schema(vec![("stream", string_property())], &["stream"], false)),
-        ]),
-        Json::object(vec![
-            ("name", Json::string("wait_for_change")),
-            (
-                "description",
-                Json::string(
-                    "Wait up to timeout_ms (default 5000, max 30000) for any stream status, permission or latest-event sequence to change; returns changed: true with the fresh streams/permissions/last_seq state or changed: false on timeout.",
-                ),
-            ),
-            (
-                "inputSchema",
-                schema(
-                    vec![(
-                        "timeout_ms",
-                        Json::object(vec![("type", Json::string("integer")), ("minimum", Json::integer(0))]),
-                    )],
-                    &[],
-                    false,
-                ),
-            ),
         ]),
         Json::object(vec![
             ("name", Json::string("notify_owner")),

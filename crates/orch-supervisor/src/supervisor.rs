@@ -976,11 +976,14 @@ impl LoopState {
 
     fn handle_backend_event(&mut self, key: &StreamKey, event: AgentEvent) {
         let mut out = Vec::new();
+        let mut wake: Option<String> = None;
         let logged_for_disk;
+        let is_chief = self.chief.as_ref() == Some(key);
         {
             let Some(runtime) = self.streams.get_mut(key) else {
                 return;
             };
+            let name = describe_stream(key, runtime.spec.label.as_deref());
             let logged = runtime.record(event);
             logged_for_disk = logged.clone();
             out.push(SupervisorEvent::Agent { key: key.clone(), seq: logged.seq, event: logged.event.clone() });
@@ -993,12 +996,17 @@ impl LoopState {
             match logged.event {
                 AgentEvent::Permission(request) => {
                     if runtime.status != Status::Crashed {
+                        let request_id = request.id.clone();
+                        let title = request.title.clone();
                         runtime.push_permission(request);
                         if runtime.set_status(Status::WaitingForPermission) {
                             out.push(SupervisorEvent::StatusChanged {
                                 key: key.clone(),
                                 status: Status::WaitingForPermission,
                             });
+                        }
+                        if !is_chief {
+                            wake = Some(format!("{name} is waiting for a permission request `{request_id}`: {title}."));
                         }
                     }
                 }
@@ -1013,6 +1021,9 @@ impl LoopState {
                     runtime.clear_pending_prompts();
                     if runtime.set_status(Status::Crashed) {
                         out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
+                    }
+                    if !is_chief {
+                        wake = Some(format!("{name} crashed: {reason}."));
                     }
                 }
                 AgentEvent::TurnEnded => {
@@ -1051,6 +1062,9 @@ impl LoopState {
                                 }
                             }
                         }
+                        if !is_chief && runtime.status == Status::Idle {
+                            wake = Some(format!("{name} finished its turn and is idle."));
+                        }
                     }
                 }
                 AgentEvent::Usage(usage) => {
@@ -1069,6 +1083,21 @@ impl LoopState {
         for event in out {
             broadcast(&mut self.subscribers, event);
         }
+        if let Some(text) = wake {
+            self.wake_chief(text);
+        }
+    }
+
+    /// Tells the chief stream what happened elsewhere; the chief acts through its tools and ends
+    /// its turn, so it costs nothing while no stream needs attention.
+    fn wake_chief(&mut self, event: String) {
+        let Some(chief) = self.chief.clone() else {
+            return;
+        };
+        let prompt = format!(
+            "[supervisor] {event} Use your orch tools to inspect it, then act or call notify_owner as your role requires; if nothing needs your attention, end your turn."
+        );
+        let _ = self.send_to_stream(&chief, "supervisor", SendCommand::Prompt(prompt));
     }
 
     fn shutdown_sessions(&mut self) {
@@ -1120,6 +1149,13 @@ fn launch_session(
     backend.launch(launch_spec, sink).map_err(|error| {
         SupervisorError::new(format!("could not start backend `{}` for stream `{}`: {error}", spec.backend, spec.key))
     })
+}
+
+fn describe_stream(key: &StreamKey, label: Option<&str>) -> String {
+    match label.map(str::trim).filter(|label| !label.is_empty()) {
+        Some(label) => format!("stream `{key}` ({label})"),
+        None => format!("stream `{key}`"),
+    }
 }
 
 fn unknown_stream(key: &StreamKey) -> SupervisorError {
