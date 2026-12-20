@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **C4** Add an install script for the release binary and man page
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **C4** Add an install script for the release binary and man page
   Why: Installing by hand means repeating the release build, copying the binary and remembering
    the man page location.
   Shape: Add scripts/install.sh: cargo build --release, install target/release/orch into
@@ -31,13 +36,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    the chosen local prefix, with --help, --user, --prefix, --no-build and clear permission
    hints; README and map mention it; shell syntax and a temp-prefix install are checked; cargo
    test and cargo xtask plan are green.
-  `files: scripts,README.md`
+  `files: scripts,README.md` — `300c719`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **C3** orch ships a man page and orch man displays it
   Why: The help printed by orch help is a short usage line; people expect a manual page with
    flags, config, TUI keys and runtime files.
