@@ -20,6 +20,21 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X8** Add a pi-like slash-command autocomplete menu and built-in console commands
+  Why: Pi's editor opens a filtered slash-command menu when the text starts with / and runs
+   built-in commands; orch's input treated every slash line as a plain prompt, so there was no
+   command menu or keyboard shortcut.
+  Shape: Add a built-in slash command table scoped to orch's console actions (/model, /new,
+   /abort, /select, /refresh, /help, /quit), open a filtered menu while the slash command name
+   is typed, let Up/Down choose, Tab complete with a space, Enter run the selected command, Esc
+   close the menu first, and route unknown slash text to the agent as before.
+  Done: Typing / shows the command menu inside the input box, typing filters it, Tab completes
+   the selected command with a space, Up/Down move, Enter runs the command, Esc closes the menu
+   before cancelling input, built-in commands perform their orch actions (/model opens the
+   picker or sets provider/model, /new confirms, /abort, /select, /refresh, /help, /quit),
+   unknown slash text stays a prompt, tests and docs cover the menu and commands.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+
 ## Bugs
 
 ## Next

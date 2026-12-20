@@ -319,6 +319,12 @@ agent backend, streams its output into the transcript and includes it in the nex
 context; !! runs it without adding the output to the model context.  The input hint switches
 to bash mode while the text starts with !.
 .TP
+.B /command
+In the prompt input, a leading / opens a filtered command menu: Tab completes the selected
+command with a space, Up/Down choose, Enter runs it and Esc closes the menu before leaving the
+input.  Built-in commands are /model [provider/model], /new, /abort, /select, /refresh, /help
+and /quit; unknown /text is sent to the agent as a prompt.
+.TP
 .B x
 Abort the selected stream's turn.
 .TP

@@ -122,6 +122,11 @@ Model switches are refused with the backend's reason and leave the old model in 
   through its agent backend, streams the output into the transcript and adds it to the model
   context for the next prompt like pi; `!!command` runs it without putting the output in the
   model context. Leading `!` switches the input hint into bash mode
+- `/` in the prompt input opens the command menu: type to filter, `Tab` completes the selected
+  command with a space, `Up`/`Down` choose, `Enter` runs it, `Esc` closes the menu before leaving
+  the input. Built-in commands: `/model [provider/model]` (open the picker or switch the selected
+  stream), `/new`, `/abort`, `/select`, `/refresh`, `/help`, `/quit`; unknown `/text` is sent to
+  the agent as a prompt
 - `x` — abort the selected stream's turn
 - `m` — open model picker: `j`/`k` or `PgUp`/`PgDn` scroll the list (the title shows the
   cursor position), `Home`/`End` jump, `Enter` switches

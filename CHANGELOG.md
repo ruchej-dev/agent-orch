@@ -35,6 +35,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - In the `orch tui` prompt input, `!command` runs a terminal command in the stream workdir through
   its backend and includes the output in the next model context; `!!command` keeps it out of the
   model context. Output streams into the transcript and the input hint marks bash mode (X7).
+- Typing `/` in the `orch tui` prompt input opens a filtered slash-command menu with Tab/Enter
+  completion and selection keys, and runs built-in console commands (`/model`, `/new`, `/abort`,
+  `/select`, `/refresh`, `/help`, `/quit`); unknown `/text` is sent to the agent as a prompt (X8).
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.

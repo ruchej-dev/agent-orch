@@ -64,6 +64,27 @@ const COLOR_STARTED: Color = Color::Rgb(120, 170, 225);
 
 const INPUT_CHAR_LIMIT: usize = 32_000;
 const INPUT_MAX_ROWS: usize = 8;
+const SLASH_MENU_MAX_ROWS: usize = 6;
+
+struct SlashCommand {
+    name: &'static str,
+    args: &'static str,
+    description: &'static str,
+}
+
+const SLASH_COMMANDS: &[SlashCommand] = &[
+    SlashCommand {
+        name: "model",
+        args: "[provider/model]",
+        description: "Choose a model or switch the selected stream's model",
+    },
+    SlashCommand { name: "new", args: "", description: "Start a fresh session for the selected stream" },
+    SlashCommand { name: "abort", args: "", description: "Abort the selected stream's running turn" },
+    SlashCommand { name: "select", args: "", description: "Toggle terminal select/copy mode" },
+    SlashCommand { name: "refresh", args: "", description: "Reload streams, permissions and the selected log" },
+    SlashCommand { name: "help", args: "", description: "Show console and input keys" },
+    SlashCommand { name: "quit", args: "", description: "Quit the console" },
+];
 
 #[derive(Clone, Debug)]
 struct Palette {
@@ -309,6 +330,11 @@ struct InputEditor {
 impl InputEditor {
     fn text(&self) -> String {
         self.chars.iter().collect()
+    }
+
+    fn text_before_cursor(&self) -> String {
+        let cursor = self.cursor.min(self.chars.len());
+        self.chars.iter().take(cursor).collect()
     }
 
     fn is_empty(&self) -> bool {
@@ -707,6 +733,8 @@ pub struct TuiApp {
     scroll: usize,
     mode: Mode,
     input: InputEditor,
+    autocomplete_cursor: usize,
+    autocomplete_hidden: bool,
     picker: Option<PickerState>,
     reconnect: bool,
     last_error: Option<String>,
@@ -732,6 +760,8 @@ impl TuiApp {
             scroll: 0,
             mode: Mode::Normal,
             input: InputEditor::default(),
+            autocomplete_cursor: 0,
+            autocomplete_hidden: false,
             picker: None,
             reconnect: false,
             last_error: None,
@@ -1102,9 +1132,79 @@ impl TuiApp {
         let wrap_width = usize::from(width.saturating_sub(2)).max(1);
         let (rows, _) = wrapped_input_display(&self.input.text(), self.input.cursor, wrap_width);
         let rows = rows.len().min(INPUT_MAX_ROWS);
-        let cap = usize::from(height.saturating_sub(11)).clamp(3, INPUT_MAX_ROWS.saturating_add(1));
-        let height = rows.saturating_add(1).max(3).min(cap);
+        let menu_rows = self.visible_slash_matches().len().min(SLASH_MENU_MAX_ROWS);
+        let cap = usize::from(height.saturating_sub(11))
+            .clamp(3, INPUT_MAX_ROWS.saturating_add(SLASH_MENU_MAX_ROWS).saturating_add(1));
+        let height = rows.saturating_add(menu_rows).saturating_add(1).max(3).min(cap);
         u16::try_from(height).unwrap_or(3)
+    }
+
+    fn slash_query(&self) -> Option<String> {
+        if self.mode != Mode::Input {
+            return None;
+        }
+        let before = self.input.text_before_cursor();
+        if before.contains('\n') {
+            return None;
+        }
+        let trimmed = before.trim_start();
+        let name = trimmed.strip_prefix('/')?;
+        if name.chars().any(char::is_whitespace) {
+            return None;
+        }
+        Some(name.to_ascii_lowercase())
+    }
+
+    fn visible_slash_matches(&self) -> Vec<&'static SlashCommand> {
+        if self.autocomplete_hidden {
+            return Vec::new();
+        }
+        let Some(query) = self.slash_query() else {
+            return Vec::new();
+        };
+        SLASH_COMMANDS.iter().filter(|command| command.name.to_ascii_lowercase().contains(&query)).collect()
+    }
+
+    fn selected_slash_command(&self) -> Option<&'static SlashCommand> {
+        let matches = self.visible_slash_matches();
+        if matches.is_empty() {
+            return None;
+        }
+        let index = self.autocomplete_cursor.min(matches.len().saturating_sub(1));
+        matches.get(index).copied()
+    }
+
+    fn slash_model(&mut self, args: &str) -> Option<Action> {
+        let key = match self.selected_key() {
+            Some(key) => key,
+            None => {
+                self.last_error = Some("no stream is selected".to_owned());
+                return None;
+            }
+        };
+        let arg = args.trim();
+        if arg.is_empty() {
+            return self.model_list_action();
+        }
+        let (provider, model) = match arg.split_once('/') {
+            Some((provider, model)) if !provider.is_empty() && !model.is_empty() => {
+                (Some(provider.to_owned()), model.to_owned())
+            }
+            Some(_) => {
+                self.last_error = Some(format!("`/model` expects `provider/model`, not `{arg}`"));
+                return None;
+            }
+            None => (None, arg.to_owned()),
+        };
+        let mut fields = vec![
+            ("command".to_owned(), Json::string("set_model")),
+            ("stream".to_owned(), Json::string(key.as_str())),
+            ("model".to_owned(), Json::string(model)),
+        ];
+        if let Some(provider) = provider {
+            fields.push(("provider".to_owned(), Json::string(provider)));
+        }
+        Some(Action::Request { tag: RequestTag::SetModel, command: Json::Object(fields) })
     }
 
     fn submit_prompt(&mut self) -> Option<Action> {
@@ -1115,6 +1215,39 @@ impl TuiApp {
         if text.is_empty() {
             self.last_error = Some("an empty prompt is not sent".to_owned());
             return None;
+        }
+        if text.starts_with('/')
+            && let Some((command, args)) = parse_slash_command(&text)
+        {
+            if command.args.is_empty() && !args.trim().is_empty() {
+                self.last_error = Some(format!("`/{}` takes no arguments", command.name));
+                return None;
+            }
+            match command.name {
+                "model" => return self.slash_model(args),
+                "new" => {
+                    let _ = self.new_session_action();
+                    return None;
+                }
+                "abort" => return self.abort_action(),
+                "select" => {
+                    self.select_mode = !self.select_mode;
+                    return None;
+                }
+                "refresh" => {
+                    self.refresh_needed = true;
+                    return None;
+                }
+                "help" => {
+                    self.notice = Some(
+                        "/model [provider/model] · /new · /abort · /select · /refresh · /help · /quit · !command runs in the stream workdir · !!command keeps output out of the model context"
+                            .to_owned(),
+                    );
+                    return None;
+                }
+                "quit" => return Some(Action::Quit),
+                _ => {}
+            }
         }
         let key = self.selected_key()?;
         if text.starts_with('!') {
@@ -1162,13 +1295,38 @@ impl TuiApp {
     }
 
     fn handle_input_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let before = self.input.text();
+        let result = self.handle_input_key_inner(key);
+        if self.input.text() != before {
+            self.autocomplete_cursor = 0;
+            self.autocomplete_hidden = false;
+        }
+        result
+    }
+
+    fn handle_input_key_inner(&mut self, key: KeyEvent) -> Option<Action> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let menu_matches = self.visible_slash_matches();
+        let menu_open = !menu_matches.is_empty();
         match key.code {
             KeyCode::Esc => {
+                if menu_open {
+                    self.autocomplete_hidden = true;
+                    return None;
+                }
                 self.mode = Mode::Normal;
                 self.input.clear();
+                None
+            }
+            KeyCode::Tab if menu_open => {
+                if let Some(command) = self.selected_slash_command() {
+                    self.input.clear();
+                    self.input.insert_text(&format!("/{} ", command.name));
+                    self.autocomplete_hidden = true;
+                    self.autocomplete_cursor = 0;
+                }
                 None
             }
             KeyCode::Char('c') if ctrl => {
@@ -1241,6 +1399,11 @@ impl TuiApp {
                     self.input.insert_char('\n');
                     return None;
                 }
+                if menu_open && let Some(command) = self.selected_slash_command() {
+                    self.input.clear();
+                    self.input.insert_text(&format!("/{}", command.name));
+                    return self.submit_prompt();
+                }
                 if self.input.char_before_cursor() == Some('\\') {
                     self.input.backspace();
                     self.input.insert_char('\n');
@@ -1273,6 +1436,15 @@ impl TuiApp {
                 None
             }
             KeyCode::Up => {
+                if menu_open {
+                    let last = menu_matches.len().saturating_sub(1);
+                    self.autocomplete_cursor = if self.autocomplete_cursor == 0 {
+                        last
+                    } else {
+                        self.autocomplete_cursor.saturating_sub(1).min(last)
+                    };
+                    return None;
+                }
                 if self.input.move_up() {
                     return None;
                 }
@@ -1284,6 +1456,11 @@ impl TuiApp {
                 None
             }
             KeyCode::Down => {
+                if menu_open {
+                    let last = menu_matches.len().saturating_sub(1);
+                    self.autocomplete_cursor = self.autocomplete_cursor.saturating_add(1).min(last);
+                    return None;
+                }
                 if self.input.move_down() {
                     return None;
                 }
@@ -1408,6 +1585,8 @@ impl TuiApp {
                 }
                 self.mode = Mode::Input;
                 self.input.clear();
+                self.autocomplete_cursor = 0;
+                self.autocomplete_hidden = false;
                 None
             }
             KeyCode::Char('x') => self.abort_action(),
@@ -1754,12 +1933,15 @@ impl TuiApp {
             Mode::Input => {
                 let wrap_width = usize::from(area.width.saturating_sub(2)).max(1);
                 let (rows, cursor_row) = wrapped_input_display(&self.input.text(), self.input.cursor, wrap_width);
-                let visible = usize::from(area.height.saturating_sub(1)).max(1);
+                let menu_matches = self.visible_slash_matches();
+                let menu_rows =
+                    menu_matches.len().min(SLASH_MENU_MAX_ROWS).min(usize::from(area.height).saturating_sub(2));
+                let visible = usize::from(area.height).saturating_sub(1).saturating_sub(menu_rows).max(1);
                 let visible = visible.min(rows.len()).max(1);
                 let start =
                     if cursor_row >= visible { cursor_row.saturating_add(1).saturating_sub(visible) } else { 0 };
                 let start = start.min(rows.len().saturating_sub(visible));
-                let mut lines = Vec::with_capacity(visible.saturating_add(1));
+                let mut lines = Vec::with_capacity(visible.saturating_add(menu_rows).saturating_add(1));
                 for (offset, row) in rows.iter().skip(start).take(visible).enumerate() {
                     let index = start.saturating_add(offset);
                     let prefix = if index == 0 { "> " } else { "  " };
@@ -1771,19 +1953,43 @@ impl TuiApp {
                         Span::styled(row.clone(), Style::default().fg(self.palette.text)),
                     ]));
                 }
+                if menu_rows > 0 {
+                    let total = menu_matches.len();
+                    let menu_cursor = self.autocomplete_cursor.min(total.saturating_sub(1));
+                    let (menu_start, menu_end) = picker_window(menu_cursor, total, menu_rows);
+                    for (index, command) in
+                        menu_matches.iter().enumerate().skip(menu_start).take(menu_end.saturating_sub(menu_start))
+                    {
+                        let selected = index == menu_cursor;
+                        let marker = if selected { "> " } else { "  " };
+                        let args = if command.args.is_empty() { String::new() } else { format!(" {}", command.args) };
+                        let text = format!("{marker}/{}{}  {}", command.name, args, command.description);
+                        let style = if selected {
+                            Style::default()
+                                .bg(self.palette.selected_bg)
+                                .fg(self.palette.text)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default().fg(self.palette.cyan)
+                        };
+                        lines.push(Line::styled(text, style));
+                    }
+                }
                 let bash_mode = self.input.text().trim_start().starts_with('!');
                 let busy = self
                     .streams
                     .get(self.selected)
                     .is_some_and(|view| matches!(view.status, Status::Working | Status::WaitingForPermission));
-                let hint = if bash_mode {
+                let hint = if menu_rows > 0 {
+                    "Tab complete · Enter run · ↑/↓ choose · Esc close"
+                } else if bash_mode {
                     "terminal command · Enter runs it in the stream workdir · !! keeps output out of model context · Esc cancel"
                 } else if busy {
                     "stream busy · Enter queues prompt · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steers now · Esc cancel"
                 } else {
                     "Enter send · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steer · Esc cancel"
                 };
-                let hint_style = if bash_mode {
+                let hint_style = if bash_mode || menu_rows > 0 {
                     Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(self.palette.muted)
@@ -2083,6 +2289,16 @@ impl Default for TuiApp {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn parse_slash_command(text: &str) -> Option<(&'static SlashCommand, &str)> {
+    let trimmed = text.trim_start();
+    let without_slash = trimmed.strip_prefix('/')?;
+    let (name, args) = match without_slash.find(char::is_whitespace) {
+        Some(index) => (without_slash.get(..index)?, without_slash.get(index..).unwrap_or_default().trim()),
+        None => (without_slash, ""),
+    };
+    SLASH_COMMANDS.iter().find(|command| command.name == name).map(|command| (command, args))
 }
 
 fn picker_window(cursor: usize, total: usize, visible: usize) -> (usize, usize) {
@@ -3082,6 +3298,98 @@ mod tests {
         let _ = press(&mut app, KeyCode::Char('i'));
         assert!(type_text(&mut app, "!").is_none(), "an empty terminal command is not sent");
         assert!(app.last_error.as_deref().is_some_and(|error| error.contains("terminal command after `!` is empty")));
+        Ok(())
+    }
+
+    #[test]
+    fn slash_menu_filters_completes_and_runs_builtin_commands() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams = vec![StreamView {
+            key: dev,
+            workdir: PathBuf::from("/tmp/dev"),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+        }];
+        let _ = press(&mut app, KeyCode::Char('i'));
+        let _ = press(&mut app, KeyCode::Char('/'));
+        assert_eq!(app.visible_slash_matches().len(), SLASH_COMMANDS.len());
+        let menu = snapshot(&app, 120, 24)?;
+        assert!(menu.contains("/model [provider/model]"), "slash menu lists commands: {menu}");
+        assert!(menu.contains("Choose a model"), "slash menu shows descriptions: {menu}");
+        assert!(menu.contains("Tab complete · Enter run"), "slash menu hints its keys: {menu}");
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.input.text(), "/model ", "Tab completes the selected command with a space");
+        assert_eq!(app.mode, Mode::Input);
+        app.input.clear();
+        let _ = press(&mut app, KeyCode::Char('/'));
+        for ch in "mod".chars() {
+            let _ = press(&mut app, KeyCode::Char(ch));
+        }
+        assert_eq!(app.visible_slash_matches().len(), 1);
+        let action = press(&mut app, KeyCode::Enter).ok_or("/model opens the model picker")?;
+        match action {
+            Action::Request { tag: RequestTag::ListModels(_), command } => {
+                assert_eq!(command.get("command").and_then(Json::as_str), Some("list_models"));
+            }
+            other => return Err(format!("expected a list_models request, got {other:?}").into()),
+        }
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/model p/m2");
+        let action = press(&mut app, KeyCode::Enter).ok_or("/model provider/model switches")?;
+        match action {
+            Action::Request { tag: RequestTag::SetModel, command } => {
+                assert_eq!(command.get("model").and_then(Json::as_str), Some("m2"));
+                assert_eq!(command.get("provider").and_then(Json::as_str), Some("p"));
+            }
+            other => return Err(format!("expected a set_model request, got {other:?}").into()),
+        }
+        let _ = press(&mut app, KeyCode::Char('i'));
+        let _ = press(&mut app, KeyCode::Char('/'));
+        let _ = press(&mut app, KeyCode::Down);
+        assert_eq!(app.autocomplete_cursor, 1);
+        let _ = press(&mut app, KeyCode::Up);
+        assert_eq!(app.autocomplete_cursor, 0);
+        let _ = press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Input, "Esc closes the menu before leaving the input");
+        assert!(app.visible_slash_matches().is_empty());
+        let _ = press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/help");
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert!(app.notice.as_deref().is_some_and(|notice| notice.contains("/model")));
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/select");
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert!(app.select_mode, "/select toggles select mode");
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/quit");
+        assert_eq!(press(&mut app, KeyCode::Enter), Some(Action::Quit));
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/nope");
+        let action = press(&mut app, KeyCode::Enter).ok_or("unknown slash text goes to the agent")?;
+        match action {
+            Action::Request { tag: RequestTag::Prompt(_), command } => {
+                assert_eq!(command.get("text").and_then(Json::as_str), Some("/nope"));
+            }
+            other => return Err(format!("expected a prompt request, got {other:?}").into()),
+        }
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/new");
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert!(app.confirm_new_session.is_some(), "/new asks for the same confirmation as n");
+        let _ = press(&mut app, KeyCode::Esc);
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/new extra");
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert!(app.last_error.as_deref().is_some_and(|error| error.contains("`/new` takes no arguments")));
         Ok(())
     }
 
