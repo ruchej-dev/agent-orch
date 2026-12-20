@@ -113,6 +113,8 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `i` or `Enter` — input line: `Enter` prompt, `Ctrl+S` steer, `Esc` cancel
 - `x` — abort the selected stream's turn
 - `m` — open model picker, `Enter` switch
+- `n` — start a fresh session for the selected stream (asks `y`/`Enter` to confirm): resets its
+  context, usage and transcript and archives the old log, like `orch new-session <stream>`
 - `a` / `f` / `d` — answer selected request allow-once / allow-for-stream / deny
 - `1`..`9` — answer with the numbered offered option
 - `s` — toggle select/copy mode: releases terminal mouse capture so dragging over the log selects

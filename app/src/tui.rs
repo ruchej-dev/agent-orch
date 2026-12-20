@@ -268,6 +268,7 @@ pub enum RequestTag {
     Prompt(StreamKey),
     Steer(StreamKey),
     Abort(StreamKey),
+    NewSession(StreamKey),
     SetModel,
     Answer { stream: StreamKey, request_id: String },
 }
@@ -297,6 +298,7 @@ pub struct TuiApp {
     notice: Option<String>,
     refresh_needed: bool,
     select_mode: bool,
+    confirm_new_session: Option<StreamKey>,
     palette: Palette,
     image_hits: RefCell<Vec<(Rect, String)>>,
 }
@@ -321,6 +323,7 @@ impl TuiApp {
             notice: None,
             refresh_needed: false,
             select_mode: false,
+            confirm_new_session: None,
             palette: Palette::truecolor(),
             image_hits: RefCell::new(Vec::new()),
         }
@@ -579,7 +582,7 @@ impl TuiApp {
                 self.mode = Mode::ModelPicker;
                 self.last_error = None;
             }
-            RequestTag::Prompt(_) | RequestTag::Steer(_) | RequestTag::Abort(_) => {
+            RequestTag::Prompt(_) | RequestTag::Steer(_) | RequestTag::Abort(_) | RequestTag::NewSession(_) => {
                 self.last_error = None;
             }
             RequestTag::SetModel => {
@@ -613,10 +616,27 @@ impl TuiApp {
 
     /// Handles one key press and returns the action the UI loop must execute, if any.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if let Some(stream) = self.confirm_new_session.clone() {
+            return self.handle_new_session_confirm(key, stream);
+        }
         match self.mode {
             Mode::Input => self.handle_input_key(key),
             Mode::ModelPicker => self.handle_picker_key(key),
             Mode::Normal => self.handle_normal_key(key),
+        }
+    }
+
+    fn handle_new_session_confirm(&mut self, key: KeyEvent, stream: StreamKey) -> Option<Action> {
+        self.confirm_new_session = None;
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                let command = Json::object(vec![
+                    ("command", Json::string("new_session")),
+                    ("stream", Json::string(stream.as_str())),
+                ]);
+                Some(Action::Request { tag: RequestTag::NewSession(stream), command })
+            }
+            _ => None,
         }
     }
 
@@ -764,6 +784,7 @@ impl TuiApp {
                 let index = ch.to_digit(10).and_then(|digit| usize::try_from(digit).ok())?.checked_sub(1)?;
                 self.answer_option(index)
             }
+            KeyCode::Char('n') => self.new_session_action(),
             KeyCode::Char('s') => {
                 self.select_mode = !self.select_mode;
                 None
@@ -810,6 +831,19 @@ impl TuiApp {
             }
             Focus::Log => {
                 self.scroll = self.scroll.saturating_add(1);
+            }
+        }
+    }
+
+    fn new_session_action(&mut self) -> Option<Action> {
+        match self.selected_key() {
+            Some(key) => {
+                self.confirm_new_session = Some(key);
+                None
+            }
+            None => {
+                self.last_error = Some("no stream is selected".to_owned());
+                None
             }
         }
     }
@@ -906,8 +940,13 @@ impl TuiApp {
         self.render_input(frame, input);
         if self.mode == Mode::ModelPicker {
             self.render_picker(frame, area);
-        } else if self.mode == Mode::Normal && !self.permissions.is_empty() {
-            self.render_permission_popup(frame, area);
+        } else {
+            if self.mode == Mode::Normal && !self.permissions.is_empty() {
+                self.render_permission_popup(frame, area);
+            }
+            if let Some(key) = &self.confirm_new_session {
+                self.render_new_session_popup(frame, area, key);
+            }
         }
     }
 
@@ -1091,7 +1130,7 @@ impl TuiApp {
                 let hint = if self.select_mode {
                     "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
                 } else {
-                    "Tab focus · j/k move/scroll · i prompt · x abort · m models · a/f/d answer · 1..9 option · s select · r refresh · q quit"
+                    "Tab focus · j/k move/scroll · i prompt · x abort · m models · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
                 };
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
@@ -1191,6 +1230,36 @@ impl TuiApp {
                 " Permission Required ",
                 Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
             ));
+        let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }).block(block);
+        frame.render_widget(paragraph, popup);
+    }
+
+    fn render_new_session_popup(&self, frame: &mut Frame, area: Rect, key: &StreamKey) {
+        let width = area.width.saturating_sub(4).clamp(1, 72);
+        let height = area.height.saturating_sub(2).clamp(1, 8);
+        let popup = Rect {
+            x: area.x.saturating_add(area.width.saturating_sub(width) / 2),
+            y: area.y.saturating_add(area.height.saturating_sub(height) / 2),
+            width,
+            height,
+        };
+        let lines = vec![
+            Line::from(Span::styled(
+                format!("Start a fresh session for `{key}`?"),
+                Style::default().fg(self.palette.text).add_modifier(Modifier::BOLD),
+            )),
+            Line::styled(
+                "Context, usage, log and open requests reset; the old log is archived.",
+                Style::default().fg(self.palette.dim),
+            ),
+            Line::styled("", Style::default()),
+            Line::styled("y / Enter confirm · Esc cancel", Style::default().fg(self.palette.cyan)),
+        ];
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title("New session?")
+            .border_style(Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD));
+        frame.render_widget(Clear, popup);
         let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }).block(block);
         frame.render_widget(paragraph, popup);
     }
@@ -2121,6 +2190,43 @@ mod tests {
         assert!(app.mouse_capture_enabled(), "s again restores image clicks");
         let normal = snapshot(&app, 110, 20)?;
         assert!(!normal.contains("SELECT MODE"), "select hint disappears: {normal}");
+        Ok(())
+    }
+    #[test]
+    fn new_session_key_asks_for_confirmation_and_sends_a_person_reset() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams = vec![StreamView {
+            key: dev.clone(),
+            workdir: PathBuf::from("/tmp/dev"),
+            label: Some("development".to_owned()),
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+        }];
+        assert!(press(&mut app, KeyCode::Char('n')).is_none(), "n only opens the confirmation");
+        let popup = snapshot(&app, 100, 24)?;
+        assert!(popup.contains("New session?") && popup.contains("`dev`"), "confirmation names the stream: {popup}");
+        assert!(popup.contains("y / Enter confirm"), "confirmation shows the keys: {popup}");
+        assert!(press(&mut app, KeyCode::Esc).is_none(), "Esc cancels the confirmation");
+        assert!(!snapshot(&app, 100, 24)?.contains("New session?"), "cancel closes the popup");
+
+        let _ = press(&mut app, KeyCode::Char('n'));
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y confirms the new session")?;
+        match action {
+            Action::Request { tag: RequestTag::NewSession(stream), command } => {
+                assert_eq!(stream, dev);
+                assert_eq!(command.get("command").and_then(Json::as_str), Some("new_session"));
+                assert_eq!(command.get("stream").and_then(Json::as_str), Some("dev"));
+                assert!(command.get("sent_by").is_none(), "a TUI reset is sent as the person");
+            }
+            other => return Err(format!("expected a new_session request, got {other:?}").into()),
+        }
+        assert!(!snapshot(&app, 100, 24)?.contains("New session?"), "confirming closes the popup");
         Ok(())
     }
 }

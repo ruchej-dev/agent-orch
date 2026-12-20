@@ -19,6 +19,16 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
+- `[~]` **B10** Start a fresh stream session from the TUI
+  Why: Starting a fresh session for a stream required running orch new-session from a terminal
+   in the project directory; in the TUI the owner cannot clear a stream's context and
+   transcript.
+  Shape: Add n in the TUI: it opens a centered confirmation popup for the selected stream
+   (y/Enter confirm, anything else cancels) and sends new_session over the socket as the
+   person; the existing SessionReset event then clears the log, usage and status.
+  Done: n asks to confirm a new session for the selected stream, y/Enter sends the new_session
+   command, Esc cancels, tests and TUI docs cover the key.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1`
 
 ## Bugs
 

@@ -313,6 +313,14 @@ Abort the selected stream's turn.
 .B m
 Open the model picker from the backend catalog; Enter switches the stream's model.
 .TP
+.B n
+Ask to start a fresh session for the selected stream; Enter or
+.B y
+confirms, any other key cancels.  The session context, usage, log and open requests reset and the
+old log is archived, like
+.B orch new-session
+from a terminal.
+.TP
 .B a / f / d
 Answer the selected permission request with allow-once, allow-for-stream or deny.
 .TP

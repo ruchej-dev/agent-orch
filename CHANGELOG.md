@@ -16,6 +16,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   untouched (D4).
 - In `orch tui`, `s` toggles select/copy mode: it releases terminal mouse capture so log text can
   be selected and copied with the terminal shortcut, and `s` again restores image-path clicks (B9).
+- `orch tui` can start a fresh session for the selected stream with `n` (confirmed with `y` or
+  Enter): it sends `new_session` like `orch new-session`, clearing the log, usage and context without
+  leaving the console (B10).
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.
