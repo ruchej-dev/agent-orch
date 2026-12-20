@@ -19,19 +19,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **A4** Every permission question from every agent lands in one supervisor queue, and an answer is validated and journaled before the agent is unblocked
-  Why: One inbox replaces approval dialogs scattered across terminals, and one audited answer
-   path is what the chief agent will also use (ADR 0003).
-  Shape: The supervisor keeps open PermissionRequests per stream; answer_permission names
-   stream, request id and option and is refused unless it matches an open request and one
-   offered option (PermissionRequest::accepts); the decision is appended to .orch/journal.jsonl
-   (who answered, choice, time) before the backend is unblocked; cancelling or restarting
-   clears a stream's open requests with a named reason.
-  Done: Requests from two streams show as waiting in one list; an answer to the wrong stream,
-   wrong id or an invented option is refused and changes nothing; an accepted answer unblocks
-   only its stream and appends one journal record; a cancelled request is refused as stale;
-   cargo test and cargo xtask plan are green.
-  `files: crates,app/src/main.rs`
 
 ## Bugs
 
@@ -95,6 +82,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates,app/src/main.rs,PROJECT.md`
 
 ## Done
+- `[x]` **A4** Every permission question from every agent lands in one supervisor queue, and an answer is validated and journaled before the agent is unblocked
+  Why: One inbox replaces approval dialogs scattered across terminals, and one audited answer
+   path is what the chief agent will also use (ADR 0003).
+  Shape: The supervisor keeps open PermissionRequests per stream; answer_permission names
+   stream, request id and option and is refused unless it matches an open request and one
+   offered option (PermissionRequest::accepts); the decision is appended to .orch/journal.jsonl
+   (who answered, choice, time) before the backend is unblocked; cancelling or restarting
+   clears a stream's open requests with a named reason.
+  Done: Requests from two streams show as waiting in one list; an answer to the wrong stream,
+   wrong id or an invented option is refused and changes nothing; an accepted answer unblocks
+   only its stream and appends one journal record; a cancelled request is refused as stale;
+   cargo test and cargo xtask plan are green.
+  `files: crates,app/src/main.rs` — `f3fe176`
+
 - `[x]` **A3** The supervisor serves its state and commands on a local Unix socket, and a CLI client proves the loop from another process
   Why: Clients must reach the supervisor and nothing else (ADR 0001); the socket is the one
    door the console and the chief agent will use.

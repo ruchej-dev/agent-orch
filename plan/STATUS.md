@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=A4 state=doing base=90d0c05 updated=2026-12-20
+STATE: milestone=M1 phase=A task=- state=idle base=f3fe176 updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,8 +12,7 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-A4 is next: Every permission question from every agent lands in one supervisor queue, and an answer
-is validated and journaled before the agent is unblocked
+Nothing is scheduled: 4 open tasks wait in `## Next`.
 
 ## Index
 
