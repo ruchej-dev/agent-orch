@@ -781,6 +781,7 @@ fn man_prints_the_embedded_page_and_help_lists_it() -> TestResult {
     assert!(help.status.success());
     let usage = String::from_utf8(help.stdout)?;
     assert!(usage.contains("man [--print]"), "help lists the man command: {usage}");
+    assert!(usage.contains("tui [--system-colors]"), "help lists the TUI palette flag: {usage}");
     Ok(())
 }
 

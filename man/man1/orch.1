@@ -139,9 +139,13 @@ Switch the stream's model profile. A refused switch returns the backend's reason
 model.
 .TP
 .B tui
+.RB [ \-\-system-colors ]
 .RB [ \-\-socket
 .IR path ]
-Open the terminal console against a running supervisor.
+Open the terminal console against a running supervisor. By default it uses an explicit truecolor
+RGB palette; 
+.B \-\-system-colors
+makes it use the terminal theme's ANSI colors instead.
 .TP
 .B mcp
 .RB [ \-\-socket

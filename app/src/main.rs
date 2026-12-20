@@ -46,7 +46,7 @@ commands:
   models [--socket <path>] <stream>           list the providers and models the stream's backend offers
   model [--socket <path>] <stream> <model> [--provider <name>]   switch the stream's model profile
   mcp [--socket <path>] [--actor <name>]      serve the supervisor commands as MCP tools for the chief agent
-  tui [--socket <path>]                       open the terminal console against a running supervisor
+  tui [--system-colors] [--socket <path>]     open the terminal console against a running supervisor
   man [--print]                               show the manual page through man (--print prints it raw)
   help                                        print this text
 ";
@@ -407,8 +407,26 @@ fn run_model(args: &[String]) -> Result<(), String> {
 }
 
 fn run_tui(args: &[String]) -> Result<(), String> {
-    let socket_path = parse_socket_only(args, "tui")?.unwrap_or_else(default_socket);
-    tui::run(socket_path)
+    let mut socket_path = None;
+    let mut system_colors = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args.get(index).map(String::as_str) {
+            Some("--socket") => {
+                let value = args.get(index + 1).ok_or("`--socket` needs a path")?;
+                socket_path = Some(PathBuf::from(value));
+                index += 2;
+            }
+            Some("--system-colors") => {
+                system_colors = true;
+                index += 1;
+            }
+            Some(other) => return Err(format!("`tui` does not take `{other}`\n\n{USAGE}")),
+            None => break,
+        }
+    }
+    let socket_path = socket_path.unwrap_or_else(default_socket);
+    tui::run(socket_path, system_colors)
 }
 
 fn run_mcp(args: &[String]) -> Result<(), String> {

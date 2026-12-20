@@ -104,6 +104,8 @@ Model switches are refused with the backend's reason and leave the old model in 
 
 ## TUI keys
 
+- `orch tui` uses an explicit truecolor RGB palette by default; pass `--system-colors` to follow the
+  terminal theme's own ANSI colors instead.
 - `Tab` — cycle focus: streams / log / permissions; the focused pane has a bright yellow bold
   border and a `* ` title marker (`* Streams`, `* Stream ... — transcript`, `* Permissions (N)`)
 - `j` / `k` — move in the focused list, or scroll the log

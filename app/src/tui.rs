@@ -55,6 +55,149 @@ const COLOR_SELECTED_BG: Color = Color::Rgb(36, 62, 78);
 const COLOR_FOCUS_BORDER: Color = Color::Rgb(255, 210, 65);
 const COLOR_UNFOCUSED_BORDER: Color = Color::Rgb(80, 92, 84);
 
+#[derive(Clone, Debug)]
+struct Palette {
+    text: Color,
+    dim: Color,
+    muted: Color,
+    green: Color,
+    idle: Color,
+    working: Color,
+    waiting: Color,
+    crashed: Color,
+    resuming: Color,
+    cyan: Color,
+    model: Color,
+    yellow: Color,
+    red: Color,
+    exited: Color,
+    agent: Color,
+    tool_call: Color,
+    tool_ok: Color,
+    tool_err: Color,
+    permission: Color,
+    failed: Color,
+    selected_bg: Color,
+    focus_border: Color,
+    unfocused_border: Color,
+}
+
+impl Palette {
+    fn truecolor() -> Self {
+        Self {
+            text: COLOR_TEXT,
+            dim: COLOR_DIM,
+            muted: COLOR_MUTED,
+            green: COLOR_GREEN,
+            idle: COLOR_IDLE,
+            working: COLOR_WORKING,
+            waiting: COLOR_WAITING,
+            crashed: COLOR_CRASHED,
+            resuming: COLOR_RESUMING,
+            cyan: COLOR_CYAN,
+            model: COLOR_MODEL,
+            yellow: COLOR_YELLOW,
+            red: COLOR_RED,
+            exited: COLOR_EXITED,
+            agent: COLOR_AGENT,
+            tool_call: COLOR_TOOL_CALL,
+            tool_ok: COLOR_TOOL_OK,
+            tool_err: COLOR_TOOL_ERR,
+            permission: COLOR_PERMISSION,
+            failed: COLOR_FAILED,
+            selected_bg: COLOR_SELECTED_BG,
+            focus_border: COLOR_FOCUS_BORDER,
+            unfocused_border: COLOR_UNFOCUSED_BORDER,
+        }
+    }
+
+    fn system() -> Self {
+        Self {
+            text: Color::White,
+            dim: Color::Gray,
+            muted: Color::DarkGray,
+            green: Color::Green,
+            idle: Color::Green,
+            working: Color::Yellow,
+            waiting: Color::Red,
+            crashed: Color::Magenta,
+            resuming: Color::Cyan,
+            cyan: Color::Cyan,
+            model: Color::Cyan,
+            yellow: Color::Yellow,
+            red: Color::Red,
+            exited: Color::Magenta,
+            agent: Color::Green,
+            tool_call: Color::Cyan,
+            tool_ok: Color::Yellow,
+            tool_err: Color::Red,
+            permission: Color::Yellow,
+            failed: Color::Red,
+            selected_bg: Color::Blue,
+            focus_border: Color::Yellow,
+            unfocused_border: Color::DarkGray,
+        }
+    }
+
+    fn status_color(&self, status: Status) -> Color {
+        match status {
+            Status::Idle => self.idle,
+            Status::Working => self.working,
+            Status::WaitingForPermission => self.waiting,
+            Status::Crashed => self.crashed,
+            Status::Resuming => self.resuming,
+        }
+    }
+
+    fn pane_border_style(&self, focused: bool) -> Style {
+        if focused {
+            Style::default().fg(self.focus_border).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(self.unfocused_border)
+        }
+    }
+
+    fn event_lines(&self, event: &AgentEvent) -> Vec<Line<'static>> {
+        match event {
+            AgentEvent::Started { detail } => {
+                vec![prefixed("started: ".to_owned(), self.dim, detail.clone(), self.text)]
+            }
+            AgentEvent::Message { text } => text
+                .lines()
+                .map(|part| prefixed("agent: ".to_owned(), self.agent, part.to_owned(), self.text))
+                .collect(),
+            AgentEvent::ToolCall { name, summary } => {
+                vec![prefixed(format!("tool call {name}: "), self.tool_call, summary.clone(), self.text)]
+            }
+            AgentEvent::ToolResult { name, ok, summary } => {
+                if *ok {
+                    vec![prefixed(format!("tool result {name} ok: "), self.tool_ok, summary.clone(), self.text)]
+                } else {
+                    vec![prefixed(format!("tool result {name} error: "), self.tool_err, summary.clone(), self.text)]
+                }
+            }
+            AgentEvent::Permission(request) => vec![prefixed(
+                format!("permission {}: ", request.id),
+                self.permission,
+                format!("{} [{}]", request.title, request.options.join(", ")),
+                self.text,
+            )],
+            AgentEvent::TurnEnded => vec![Line::styled("— turn ended —", Style::default().fg(self.muted))],
+            AgentEvent::Usage(_) => Vec::new(),
+            AgentEvent::Failed { message } => {
+                vec![prefixed("failed: ".to_owned(), self.failed, message.clone(), self.text)]
+            }
+            AgentEvent::Exited { code } => {
+                let rest = match code {
+                    Some(code) => format!("(code {code})"),
+                    None => String::new(),
+                };
+                vec![prefixed("exited ".to_owned(), self.exited, rest, self.text)]
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus {
     Streams,
@@ -132,6 +275,7 @@ pub struct TuiApp {
     reconnect: bool,
     last_error: Option<String>,
     refresh_needed: bool,
+    palette: Palette,
 }
 
 impl TuiApp {
@@ -152,7 +296,17 @@ impl TuiApp {
             reconnect: false,
             last_error: None,
             refresh_needed: false,
+            palette: Palette::truecolor(),
         }
+    }
+
+    /// Creates a console with either the explicit truecolor palette or the terminal's indexed colors.
+    pub fn with_system_colors(system_colors: bool) -> Self {
+        let mut app = Self::new();
+        if system_colors {
+            app.palette = Palette::system();
+        }
+        app
     }
 
     /// Marks the supervisor connection absent and shows the reconnect banner.
@@ -700,22 +854,22 @@ impl TuiApp {
         let (text, style) = if self.reconnect {
             (
                 "supervisor unavailable — reconnecting…".to_owned(),
-                Style::default().fg(COLOR_RED).add_modifier(Modifier::BOLD),
+                Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD),
             )
         } else if let Some(error) = &self.last_error {
-            (format!("error: {error}"), Style::default().fg(COLOR_RED).add_modifier(Modifier::BOLD))
+            (format!("error: {error}"), Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD))
         } else if !self.permissions.is_empty() {
             (
                 format!(
                     "{} permission request(s) waiting — a allow once · f session · d deny · 1..9 option (Tab inbox)",
                     self.permissions.len()
                 ),
-                Style::default().fg(COLOR_YELLOW).add_modifier(Modifier::BOLD),
+                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
             )
         } else {
             (
                 format!("connected · focus: {} (Tab switches) · q quit", self.focus.word()),
-                Style::default().fg(COLOR_GREEN),
+                Style::default().fg(self.palette.green),
             )
         };
         frame.render_widget(Paragraph::new(Line::from(text)).style(style), area);
@@ -732,11 +886,11 @@ impl TuiApp {
                 let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
                 let activity = self.last_activity.get(&view.key).cloned().unwrap_or_default();
                 let base = if selected {
-                    Style::default().bg(COLOR_SELECTED_BG).add_modifier(Modifier::BOLD)
+                    Style::default().bg(self.palette.selected_bg).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                 };
-                let status_style = status_color(view.status);
+                let status_style = self.palette.status_color(view.status);
                 let head = Line::from(vec![
                     Span::styled(marker.to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
                     Span::styled(view.key.to_string(), base.fg(status_style).add_modifier(Modifier::BOLD)),
@@ -755,7 +909,7 @@ impl TuiApp {
         let title = if self.streams.is_empty() { "Streams (none)" } else { "Streams" };
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(pane_border_style(focused))
+            .border_style(self.palette.pane_border_style(focused))
             .title(pane_title(focused, title));
         let list = List::new(items).block(block);
         frame.render_widget(list, area);
@@ -766,7 +920,7 @@ impl TuiApp {
         let Some(view) = self.streams.get(self.selected) else {
             let block = Block::default()
                 .borders(Borders::ALL)
-                .border_style(pane_border_style(focused))
+                .border_style(self.palette.pane_border_style(focused))
                 .title(pane_title(focused, "Transcript"));
             let empty = Paragraph::new(Text::from(vec![Line::from("no streams")])).block(block);
             frame.render_widget(empty, area);
@@ -783,7 +937,7 @@ impl TuiApp {
         };
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(pane_border_style(focused))
+            .border_style(self.palette.pane_border_style(focused))
             .title(pane_title(focused, &title));
         let paragraph = Paragraph::new(Text::from(shown)).block(block);
         frame.render_widget(paragraph, area);
@@ -791,7 +945,7 @@ impl TuiApp {
 
     fn render_inbox(&self, frame: &mut Frame, area: Rect) {
         let items: Vec<ListItem> = if self.permissions.is_empty() {
-            vec![ListItem::new(Line::styled("no open permission requests", Style::default().fg(COLOR_DIM)))]
+            vec![ListItem::new(Line::styled("no open permission requests", Style::default().fg(self.palette.dim)))]
         } else {
             self.permissions
                 .iter()
@@ -800,19 +954,22 @@ impl TuiApp {
                     let selected = index == self.permission_cursor;
                     let marker = if selected { "> " } else { "  " };
                     let base = if selected && self.focus == Focus::Inbox {
-                        Style::default().bg(COLOR_SELECTED_BG).fg(COLOR_TEXT).add_modifier(Modifier::BOLD)
+                        Style::default().bg(self.palette.selected_bg).fg(self.palette.text).add_modifier(Modifier::BOLD)
                     } else if selected {
                         Style::default().add_modifier(Modifier::BOLD)
                     } else {
                         Style::default()
                     };
                     let line = Line::from(vec![
-                        Span::styled(marker.to_owned(), base.fg(COLOR_RED)),
-                        Span::styled(open.stream.to_string(), base.fg(COLOR_YELLOW).add_modifier(Modifier::BOLD)),
+                        Span::styled(marker.to_owned(), base.fg(self.palette.red)),
+                        Span::styled(
+                            open.stream.to_string(),
+                            base.fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+                        ),
                         Span::styled(" ".to_owned(), base),
-                        Span::styled(open.request.id.clone(), base.fg(COLOR_CYAN)),
+                        Span::styled(open.request.id.clone(), base.fg(self.palette.cyan)),
                         Span::styled(format!(": {}", open.request.title), base),
-                        Span::styled(format!(" [{}]", open.request.options.join(", ")), base.fg(COLOR_DIM)),
+                        Span::styled(format!(" [{}]", open.request.options.join(", ")), base.fg(self.palette.dim)),
                     ]);
                     ListItem::new(line)
                 })
@@ -821,11 +978,11 @@ impl TuiApp {
         let focused = self.focus == Focus::Inbox;
         let title = format!("Permissions ({})", self.permissions.len());
         let border_style = if focused {
-            pane_border_style(true)
+            self.palette.pane_border_style(true)
         } else if !self.permissions.is_empty() {
-            Style::default().fg(COLOR_RED)
+            Style::default().fg(self.palette.red)
         } else {
-            pane_border_style(false)
+            self.palette.pane_border_style(false)
         };
         let block =
             Block::default().borders(Borders::ALL).border_style(border_style).title(pane_title(focused, &title));
@@ -837,16 +994,16 @@ impl TuiApp {
         let lines = match self.mode {
             Mode::Input => vec![
                 Line::from(vec![
-                    Span::styled("> ", Style::default().fg(COLOR_YELLOW).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!("{}_", self.input_text), Style::default().fg(COLOR_TEXT)),
+                    Span::styled("> ", Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("{}_", self.input_text), Style::default().fg(self.palette.text)),
                 ]),
-                Line::styled("Enter send · Ctrl+S steer · Esc cancel", Style::default().fg(COLOR_MUTED)),
+                Line::styled("Enter send · Ctrl+S steer · Esc cancel", Style::default().fg(self.palette.muted)),
             ],
             Mode::ModelPicker => {
                 vec![
                     Line::styled(
                         "model picker: j/k choose · Enter switch · Esc cancel",
-                        Style::default().fg(COLOR_CYAN),
+                        Style::default().fg(self.palette.cyan),
                     ),
                     Line::styled("", Style::default()),
                 ]
@@ -855,35 +1012,35 @@ impl TuiApp {
                 let hint = "Tab focus · j/k move/scroll · i prompt · x abort · m models · a/f/d answer · 1..9 option · r refresh · q quit";
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
-                        let color = status_color(view.status);
+                        let color = self.palette.status_color(view.status);
                         let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
                         vec![
-                            Span::styled("stream ", Style::default().fg(COLOR_MUTED)),
+                            Span::styled("stream ", Style::default().fg(self.palette.muted)),
                             Span::styled(view.key.to_string(), Style::default().fg(color).add_modifier(Modifier::BOLD)),
-                            Span::styled(label, Style::default().fg(COLOR_DIM)),
-                            Span::styled(" · ".to_owned(), Style::default().fg(COLOR_MUTED)),
+                            Span::styled(label, Style::default().fg(self.palette.dim)),
+                            Span::styled(" · ".to_owned(), Style::default().fg(self.palette.muted)),
                             Span::styled(
                                 view.status.word().to_owned(),
                                 Style::default().fg(color).add_modifier(Modifier::BOLD),
                             ),
-                            Span::styled(" · ".to_owned(), Style::default().fg(COLOR_MUTED)),
-                            Span::styled("model ", Style::default().fg(COLOR_MUTED)),
+                            Span::styled(" · ".to_owned(), Style::default().fg(self.palette.muted)),
+                            Span::styled("model ", Style::default().fg(self.palette.muted)),
                             Span::styled(
                                 format_model(&view.model),
-                                Style::default().fg(COLOR_MODEL).add_modifier(Modifier::BOLD),
+                                Style::default().fg(self.palette.model).add_modifier(Modifier::BOLD),
                             ),
-                            Span::styled(" · ".to_owned(), Style::default().fg(COLOR_MUTED)),
-                            Span::styled(view.workdir.display().to_string(), Style::default().fg(COLOR_DIM)),
+                            Span::styled(" · ".to_owned(), Style::default().fg(self.palette.muted)),
+                            Span::styled(view.workdir.display().to_string(), Style::default().fg(self.palette.dim)),
                         ]
                     }
-                    None => vec![Span::styled("no stream selected", Style::default().fg(COLOR_MUTED))],
+                    None => vec![Span::styled("no stream selected", Style::default().fg(self.palette.muted))],
                 };
                 let metrics =
                     self.streams.get(self.selected).map(|view| format_usage_summary(&view.usage)).unwrap_or_default();
                 vec![
-                    Line::styled(hint, Style::default().fg(COLOR_MUTED)),
+                    Line::styled(hint, Style::default().fg(self.palette.muted)),
                     Line::from(info),
-                    Line::styled(metrics, Style::default().fg(COLOR_MODEL)),
+                    Line::styled(metrics, Style::default().fg(self.palette.model)),
                 ]
             }
         };
@@ -898,31 +1055,34 @@ impl TuiApp {
             Line::from(vec![
                 Span::styled(
                     format!("Stream `{}`", open.stream),
-                    Style::default().fg(COLOR_YELLOW).add_modifier(Modifier::BOLD),
+                    Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!("  ·  request {}", open.request.id), Style::default().fg(COLOR_CYAN)),
+                Span::styled(format!("  ·  request {}", open.request.id), Style::default().fg(self.palette.cyan)),
             ]),
-            Line::styled("Question", Style::default().fg(COLOR_DIM)),
-            Line::styled(open.request.title.clone(), Style::default().fg(COLOR_TEXT).add_modifier(Modifier::BOLD)),
+            Line::styled("Question", Style::default().fg(self.palette.dim)),
+            Line::styled(
+                open.request.title.clone(),
+                Style::default().fg(self.palette.text).add_modifier(Modifier::BOLD),
+            ),
         ];
         if !open.request.detail.trim().is_empty() {
-            lines.push(Line::styled("Detail", Style::default().fg(COLOR_DIM)));
+            lines.push(Line::styled("Detail", Style::default().fg(self.palette.dim)));
             for part in open.request.detail.lines() {
-                lines.push(Line::styled(format!("  {part}"), Style::default().fg(COLOR_TEXT)));
+                lines.push(Line::styled(format!("  {part}"), Style::default().fg(self.palette.text)));
             }
         }
         lines.push(Line::raw(""));
         lines.push(Line::styled(
             "Options (press the number, or a/f/d):",
-            Style::default().fg(COLOR_CYAN).add_modifier(Modifier::BOLD),
+            Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD),
         ));
         for (index, option) in open.request.options.iter().enumerate() {
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("  [{}] ", index.saturating_add(1)),
-                    Style::default().fg(COLOR_YELLOW).add_modifier(Modifier::BOLD),
+                    Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(option.clone(), Style::default().fg(COLOR_TEXT)),
+                Span::styled(option.clone(), Style::default().fg(self.palette.text)),
             ]));
         }
         lines.push(Line::raw(""));
@@ -931,7 +1091,7 @@ impl TuiApp {
                 "Press 1..{} to answer · a allow once · f for session · d deny · Tab switches focus",
                 open.request.options.len()
             ),
-            Style::default().fg(COLOR_DIM),
+            Style::default().fg(self.palette.dim),
         ));
         let desired_height = u16::try_from(lines.len()).unwrap_or(u16::MAX).saturating_add(3);
         let max_height = area.height.saturating_sub(2).max(6);
@@ -943,10 +1103,10 @@ impl TuiApp {
         frame.render_widget(Clear, popup);
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(COLOR_RED).add_modifier(Modifier::BOLD))
+            .border_style(Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD))
             .title(Line::styled(
                 " Permission Required ",
-                Style::default().fg(COLOR_YELLOW).add_modifier(Modifier::BOLD),
+                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
             ));
         let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }).block(block);
         frame.render_widget(paragraph, popup);
@@ -963,7 +1123,10 @@ impl TuiApp {
         let popup = Rect::new(x, y, width, height);
         frame.render_widget(Clear, popup);
         let items: Vec<ListItem> = if picker.models.is_empty() {
-            vec![ListItem::new(Line::styled("no models reported by the backend", Style::default().fg(COLOR_DIM)))]
+            vec![ListItem::new(Line::styled(
+                "no models reported by the backend",
+                Style::default().fg(self.palette.dim),
+            ))]
         } else {
             picker
                 .models
@@ -973,9 +1136,9 @@ impl TuiApp {
                     let selected = index == picker.cursor;
                     let marker = if selected { "> " } else { "  " };
                     let style = if selected {
-                        Style::default().bg(COLOR_SELECTED_BG).fg(COLOR_TEXT).add_modifier(Modifier::BOLD)
+                        Style::default().bg(self.palette.selected_bg).fg(self.palette.text).add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(COLOR_TEXT)
+                        Style::default().fg(self.palette.text)
                     };
                     ListItem::new(Line::styled(format!("{marker}{}", format_model(model)), style))
                 })
@@ -983,7 +1146,8 @@ impl TuiApp {
         };
         let providers = if picker.providers.is_empty() { "none".to_owned() } else { picker.providers.join(", ") };
         let title = format!("Models for `{}` · providers: {providers}", picker.key);
-        let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(COLOR_CYAN)).title(title);
+        let block =
+            Block::default().borders(Borders::ALL).border_style(Style::default().fg(self.palette.cyan)).title(title);
         let list = List::new(items).block(block);
         frame.render_widget(list, popup);
     }
@@ -994,7 +1158,7 @@ impl TuiApp {
             return lines;
         };
         for logged in events {
-            lines.extend(event_lines(&logged.event));
+            lines.extend(self.palette.event_lines(&logged.event));
         }
         lines
     }
@@ -1050,67 +1214,11 @@ fn pane_title(focused: bool, title: &str) -> String {
     if focused { format!("* {title}") } else { title.to_owned() }
 }
 
-fn pane_border_style(focused: bool) -> Style {
-    if focused {
-        Style::default().fg(COLOR_FOCUS_BORDER).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(COLOR_UNFOCUSED_BORDER)
-    }
-}
-
-fn status_color(status: Status) -> Color {
-    match status {
-        Status::Idle => COLOR_IDLE,
-        Status::Working => COLOR_WORKING,
-        Status::WaitingForPermission => COLOR_WAITING,
-        Status::Crashed => COLOR_CRASHED,
-        Status::Resuming => COLOR_RESUMING,
-    }
-}
-
-fn prefixed(prefix: String, prefix_color: Color, rest: String) -> Line<'static> {
+fn prefixed(prefix: String, prefix_color: Color, rest: String, rest_color: Color) -> Line<'static> {
     Line::from(vec![
         Span::styled(prefix, Style::default().fg(prefix_color).add_modifier(Modifier::BOLD)),
-        Span::styled(rest, Style::default().fg(COLOR_TEXT)),
+        Span::styled(rest, Style::default().fg(rest_color)),
     ])
-}
-
-fn event_lines(event: &AgentEvent) -> Vec<Line<'static>> {
-    match event {
-        AgentEvent::Started { detail } => {
-            vec![prefixed("started: ".to_owned(), COLOR_DIM, detail.clone())]
-        }
-        AgentEvent::Message { text } => {
-            text.lines().map(|part| prefixed("agent: ".to_owned(), COLOR_AGENT, part.to_owned())).collect()
-        }
-        AgentEvent::ToolCall { name, summary } => {
-            vec![prefixed(format!("tool call {name}: "), COLOR_TOOL_CALL, summary.clone())]
-        }
-        AgentEvent::ToolResult { name, ok, summary } => {
-            if *ok {
-                vec![prefixed(format!("tool result {name} ok: "), COLOR_TOOL_OK, summary.clone())]
-            } else {
-                vec![prefixed(format!("tool result {name} error: "), COLOR_TOOL_ERR, summary.clone())]
-            }
-        }
-        AgentEvent::Permission(request) => vec![prefixed(
-            format!("permission {}: ", request.id),
-            COLOR_PERMISSION,
-            format!("{} [{}]", request.title, request.options.join(", ")),
-        )],
-        AgentEvent::TurnEnded => vec![Line::styled("— turn ended —", Style::default().fg(COLOR_MUTED))],
-        AgentEvent::Usage(_) => Vec::new(),
-        AgentEvent::Failed { message } => {
-            vec![prefixed("failed: ".to_owned(), COLOR_FAILED, message.clone())]
-        }
-        AgentEvent::Exited { code } => {
-            let rest = match code {
-                Some(code) => format!("(code {code})"),
-                None => String::new(),
-            };
-            vec![prefixed("exited ".to_owned(), COLOR_EXITED, rest)]
-        }
-    }
 }
 
 impl Default for TuiApp {
@@ -1191,8 +1299,8 @@ enum NetMsg {
 }
 
 /// Runs the terminal console against the supervisor socket until the person quits.
-pub fn run(socket: PathBuf) -> Result<(), String> {
-    let result = run_inner(socket);
+pub fn run(socket: PathBuf, system_colors: bool) -> Result<(), String> {
+    let result = run_inner(socket, system_colors);
     let _ = disable_raw_mode();
     let mut stdout = std::io::stdout();
     let _ = execute!(stdout, LeaveAlternateScreen, crossterm::cursor::Show);
@@ -1200,7 +1308,7 @@ pub fn run(socket: PathBuf) -> Result<(), String> {
     result
 }
 
-fn run_inner(socket: PathBuf) -> Result<(), String> {
+fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
     enable_raw_mode().map_err(|error| format!("cannot put the terminal in raw mode: {error}"))?;
     let mut stdout = std::io::stdout();
     if let Err(error) = execute!(stdout, EnterAlternateScreen, crossterm::cursor::Hide) {
@@ -1217,7 +1325,7 @@ fn run_inner(socket: PathBuf) -> Result<(), String> {
     let _ = std::thread::Builder::new()
         .name("orch-tui-events".to_owned())
         .spawn(move || event_thread(thread_socket, thread_tx, thread_stop));
-    let mut app = TuiApp::new();
+    let mut app = TuiApp::with_system_colors(system_colors);
     let mut client: Option<SocketClient> = None;
     refresh_from_supervisor(&mut app, &mut client, &socket);
     loop {
@@ -1688,38 +1796,45 @@ mod tests {
     }
     #[test]
     fn styles_distinguish_statuses_events_and_permission_shortcuts() {
-        assert_eq!(status_color(Status::Idle), COLOR_IDLE);
-        assert_eq!(status_color(Status::Idle), Color::Rgb(95, 235, 140));
-        assert_eq!(status_color(Status::Working), COLOR_WORKING);
-        assert_eq!(status_color(Status::WaitingForPermission), COLOR_WAITING);
-        assert_eq!(status_color(Status::Crashed), COLOR_CRASHED);
-        assert_eq!(status_color(Status::Resuming), COLOR_RESUMING);
+        assert_eq!(Palette::truecolor().status_color(Status::Idle), COLOR_IDLE);
+        assert_eq!(Palette::truecolor().status_color(Status::Idle), Color::Rgb(95, 235, 140));
+        assert_eq!(Palette::truecolor().status_color(Status::Working), COLOR_WORKING);
+        assert_eq!(Palette::truecolor().status_color(Status::WaitingForPermission), COLOR_WAITING);
+        assert_eq!(Palette::truecolor().status_color(Status::Crashed), COLOR_CRASHED);
+        assert_eq!(Palette::truecolor().status_color(Status::Resuming), COLOR_RESUMING);
         for color in [COLOR_IDLE, COLOR_WORKING, COLOR_WAITING, COLOR_CRASHED, COLOR_RESUMING] {
             assert!(matches!(color, Color::Rgb(..)), "status colors are explicit RGB, not the theme palette");
         }
         assert_eq!(pane_title(true, "Streams"), "* Streams");
         assert_eq!(pane_title(false, "Streams"), "Streams");
-        assert_eq!(pane_border_style(true).fg, Some(COLOR_FOCUS_BORDER));
-        assert_eq!(pane_border_style(false).fg, Some(COLOR_UNFOCUSED_BORDER));
+        assert_eq!(Palette::truecolor().pane_border_style(true).fg, Some(COLOR_FOCUS_BORDER));
+        assert_eq!(Palette::truecolor().pane_border_style(false).fg, Some(COLOR_UNFOCUSED_BORDER));
         let prefix_fg = |line: &Line| line.spans.first().and_then(|span| span.style.fg);
         let prefix_text = |line: &Line| line.spans.first().map(|span| span.content.as_ref().to_owned());
-        let call = event_lines(&AgentEvent::ToolCall { name: "read".to_owned(), summary: "a.rs".to_owned() });
+        let call = Palette::truecolor()
+            .event_lines(&AgentEvent::ToolCall { name: "read".to_owned(), summary: "a.rs".to_owned() });
         assert_eq!(prefix_fg(call.first().expect("call line")), Some(COLOR_TOOL_CALL));
         assert_eq!(prefix_text(call.first().expect("call line")).as_deref(), Some("tool call read: "));
-        let failed_result =
-            event_lines(&AgentEvent::ToolResult { name: "bash".to_owned(), ok: false, summary: "denied".to_owned() });
+        let failed_result = Palette::truecolor().event_lines(&AgentEvent::ToolResult {
+            name: "bash".to_owned(),
+            ok: false,
+            summary: "denied".to_owned(),
+        });
         assert_eq!(prefix_fg(failed_result.first().expect("failed line")), Some(COLOR_TOOL_ERR));
         assert_eq!(
             prefix_text(failed_result.first().expect("failed line")).as_deref(),
             Some("tool result bash error: ")
         );
-        let ok_result =
-            event_lines(&AgentEvent::ToolResult { name: "bash".to_owned(), ok: true, summary: "done".to_owned() });
+        let ok_result = Palette::truecolor().event_lines(&AgentEvent::ToolResult {
+            name: "bash".to_owned(),
+            ok: true,
+            summary: "done".to_owned(),
+        });
         assert_eq!(prefix_fg(ok_result.first().expect("ok line")), Some(COLOR_TOOL_OK));
         assert_eq!(prefix_text(ok_result.first().expect("ok line")).as_deref(), Some("tool result bash ok: "));
-        let message = event_lines(&AgentEvent::Message { text: "hello".to_owned() });
+        let message = Palette::truecolor().event_lines(&AgentEvent::Message { text: "hello".to_owned() });
         assert_eq!(prefix_fg(message.first().expect("message line")), Some(COLOR_AGENT));
-        let permission = event_lines(&AgentEvent::Permission(PermissionRequest {
+        let permission = Palette::truecolor().event_lines(&AgentEvent::Permission(PermissionRequest {
             id: "r1".to_owned(),
             title: "Run?".to_owned(),
             detail: "ls".to_owned(),
@@ -1730,6 +1845,17 @@ mod tests {
         assert!(option_matches('f', "Yes, allow bash \"x\" for this session"));
         assert!(option_matches('d', "No"));
         assert!(!option_matches('f', "No, provide reason"));
+
+        let system = Palette::system();
+        assert_eq!(system.status_color(Status::Idle), Color::Green);
+        assert_eq!(system.status_color(Status::Working), Color::Yellow);
+        assert_eq!(system.status_color(Status::WaitingForPermission), Color::Red);
+        assert_eq!(system.tool_call, Color::Cyan);
+        assert_eq!(system.tool_ok, Color::Yellow);
+        assert_eq!(system.tool_err, Color::Red);
+        assert_eq!(system.text, Color::White);
+        assert_ne!(TuiApp::with_system_colors(true).palette.tool_call, COLOR_TOOL_CALL);
+        assert_eq!(TuiApp::with_system_colors(false).palette.tool_call, COLOR_TOOL_CALL);
     }
     #[test]
     fn usage_metrics_format_like_the_pi_footer() {

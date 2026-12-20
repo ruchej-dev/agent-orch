@@ -20,6 +20,17 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **B7** Add a --system-colors flag for the TUI palette
+  Why: The owner wants the current truecolor palette as the default but also a flag to follow
+   the terminal theme ANSI colors.
+  Shape: Introduce a Palette with truecolor (current RGB constants) and system (indexed ANSI
+   colors); TuiApp holds the palette; orch tui gets --system-colors (default stays truecolor)
+   and passes it through; usage/status/popup/prefix styles all read the palette.
+  Done: Default TUI keeps the current truecolor RGB colors; orch tui --system-colors uses
+   indexed system colors for all panes and transcript prefixes; help/man/README document the
+   flag; tests pin both palettes; cargo test and cargo xtask plan are green.
+  `files: app/src,README.md`
+
 ## Bugs
 
 ## Next
