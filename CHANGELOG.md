@@ -38,6 +38,8 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - Typing `/` in the `orch tui` prompt input opens a filtered slash-command menu with Tab/Enter
   completion and selection keys, and runs built-in console commands (`/model`, `/new`, `/abort`,
   `/select`, `/refresh`, `/help`, `/quit`); unknown `/text` is sent to the agent as a prompt (X8).
+- The `orch tui` letter shortcuts work with the Russian ЙЦУКЕН keyboard layout (same physical
+  keys as Latin), while the prompt editor still inserts Cyrillic text unchanged (X9).
 
 - The project bootstrap: the plan gate, `orch-core` vocabulary (streams, events, permission
   questions) and the `orch` binary skeleton.

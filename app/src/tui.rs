@@ -1094,12 +1094,12 @@ impl TuiApp {
     /// Handles one key press and returns the action the UI loop must execute, if any.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
         if let Some(stream) = self.confirm_new_session.clone() {
-            return self.handle_new_session_confirm(key, stream);
+            return self.handle_new_session_confirm(normalize_shortcut_key(key), stream);
         }
         match self.mode {
             Mode::Input => self.handle_input_key(key),
-            Mode::ModelPicker => self.handle_picker_key(key),
-            Mode::Normal => self.handle_normal_key(key),
+            Mode::ModelPicker => self.handle_picker_key(normalize_shortcut_key(key)),
+            Mode::Normal => self.handle_normal_key(normalize_shortcut_key(key)),
         }
     }
 
@@ -2289,6 +2289,55 @@ impl Default for TuiApp {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Maps Russian ЙЦУКЕН letter keys to the Latin key on the same physical key.
+fn latin_shortcut(ch: char) -> char {
+    match ch.to_lowercase().next().unwrap_or(ch) {
+        'й' => 'q',
+        'ц' => 'w',
+        'у' => 'e',
+        'к' => 'r',
+        'е' => 't',
+        'н' => 'y',
+        'г' => 'u',
+        'ш' => 'i',
+        'щ' => 'o',
+        'з' => 'p',
+        'х' => '[',
+        'ъ' => ']',
+        'ф' => 'a',
+        'ы' => 's',
+        'в' => 'd',
+        'а' => 'f',
+        'п' => 'g',
+        'р' => 'h',
+        'о' => 'j',
+        'л' => 'k',
+        'д' => 'l',
+        'ж' => ';',
+        'э' => '\'',
+        'я' => 'z',
+        'ч' => 'x',
+        'с' => 'c',
+        'м' => 'v',
+        'и' => 'b',
+        'т' => 'n',
+        'ь' => 'm',
+        'б' => ',',
+        'ю' => '.',
+        other => other,
+    }
+}
+
+fn normalize_shortcut_key(mut key: KeyEvent) -> KeyEvent {
+    if key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+        return key;
+    }
+    if let KeyCode::Char(ch) = key.code {
+        key.code = KeyCode::Char(latin_shortcut(ch));
+    }
+    key
 }
 
 fn parse_slash_command(text: &str) -> Option<(&'static SlashCommand, &str)> {
@@ -3627,6 +3676,74 @@ mod tests {
         );
         let lines = app.transcript_lines(&dev, 12);
         assert!(lines.len() > 4, "wrapped lines count grows with the pane wrap: {}", lines.len());
+        Ok(())
+    }
+
+    #[test]
+    fn russian_layout_shortcuts_drive_navigation_and_actions() -> Result<(), Box<dyn std::error::Error>> {
+        let view = |name: &str| StreamView {
+            key: StreamKey::new(name).expect("valid key"),
+            workdir: PathBuf::from("/tmp/work"),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+        };
+        assert_eq!(latin_shortcut('о'), 'j');
+        assert_eq!(latin_shortcut('л'), 'k');
+        assert_eq!(latin_shortcut('О'), 'j');
+        let mut app = TuiApp::new();
+        app.streams = vec![view("dev"), view("qa")];
+        let _ = press(&mut app, KeyCode::Char('о'));
+        assert_eq!(app.selected, 1, "Cyrillic о moves down like j");
+        let _ = press(&mut app, KeyCode::Char('л'));
+        assert_eq!(app.selected, 0, "Cyrillic л moves up like k");
+        let _ = press(&mut app, KeyCode::Char('ш'));
+        assert_eq!(app.mode, Mode::Input, "Cyrillic ш opens the prompt editor like i");
+        let _ = press(&mut app, KeyCode::Char('и'));
+        assert_eq!(app.input.text(), "и", "the prompt editor keeps Cyrillic text unmapped");
+        let _ = press(&mut app, KeyCode::Esc);
+        let _ = press(&mut app, KeyCode::Char('ы'));
+        assert!(app.select_mode, "Cyrillic ы toggles select mode like s");
+        let _ = press(&mut app, KeyCode::Char('ы'));
+        let _ = press(&mut app, KeyCode::Char('к'));
+        assert!(app.take_refresh(), "Cyrillic к refreshes like r");
+        let _ = press(&mut app, KeyCode::Char('т'));
+        assert!(app.confirm_new_session.is_some(), "Cyrillic т opens the new-session confirmation like n");
+        let action = press(&mut app, KeyCode::Char('н'));
+        assert!(
+            matches!(action, Some(Action::Request { tag: RequestTag::NewSession(_), .. })),
+            "Cyrillic н confirms like y"
+        );
+        let action = press(&mut app, KeyCode::Char('ч'));
+        assert!(matches!(action, Some(Action::Request { tag: RequestTag::Abort(_), .. })), "Cyrillic ч aborts like x");
+        let action = press(&mut app, KeyCode::Char('ь'));
+        assert!(
+            matches!(action, Some(Action::Request { tag: RequestTag::ListModels(_), .. })),
+            "Cyrillic ь asks for models like m"
+        );
+        app.picker = Some(PickerState {
+            key: key("dev")?,
+            providers: Vec::new(),
+            models: vec![
+                ModelChoice { provider: None, model: "m1".to_owned() },
+                ModelChoice { provider: None, model: "m2".to_owned() },
+            ],
+            cursor: 0,
+        });
+        app.mode = Mode::ModelPicker;
+        let _ = press(&mut app, KeyCode::Char('о'));
+        assert_eq!(app.picker.as_ref().map(|picker| picker.cursor), Some(1), "Cyrillic о moves in the picker like j");
+        let _ = press(&mut app, KeyCode::Char('л'));
+        assert_eq!(
+            app.picker.as_ref().map(|picker| picker.cursor),
+            Some(0),
+            "Cyrillic л moves back in the picker like k"
+        );
         Ok(())
     }
 

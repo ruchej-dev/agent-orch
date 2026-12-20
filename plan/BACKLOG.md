@@ -20,6 +20,18 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X9** Accept Russian keyboard layout shortcuts in the TUI
+  Why: With a Russian keyboard layout the TUI's letter shortcuts type Cyrillic characters (о,
+   л, ш, ч, ь, т, ы, к, й, а, п, в) and do not navigate, pick models or answer permissions, so
+   the console is unusable without switching layout.
+  Shape: Map Russian ЙЦУКЕН letter keys to their Latin QWERTY physical counterparts for
+   non-input shortcut modes (normal, model picker, confirmation popup) without touching text
+   typed in the prompt editor; keep control/alt chords and digits unchanged.
+  Done: Normal-mode navigation/actions, model picker j/k and the new-session y confirmation
+   accept the corresponding Russian layout keys, prompt input still inserts Cyrillic text
+   unchanged, tests cover the mapping, and docs mention it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+
 ## Bugs
 
 ## Next

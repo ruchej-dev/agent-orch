@@ -137,6 +137,9 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `s` — toggle select/copy mode: releases terminal mouse capture so dragging over the log selects
   text and your terminal's copy shortcut works; press `s` again to restore image-path clicks
 - `r` — refresh, `q` — quit
+- Letter shortcuts (`j`/`k`, `i`, `m`, `n`, `x`, `s`, `r`, `q`, permission answers and the
+  picker/confirmation keys) accept both Latin and Russian ЙЦУКЕН keys on the same physical keys;
+  the prompt editor still inserts Cyrillic text as typed
 
 The transcript wraps long agent messages, tool results and command output to the pane width, so
 nothing is cut off at the right edge; scrolling counts the wrapped rows.
