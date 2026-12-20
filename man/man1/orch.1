@@ -306,7 +306,9 @@ Move in the focused list; when the log is focused, scroll it.
 .TP
 .B i / Enter
 Open the prompt input: it wraps and grows with multi-line text.  Enter sends a prompt,
-Shift+Enter, Alt+Enter or Ctrl+J inserts a newline, Ctrl+S sends a steer, Esc cancels.
+Shift+Enter, Alt+Enter or Ctrl+J inserts a newline, Ctrl+S sends a steer, Esc cancels.  A prompt
+sent while the stream is busy is queued until the running turn ends and the banner says so;
+steer with Ctrl+S or abort with x to affect the current turn.
 .TP
 .B x
 Abort the selected stream's turn.

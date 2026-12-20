@@ -20,6 +20,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X4** TUI reports a queued prompt and how to steer or abort
+  Why: Sending a prompt to a busy stream queues it until the running turn ends, but the TUI
+   only clears the error: the owner saw no sign the message was queued rather than delivered,
+   thought the model ignored 'stop', and had to abort.
+  Shape: When the supervisor answers a prompt with outcome queued, show a banner notice that
+   the prompt waits for the turn and name Ctrl+S steer and x abort; show short notices for
+   steered, aborted and idle outcomes; make the input hint say Enter queues while the selected
+   stream is working.
+  Done: Prompt outcome queued shows a notice naming the queued prompt and steer/abort keys,
+   steered/aborted/idle outcomes report themselves, the busy-stream input hint mentions
+   queueing, tests cover the responses and snapshot, and docs mention the outcome feedback.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1`
+
 ## Bugs
 
 ## Next

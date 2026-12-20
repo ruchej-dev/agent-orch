@@ -585,7 +585,36 @@ impl TuiApp {
                 self.mode = Mode::ModelPicker;
                 self.last_error = None;
             }
-            RequestTag::Prompt(_) | RequestTag::Steer(_) | RequestTag::Abort(_) | RequestTag::NewSession(_) => {
+            RequestTag::Prompt(key) => {
+                let outcome = result.get("outcome").and_then(Json::as_str).unwrap_or("started");
+                self.notice = match outcome {
+                    "started" => None,
+                    "queued" => Some(format!(
+                        "stream `{key}` is busy: prompt queued until the turn ends — Ctrl+S steers the running turn, x aborts"
+                    )),
+                    other => Some(format!("prompt {other} for `{key}`")),
+                };
+                self.last_error = None;
+            }
+            RequestTag::Steer(key) => {
+                let outcome = result.get("outcome").and_then(Json::as_str).unwrap_or("steered");
+                self.notice = Some(if outcome == "steered" {
+                    format!("steering delivered to `{key}`")
+                } else {
+                    format!("steer {outcome} for `{key}`")
+                });
+                self.last_error = None;
+            }
+            RequestTag::Abort(key) => {
+                let outcome = result.get("outcome").and_then(Json::as_str).unwrap_or("aborted");
+                self.notice = Some(match outcome {
+                    "idle" => format!("stream `{key}` had no running turn to abort"),
+                    "aborted" => format!("aborted `{key}`"),
+                    other => format!("abort {other} for `{key}`"),
+                });
+                self.last_error = None;
+            }
+            RequestTag::NewSession(_) => {
                 self.last_error = None;
             }
             RequestTag::SetModel => {
@@ -1203,10 +1232,16 @@ impl TuiApp {
                         Span::styled(text, Style::default().fg(self.palette.text)),
                     ]));
                 }
-                lines.push(Line::styled(
-                    "Enter send · Shift+Enter/Ctrl+J newline · Ctrl+S steer · Esc cancel",
-                    Style::default().fg(self.palette.muted),
-                ));
+                let busy = self
+                    .streams
+                    .get(self.selected)
+                    .is_some_and(|view| matches!(view.status, Status::Working | Status::WaitingForPermission));
+                let hint = if busy {
+                    "stream busy · Enter queues prompt · Shift+Enter/Ctrl+J newline · Ctrl+S steers now · Esc cancel"
+                } else {
+                    "Enter send · Shift+Enter/Ctrl+J newline · Ctrl+S steer · Esc cancel"
+                };
+                lines.push(Line::styled(hint, Style::default().fg(self.palette.muted)));
                 lines
             }
             Mode::ModelPicker => {
@@ -2403,6 +2438,49 @@ mod tests {
         let home = snapshot(&app, 80, 16)?;
         assert!(home.contains("1/30") && home.contains("> p/m00"), "Home returns to the first row: {home}");
         assert!(!home.contains("p/m29"), "the window scrolls back up: {home}");
+        Ok(())
+    }
+
+    #[test]
+    fn queued_prompt_outcome_points_at_steer_and_abort() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams = vec![StreamView {
+            key: dev.clone(),
+            workdir: PathBuf::from("/tmp/dev"),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Working,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+        }];
+        assert!(press(&mut app, KeyCode::Char('i')).is_none());
+        let busy = snapshot(&app, 100, 20)?;
+        assert!(busy.contains("Enter queues prompt"), "busy input says Enter queues: {busy}");
+        assert!(busy.contains("Ctrl+S steers now"), "busy input names immediate steering: {busy}");
+        app.apply_response(
+            RequestTag::Prompt(dev.clone()),
+            Ok(Json::object(vec![("outcome", Json::string("queued"))])),
+        );
+        let queued = snapshot(&app, 100, 20)?;
+        assert!(
+            queued.contains("prompt queued until the turn ends")
+                && queued.contains("Ctrl+S steers")
+                && queued.contains("x aborts"),
+            "queued outcome names the wait and interrupt keys: {queued}"
+        );
+        app.apply_response(
+            RequestTag::Steer(dev.clone()),
+            Ok(Json::object(vec![("outcome", Json::string("steered"))])),
+        );
+        assert!(snapshot(&app, 100, 20)?.contains("steering delivered to `dev`"));
+        app.apply_response(RequestTag::Abort(dev.clone()), Ok(Json::object(vec![("outcome", Json::string("idle"))])));
+        assert!(snapshot(&app, 100, 20)?.contains("had no running turn to abort"));
+        app.apply_response(RequestTag::Abort(dev), Ok(Json::object(vec![("outcome", Json::string("aborted"))])));
+        assert!(snapshot(&app, 100, 20)?.contains("aborted `dev`"));
         Ok(())
     }
 
