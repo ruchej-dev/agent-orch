@@ -87,6 +87,7 @@ fn next_agent_event(client: &mut SocketClient, want_kind: &str) -> Result<(Strin
         let current = match &event {
             AgentEvent::Started { .. } => "started",
             AgentEvent::Message { .. } => "message",
+            AgentEvent::Prompt { .. } => "prompt",
             AgentEvent::ToolCall { .. } => "tool_call",
             AgentEvent::ToolResult { .. } => "tool_result",
             AgentEvent::Permission(_) => "permission",
@@ -132,11 +133,14 @@ fn a_client_lists_streams_and_runs_every_command() -> TestResult {
     ]))?;
     assert_eq!(prompt.get("outcome").and_then(Json::as_str), Some("started"));
     assert_eq!(control.calls(&dev).first(), Some(&FakeCall::Prompt("hello".to_owned())));
+    let (_, seq, event) = next_agent_event(&mut client, "prompt")?;
+    assert_eq!(seq, 2, "the person's prompt is logged and pushed");
+    assert_eq!(event, AgentEvent::Prompt { sent_by: "person".to_owned(), text: "hello".to_owned() });
 
     assert!(control.emit(&dev, AgentEvent::Message { text: "hi back".to_owned() }));
     let (stream, seq, event) = next_agent_event(&mut client, "message")?;
     assert_eq!(stream, "dev");
-    assert_eq!(seq, 2);
+    assert_eq!(seq, 3);
     assert_eq!(event, AgentEvent::Message { text: "hi back".to_owned() });
 
     let steer = client.request(Json::object(vec![
@@ -145,6 +149,9 @@ fn a_client_lists_streams_and_runs_every_command() -> TestResult {
         ("text", Json::string("be careful")),
     ]))?;
     assert_eq!(steer.get("outcome").and_then(Json::as_str), Some("steered"));
+    let (_, seq, event) = next_agent_event(&mut client, "prompt")?;
+    assert_eq!(seq, 4, "the steering message is logged and pushed");
+    assert_eq!(event, AgentEvent::Prompt { sent_by: "person".to_owned(), text: "be careful".to_owned() });
     let abort = client
         .request(Json::object(vec![("command", Json::string("abort")), ("stream", Json::string(dev.as_str()))]))?;
     assert_eq!(abort.get("outcome").and_then(Json::as_str), Some("aborted"));
@@ -169,7 +176,7 @@ fn a_client_lists_streams_and_runs_every_command() -> TestResult {
     };
     assert!(control.emit(&dev, AgentEvent::Permission(request.clone())));
     let (_, seq, event) = next_agent_event(&mut client, "permission")?;
-    assert_eq!(seq, 3);
+    assert_eq!(seq, 5);
     assert_eq!(event, AgentEvent::Permission(request));
     let answer = PermissionAnswer { request_id: "r1".to_owned(), choice: "Allow once".to_owned() };
     client.request(Json::object(vec![
@@ -188,7 +195,7 @@ fn a_client_lists_streams_and_runs_every_command() -> TestResult {
     let events = log.get("events").and_then(Json::as_array).ok_or("missing events")?;
     assert_eq!(events.len(), 2);
     let last = events.last().ok_or("missing last event")?;
-    assert_eq!(last.get("seq").and_then(Json::as_i64), Some(3));
+    assert_eq!(last.get("seq").and_then(Json::as_i64), Some(5));
     assert!(last.get("event").is_some());
     Ok(())
 }

@@ -218,6 +218,21 @@ fn a_prompt_during_a_turn_is_queued_and_steer_and_abort_reach_the_running_turn()
     assert_eq!(supervisor.stream(&dev)?.pending_prompts, 1);
     assert_eq!(supervisor.send(&dev, SendCommand::Steer("hurry".to_owned()))?, SendOutcome::Steered);
     assert_eq!(supervisor.send(&dev, SendCommand::Abort)?, SendOutcome::Aborted);
+    let logged_prompts: Vec<AgentEvent> = supervisor
+        .recent_events(&dev, None)?
+        .into_iter()
+        .map(|logged| logged.event)
+        .filter(|event| matches!(event, AgentEvent::Prompt { .. }))
+        .collect();
+    assert_eq!(
+        logged_prompts,
+        vec![
+            AgentEvent::Prompt { sent_by: "person".to_owned(), text: "first".to_owned() },
+            AgentEvent::Prompt { sent_by: "person".to_owned(), text: "second".to_owned() },
+            AgentEvent::Prompt { sent_by: "person".to_owned(), text: "hurry".to_owned() },
+        ],
+        "started, queued and steered messages are logged as they are accepted"
+    );
     assert_eq!(
         control.calls(&dev),
         vec![FakeCall::Prompt("first".to_owned()), FakeCall::Steer("hurry".to_owned()), FakeCall::Abort,]
@@ -240,6 +255,12 @@ fn a_prompt_during_a_turn_is_queued_and_steer_and_abort_reach_the_running_turn()
 
     assert!(control.emit(&dev, AgentEvent::TurnEnded));
     wait_for_status(&events, &dev, Status::Idle)?;
+    let queued_logged = supervisor
+        .recent_events(&dev, None)?
+        .into_iter()
+        .filter(|logged| logged.event == AgentEvent::Prompt { sent_by: "person".to_owned(), text: "second".to_owned() })
+        .count();
+    assert_eq!(queued_logged, 1, "the queued prompt is logged once, not again on delivery");
     assert_eq!(supervisor.send(&dev, SendCommand::Abort)?, SendOutcome::Idle);
     let steer_error =
         supervisor.send(&dev, SendCommand::Steer("late".to_owned())).err().map(|error| error.0).unwrap_or_default();

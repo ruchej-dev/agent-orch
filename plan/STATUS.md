@@ -1,18 +1,18 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=c22740d updated=2026-12-20
+STATE: milestone=M1 phase=A task=X15 state=doing base=f2d211e2dd56f50c4f54c0c47e92d0d25eedd96d updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
 ## Where we are
 
-The bootstrap: the plan gate and its verbs, the `orch-core` vocabulary (stream keys, status, agent
-events, permission requests and answers), the `orch` binary skeleton and the design in `PROJECT.md`.
-No agent is launched yet; the work order starts with the supervisor.
+Orch 0.2.0: the supervisor owns stream state and agents over a Unix socket, the TUI shows the board,
+transcript, permissions and models, pi runs as the first backend, the chief watches through MCP, and
+streams survive a supervisor restart.
 
 ## Next
 
-Nothing is scheduled: the backlog holds no open task.
+X15 is next: Show person and chief prompts in the stream log
 
 ## Index
 

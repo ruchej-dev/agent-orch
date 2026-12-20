@@ -211,6 +211,10 @@ impl Palette {
                 .lines()
                 .map(|part| prefixed("agent: ".to_owned(), self.agent, part.to_owned(), self.text))
                 .collect(),
+            AgentEvent::Prompt { sent_by, text } => {
+                let prefix = if sent_by == "person" { "you: ".to_owned() } else { format!("{sent_by}: ") };
+                text.lines().map(|part| prefixed(prefix.clone(), self.cyan, part.to_owned(), self.text)).collect()
+            }
             AgentEvent::ToolCall { name, summary } => {
                 vec![prefixed(format!("tool call {name}: "), self.tool_call, summary.clone(), self.text)]
             }
@@ -2663,6 +2667,7 @@ fn event_summary(event: &AgentEvent) -> String {
     let raw = match event {
         AgentEvent::Started { detail } => format!("started: {detail}"),
         AgentEvent::Message { text } => format!("message: {text}"),
+        AgentEvent::Prompt { sent_by, text } => format!("{sent_by}: {text}"),
         AgentEvent::ToolCall { name, summary } => format!("tool call {name}: {summary}"),
         AgentEvent::ToolResult { name, ok, summary } => {
             let status = if *ok { "ok" } else { "error" };
@@ -3148,6 +3153,7 @@ mod tests {
                 .is_some_and(|events| events.iter().any(|logged| logged.event == AgentEvent::TurnEnded))
         })?;
         let third = snapshot(&app, 100, 30)?;
+        assert!(third.contains("you: hello"), "transcript shows the person's prompt: {third}");
         assert!(third.contains("agent: hello from agent"), "transcript shows the message: {third}");
 
         // ! runs a terminal command through the supervisor/backend and shows its output.
@@ -3368,6 +3374,13 @@ mod tests {
         assert_eq!(prefix_text(ok_result.first().expect("ok line")).as_deref(), Some("tool result bash ok: "));
         let message = Palette::truecolor().event_lines(&AgentEvent::Message { text: "hello".to_owned() });
         assert_eq!(prefix_fg(message.first().expect("message line")), Some(COLOR_AGENT));
+        let prompt = Palette::truecolor()
+            .event_lines(&AgentEvent::Prompt { sent_by: "person".to_owned(), text: "do it".to_owned() });
+        assert_eq!(prefix_fg(prompt.first().expect("prompt line")), Some(COLOR_CYAN));
+        assert_eq!(prefix_text(prompt.first().expect("prompt line")).as_deref(), Some("you: "));
+        let chief_prompt = Palette::truecolor()
+            .event_lines(&AgentEvent::Prompt { sent_by: "chief".to_owned(), text: "check".to_owned() });
+        assert_eq!(prefix_text(chief_prompt.first().expect("chief prompt line")).as_deref(), Some("chief: "));
         let started = Palette::truecolor().event_lines(&AgentEvent::Started { detail: "pi rpc pid 1".to_owned() });
         let started_line = started.first().expect("started line");
         assert_eq!(prefix_fg(started_line), Some(COLOR_STARTED));

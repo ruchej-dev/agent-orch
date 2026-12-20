@@ -20,7 +20,32 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X15** Show person and chief prompts in the stream log
+  Why: The supervisor logs agent messages, tool calls and terminal commands but never records a
+   prompt or steering message sent to a stream, so the owner's own messages are absent from the
+   transcript and the chief cannot see who asked what.
+  Shape: Add AgentEvent::Prompt { sent_by, text }; the supervisor records, persists and
+   broadcasts a Prompt event when a prompt is accepted (started or queued) or steered, without
+   duplicating queued prompts on delivery; protocol, CLI and TUI render and label it (you: for
+   person, name otherwise); tests cover supervisor log/restore, protocol round trip and
+   transcript.
+  Done: Sent prompts and steers appear in the stream log and survive a supervisor restart, TUI
+   and CLI display them with the sender label, queued prompts appear once, tests and docs are
+   updated.
+  `files: crates/orch-core/src/lib.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
 ## Bugs
+- `[ ]` **X16** Split the permission popup into scrollable text and fixed answer options
+  Why: A long permission question and detail fill the popup and push the options off-screen
+   with no way to scroll, so the owner cannot read the request or see the offered choices.
+  Shape: Split the permission popup into two parts: a scrollable text pane for the wrapped
+   question and detail scrolled with PgUp/PgDn, and a fixed pane with the numbered options and
+   answer keys; keep the scroll position bounded per selected request and reset it when the
+   request changes.
+  Done: Long permission text scrolls inside the upper pane while the options and key hints stay
+   visible, the scroll clamps and resets on request changes, snapshot tests cover a long detail
+   and scrolling, and docs are updated.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Next
 

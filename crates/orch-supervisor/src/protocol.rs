@@ -436,6 +436,11 @@ pub fn agent_event_to_json(event: &AgentEvent) -> Json {
         AgentEvent::Message { text } => {
             Json::object(vec![("type", Json::string("message")), ("text", Json::string(text.clone()))])
         }
+        AgentEvent::Prompt { sent_by, text } => Json::object(vec![
+            ("type", Json::string("prompt")),
+            ("sent_by", Json::string(sent_by.clone())),
+            ("text", Json::string(text.clone())),
+        ]),
         AgentEvent::ToolCall { name, summary } => Json::object(vec![
             ("type", Json::string("tool_call")),
             ("name", Json::string(name.clone())),
@@ -494,6 +499,10 @@ pub fn agent_event_from_json(json: &Json) -> Result<AgentEvent, ProtocolError> {
     match kind {
         "started" => Ok(AgentEvent::Started { detail: required_str(json, "detail")?.to_owned() }),
         "message" => Ok(AgentEvent::Message { text: required_str(json, "text")?.to_owned() }),
+        "prompt" => Ok(AgentEvent::Prompt {
+            sent_by: required_str(json, "sent_by")?.to_owned(),
+            text: required_str(json, "text")?.to_owned(),
+        }),
         "tool_call" => Ok(AgentEvent::ToolCall {
             name: required_str(json, "name")?.to_owned(),
             summary: required_str(json, "summary")?.to_owned(),
@@ -654,6 +663,7 @@ mod tests {
         let events = vec![
             AgentEvent::Started { detail: "pid 1".to_owned() },
             AgentEvent::Message { text: "hi\n".to_owned() },
+            AgentEvent::Prompt { sent_by: "person".to_owned(), text: "do it".to_owned() },
             AgentEvent::ToolCall { name: "read".to_owned(), summary: "a.rs".to_owned() },
             AgentEvent::ToolResult { name: "read".to_owned(), ok: false, summary: "denied".to_owned() },
             AgentEvent::Permission(PermissionRequest {

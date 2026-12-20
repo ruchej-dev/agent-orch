@@ -179,7 +179,11 @@ fn prompt_prints_the_streams_events_in_order_from_another_process() -> TestResul
     assert!(output.status.success(), "prompt failed: {}", String::from_utf8_lossy(&output.stderr));
     let stdout = String::from_utf8(output.stdout)?;
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines, vec!["dev: message: echo: hello world", "dev: turn ended"]);
+    assert_eq!(
+        lines,
+        vec!["dev: prompt from person: hello world", "dev: message: echo: hello world", "dev: turn ended",],
+        "the prompt and the stream's events print in order"
+    );
     Ok(())
 }
 

@@ -238,6 +238,8 @@ pub enum AgentEvent {
     Started { detail: String },
     /// The agent said something to the person or the conversation.
     Message { text: String },
+    /// A client (the person, the chief or the supervisor) sent the stream a prompt or steering message.
+    Prompt { sent_by: String, text: String },
     /// The agent called one tool.
     ToolCall { name: String, summary: String },
     /// A tool call finished.

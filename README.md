@@ -282,8 +282,11 @@ the input box grows with multi-line prompts and the model picker has a search fi
   picker/confirmation keys) accept both Latin and Russian ЙЦУКЕН keys on the same physical keys;
   the prompt editor still inserts Cyrillic text as typed
 
-The transcript wraps long agent messages, tool results and command output to the pane width, so
-nothing is cut off at the right edge; scrolling counts the wrapped rows.
+The transcript wraps long agent messages, tool results, prompts and command output to the pane
+width, so nothing is cut off at the right edge; scrolling counts the wrapped rows. Prompts and
+steering messages sent to a stream are logged with the stream and survive a restart; the person's
+own lines are labeled `you:`, while prompts from the chief or the supervisor carry that sender's
+name.
 
 Stream cards on the left show key, label, status and last activity without repeating the
 provider/model; a horizontal divider separates the `chief` stream from the worker streams, and
@@ -298,7 +301,7 @@ available). `orch status` appends the same `CPU … RAM …` figures.
 Statuses and cards use explicit truecolor RGB colors (working bright yellow, waiting bright red,
 idle/finished bright green, crashed bright magenta, resuming bright cyan, sleeping dim gray) so the palette stays
 vivid regardless of the terminal's ANSI color0-15 theme. Transcript prefixes each have their own
-bright color — `agent:` green, `tool call <name>:` cyan, `tool result <name> ok:` gold, `tool result
+bright color — `agent:` green, `you:` cyan, `tool call <name>:` cyan, `tool result <name> ok:` gold, `tool result
 <name> error:` red, `permission <id>:` orange, `failed:` red, `exited` magenta, `started:` dim —
 with the rest of the line in light text; the permission inbox and model picker are color-coded
 too. When a permission request is

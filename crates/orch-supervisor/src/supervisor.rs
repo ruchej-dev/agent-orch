@@ -1142,6 +1142,7 @@ impl LoopState {
             SendCommand::Abort => String::new(),
         };
         let mut out = Vec::new();
+        let mut logged_for_disk = Vec::new();
         let wake = matches!(&action, SendCommand::Prompt(_))
             && self.streams.get(key).is_some_and(|runtime| runtime.status == Status::Sleeping);
         if wake {
@@ -1169,9 +1170,16 @@ impl LoopState {
                     }
                     Status::Idle => {
                         let session = runtime.session.as_mut().ok_or_else(|| no_session(key))?;
-                        session.prompt(text).map_err(|error| {
+                        session.prompt(text.clone()).map_err(|error| {
                             SupervisorError::new(format!("stream `{key}` refused the prompt: {error}"))
                         })?;
+                        let logged = runtime.record(AgentEvent::Prompt { sent_by: sent_by.to_owned(), text });
+                        out.push(SupervisorEvent::Agent {
+                            key: key.clone(),
+                            seq: logged.seq,
+                            event: logged.event.clone(),
+                        });
+                        logged_for_disk.push(logged);
                         if runtime.set_status(Status::Working) {
                             out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Working });
                         }
@@ -1183,7 +1191,14 @@ impl LoopState {
                                 "stream `{key}` already has {MAX_QUEUED_PROMPTS} queued prompts"
                             )));
                         }
-                        runtime.pending_prompt(text);
+                        runtime.pending_prompt(text.clone());
+                        let logged = runtime.record(AgentEvent::Prompt { sent_by: sent_by.to_owned(), text });
+                        out.push(SupervisorEvent::Agent {
+                            key: key.clone(),
+                            seq: logged.seq,
+                            event: logged.event.clone(),
+                        });
+                        logged_for_disk.push(logged);
                         SendOutcome::Queued
                     }
                 },
@@ -1206,9 +1221,16 @@ impl LoopState {
                     }
                     Status::Working | Status::WaitingForPermission => {
                         let session = runtime.session.as_mut().ok_or_else(|| no_session(key))?;
-                        session.steer(text).map_err(|error| {
+                        session.steer(text.clone()).map_err(|error| {
                             SupervisorError::new(format!("stream `{key}` refused the steering message: {error}"))
                         })?;
+                        let logged = runtime.record(AgentEvent::Prompt { sent_by: sent_by.to_owned(), text });
+                        out.push(SupervisorEvent::Agent {
+                            key: key.clone(),
+                            seq: logged.seq,
+                            event: logged.event.clone(),
+                        });
+                        logged_for_disk.push(logged);
                         SendOutcome::Steered
                     }
                 },
@@ -1236,6 +1258,9 @@ impl LoopState {
         };
         if sent_by != "person" {
             self.journal.record_send(key, action_word, &action_text, sent_by)?;
+        }
+        for logged in &logged_for_disk {
+            self.persist_event(key, logged);
         }
         self.persist_record(key);
         for event in out {
@@ -1459,6 +1484,7 @@ impl LoopState {
                 }
                 AgentEvent::Started { .. }
                 | AgentEvent::Message { .. }
+                | AgentEvent::Prompt { .. }
                 | AgentEvent::ToolCall { .. }
                 | AgentEvent::ToolResult { .. }
                 | AgentEvent::Image { .. }

@@ -602,6 +602,7 @@ fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
     match event {
         AgentEvent::Started { detail } => println!("{key}: started: {detail}"),
         AgentEvent::Message { text } => println!("{key}: message: {text}"),
+        AgentEvent::Prompt { sent_by, text } => println!("{key}: prompt from {sent_by}: {text}"),
         AgentEvent::ToolCall { name, summary } => println!("{key}: tool call {name}: {summary}"),
         AgentEvent::ToolResult { name, ok, summary } => {
             let status = if *ok { "ok" } else { "error" };
