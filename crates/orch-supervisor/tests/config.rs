@@ -1,0 +1,117 @@
+use std::path::PathBuf;
+
+use orch_core::{ModelChoice, StreamKey};
+use orch_supervisor::{StreamSpec, WorkspaceConfig};
+
+#[test]
+fn parses_the_stream_schema_with_an_optional_label_and_provider() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"{
+        "streams": [
+            {
+                "key": "dev",
+                "workdir": "/tmp/dev",
+                "label": "development",
+                "backend": "fake",
+                "model": { "provider": "anthropic", "model": "sonnet" }
+            },
+            {
+                "key": "agent-2",
+                "workdir": "/tmp/agent-2",
+                "backend": "fake",
+                "model": { "model": "local-small" }
+            }
+        ]
+    }"#;
+    let config = WorkspaceConfig::parse(text)?;
+    assert_eq!(config.streams.len(), 2);
+    let first = config.streams.first().ok_or("missing first stream")?;
+    assert_eq!(first.key, StreamKey::new("dev")?);
+    assert_eq!(first.workdir, PathBuf::from("/tmp/dev"));
+    assert_eq!(first.label.as_deref(), Some("development"));
+    assert_eq!(first.backend, "fake");
+    assert_eq!(first.model, ModelChoice { provider: Some("anthropic".to_owned()), model: "sonnet".to_owned() });
+    let second = config.streams.get(1).ok_or("missing second stream")?;
+    assert_eq!(second.label, None);
+    assert_eq!(second.model, ModelChoice { provider: None, model: "local-small".to_owned() });
+    Ok(())
+}
+
+#[test]
+fn the_stream_row_has_no_project_fields() -> Result<(), Box<dyn std::error::Error>> {
+    let config = WorkspaceConfig::parse(
+        r#"{ "streams": [ { "key": "dev", "workdir": "/w", "backend": "fake", "model": { "provider": "p", "model": "m" } } ] }"#,
+    )?;
+    let spec = config.streams.first().ok_or("missing stream")?;
+    let StreamSpec { key: _, workdir: _, label: _, backend: _, model } = spec;
+    let ModelChoice { provider: _, model: _ } = model;
+    Ok(())
+}
+
+#[test]
+fn unknown_fields_are_refused_with_their_name() {
+    let root = r#"{ "streams": [], "project": "orch" }"#;
+    let error = WorkspaceConfig::parse(root).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("project"), "error must name the field: {error}");
+
+    let stream = r#"{ "streams": [ { "key": "dev", "workdir": "/w", "backend": "fake", "model": { "model": "m" }, "task": "A1" } ] }"#;
+    let error = WorkspaceConfig::parse(stream).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("task"), "error must name the field: {error}");
+
+    let model = r#"{ "streams": [ { "key": "dev", "workdir": "/w", "backend": "fake", "model": { "model": "m", "plan": "x" } } ] }"#;
+    let error = WorkspaceConfig::parse(model).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("plan"), "error must name the field: {error}");
+}
+
+#[test]
+fn malformed_or_incomplete_rows_are_refused_with_a_sentence() {
+    let cases = [
+        (r#"{ "streams": "dev" }"#, "`streams` must be an array"),
+        (
+            r#"{ "streams": [ { "key": "Dev", "workdir": "/w", "backend": "fake", "model": { "model": "m" } } ] }"#,
+            "invalid key",
+        ),
+        (
+            r#"{ "streams": [ { "key": "dev", "workdir": "", "backend": "fake", "model": { "model": "m" } } ] }"#,
+            "empty `workdir`",
+        ),
+        (
+            r#"{ "streams": [ { "key": "dev", "workdir": "/w", "backend": "", "model": { "model": "m" } } ] }"#,
+            "empty `backend`",
+        ),
+        (r#"{ "streams": [ { "key": "dev", "workdir": "/w", "backend": "fake", "model": {} } ] }"#, "missing `model`"),
+        (r#"{ "streams": [ { "key": "dev", "workdir": "/w", "backend": "fake" } ] }"#, "missing `model`"),
+        (
+            r#"{ "streams": [ { "key": "dev", "workdir": "/w", "backend": "fake", "model": { "model": "m" } }, { "key": "dev", "workdir": "/x", "backend": "fake", "model": { "model": "m" } } ] }"#,
+            "appears twice",
+        ),
+        (r#"{ "streams": [ ], }"#, "expected a string key"),
+        (r#"{ "streams": [] } trailing"#, "trailing characters"),
+    ];
+    for (text, needle) in cases {
+        let error = WorkspaceConfig::parse(text).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains(needle), "expected `{needle}` in error for {text}, got `{error}`");
+    }
+}
+
+#[test]
+fn duplicate_json_keys_and_control_characters_are_refused() {
+    let duplicate = r#"{ "streams": [], "streams": [] }"#;
+    let error = WorkspaceConfig::parse(duplicate).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("duplicate key"), "got `{error}`");
+
+    let control = "{ \"streams\": [ { \"key\": \"dev\u{01}\", \"workdir\": \"/w\" } ] }";
+    let error = WorkspaceConfig::parse(control).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("control character"), "got `{error}`");
+
+    let bad_escape = r#"{ "streams": "\q" }"#;
+    let error = WorkspaceConfig::parse(bad_escape).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("unknown escape"), "got `{error}`");
+}
+
+#[test]
+fn unicode_escapes_decode_in_strings() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"{ "streams": [ { "key": "dev", "workdir": "/w", "label": "caf\u00e9 \ud83d\ude00", "backend": "fake", "model": { "model": "m" } } ] }"#;
+    let config = WorkspaceConfig::parse(text)?;
+    assert_eq!(config.streams.first().and_then(|spec| spec.label.as_deref()), Some("café 😀"));
+    Ok(())
+}

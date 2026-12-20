@@ -14,6 +14,13 @@ name = "orch-core"
 version = "0.1.0"
 
 [[package]]
+name = "orch-supervisor"
+version = "0.1.0"
+dependencies = [
+ "orch-core",
+]
+
+[[package]]
 name = "state-contract"
 version = "0.1.0"
 

@@ -1,0 +1,13 @@
+[package]
+name = "orch-supervisor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The one owner of agent streams: their config, status, model, events and permission queue"
+
+[dependencies]
+orch-core = { path = "../orch-core" }
+
+[lints]
+workspace = true

@@ -21,7 +21,7 @@ const USAGE: &str = "\
 usage: orch <command>
 
 commands:
-  serve                 run the supervisor that owns the agent streams (task A1)
+  serve                 run the supervisor that owns the agent streams (task A3)
   tui                   open the terminal console against a running supervisor (task B1)
   help                  print this text
 ";

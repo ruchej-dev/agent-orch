@@ -20,7 +20,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[ ]` **A1** A stream record is owned by one supervisor: its config row, status, model and recent events are queryable, and two streams move independently over a fake backend
+- `[~]` **A1** A stream record is owned by one supervisor: its config row, status, model and recent events are queryable, and two streams move independently over a fake backend
   Why: The first promise is one owner for all stream state (ADR 0001). Built against a fake
    backend first, so the state machine is tested before any agent program's wire is involved
    (ADR 0002).

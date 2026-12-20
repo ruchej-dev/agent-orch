@@ -1,0 +1,177 @@
+//! The stream runtime: the one place a stream's status, session handle and event ring live.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+
+use orch_core::{AgentEvent, ModelChoice, PermissionRequest, Status, StreamKey};
+
+use crate::backend::AgentSession;
+use crate::config::StreamSpec;
+
+/// One agent event as the supervisor logged it, with the stream's sequence number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoggedEvent {
+    /// Monotonic per-stream sequence number, starting at 1.
+    pub seq: u64,
+    /// The normalised event the backend reported.
+    pub event: AgentEvent,
+}
+
+/// The bounded recent-event ring of one stream; the newest event is at the back.
+pub(crate) struct EventRing {
+    capacity: usize,
+    items: VecDeque<LoggedEvent>,
+}
+
+impl EventRing {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self { capacity: capacity.max(1), items: VecDeque::new() }
+    }
+
+    pub(crate) fn push(&mut self, event: LoggedEvent) {
+        if self.items.len() >= self.capacity {
+            self.items.pop_front();
+        }
+        self.items.push_back(event);
+    }
+
+    pub(crate) fn recent(&self, limit: Option<usize>) -> Vec<LoggedEvent> {
+        let keep = limit.unwrap_or(self.items.len());
+        let skip = self.items.len().saturating_sub(keep);
+        self.items.iter().skip(skip).cloned().collect()
+    }
+}
+
+/// The record a client sees for one stream: its config row, what it is doing and what waits on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamView {
+    /// The stream's stable key.
+    pub key: StreamKey,
+    /// The directory the stream's agent works in.
+    pub workdir: PathBuf,
+    /// Optional free-text label.
+    pub label: Option<String>,
+    /// The backend that runs the stream's agent.
+    pub backend: String,
+    /// The provider and model the stream currently uses.
+    pub model: ModelChoice,
+    /// What the stream is doing right now.
+    pub status: Status,
+    /// The exit code of the crashed session, when the backend reported one.
+    pub exit_code: Option<i32>,
+    /// How many prompts wait for the running turn to end.
+    pub pending_prompts: usize,
+    /// The permission requests this stream waits on, in arrival order.
+    pub open_permissions: Vec<PermissionRequest>,
+}
+
+/// The live state of one stream owned by the supervisor.
+pub(crate) struct StreamRuntime {
+    pub(crate) spec: StreamSpec,
+    pub(crate) status: Status,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) session: Option<Box<dyn AgentSession>>,
+    pub(crate) events: EventRing,
+    next_seq: u64,
+    pending_prompts: VecDeque<String>,
+    open_permissions: Vec<PermissionRequest>,
+    status_before_wait: Option<Status>,
+}
+
+impl StreamRuntime {
+    pub(crate) fn new(spec: StreamSpec, ring_capacity: usize) -> Self {
+        Self {
+            spec,
+            status: Status::Idle,
+            exit_code: None,
+            session: None,
+            events: EventRing::new(ring_capacity),
+            next_seq: 0,
+            pending_prompts: VecDeque::new(),
+            open_permissions: Vec::new(),
+            status_before_wait: None,
+        }
+    }
+
+    /// Logs one event in the bounded ring and returns it with its sequence number.
+    pub(crate) fn record(&mut self, event: AgentEvent) -> LoggedEvent {
+        self.next_seq = self.next_seq.saturating_add(1);
+        let logged = LoggedEvent { seq: self.next_seq, event };
+        self.events.push(logged.clone());
+        logged
+    }
+
+    /// Changes the status and says whether it actually moved.
+    pub(crate) fn set_status(&mut self, status: Status) -> bool {
+        if self.status == status {
+            return false;
+        }
+        self.status = status;
+        true
+    }
+
+    pub(crate) fn pending_prompt(&mut self, text: String) {
+        self.pending_prompts.push_back(text);
+    }
+
+    pub(crate) fn pending_prompt_count(&self) -> usize {
+        self.pending_prompts.len()
+    }
+
+    pub(crate) fn pop_pending_prompt(&mut self) -> Option<String> {
+        self.pending_prompts.pop_front()
+    }
+
+    pub(crate) fn push_permission(&mut self, request: PermissionRequest) {
+        if self.open_permissions.is_empty() {
+            self.status_before_wait = Some(self.status);
+        }
+        self.open_permissions.push(request);
+    }
+
+    pub(crate) fn open_permissions(&self) -> &[PermissionRequest] {
+        &self.open_permissions
+    }
+
+    pub(crate) fn find_permission(&self, request_id: &str) -> Option<usize> {
+        self.open_permissions.iter().position(|request| request.id == request_id)
+    }
+
+    pub(crate) fn remove_permission(&mut self, index: usize) -> Option<PermissionRequest> {
+        if index >= self.open_permissions.len() {
+            return None;
+        }
+        let request = self.open_permissions.remove(index);
+        Some(request)
+    }
+
+    /// Restores the status the stream had before its first open permission, when the last closes.
+    pub(crate) fn restore_after_permissions(&mut self) -> Status {
+        let restored = self.status_before_wait.take().unwrap_or(Status::Working);
+        self.status = restored;
+        restored
+    }
+
+    pub(crate) fn clear_waiting(&mut self) {
+        self.open_permissions.clear();
+        self.status_before_wait = None;
+    }
+
+    pub(crate) fn clear_pending_prompts(&mut self) {
+        self.pending_prompts.clear();
+    }
+
+    pub(crate) fn view(&self) -> StreamView {
+        StreamView {
+            key: self.spec.key.clone(),
+            workdir: self.spec.workdir.clone(),
+            label: self.spec.label.clone(),
+            backend: self.spec.backend.clone(),
+            model: self.spec.model.clone(),
+            status: self.status,
+            exit_code: self.exit_code,
+            pending_prompts: self.pending_prompts.len(),
+            open_permissions: self.open_permissions.clone(),
+        }
+    }
+}

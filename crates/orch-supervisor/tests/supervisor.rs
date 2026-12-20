@@ -1,0 +1,417 @@
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
+use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
+use orch_supervisor::{
+    SendCommand, SendOutcome, StreamSpec, StreamView, Supervisor, SupervisorConfig, SupervisorError, SupervisorEvent,
+    WorkspaceConfig,
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn key(text: &str) -> Result<StreamKey, Box<dyn std::error::Error>> {
+    Ok(StreamKey::new(text)?)
+}
+
+fn model(name: &str) -> ModelChoice {
+    ModelChoice { provider: Some("test-provider".to_owned()), model: name.to_owned() }
+}
+
+fn spec(key_text: &str, workdir: &str, model_name: &str) -> Result<StreamSpec, Box<dyn std::error::Error>> {
+    Ok(StreamSpec::new(key(key_text)?, workdir, "fake", model(model_name)))
+}
+
+fn setup(config: SupervisorConfig) -> Result<(Supervisor, FakeControl), Box<dyn std::error::Error>> {
+    let supervisor = Supervisor::with_config(config)?;
+    let (backend, control) = FakeBackend::new();
+    supervisor.register_backend("fake", Box::new(backend))?;
+    Ok((supervisor, control))
+}
+
+fn wait_for_status(
+    events: &Receiver<SupervisorEvent>,
+    key: &StreamKey,
+    expected: Status,
+) -> Result<(), SupervisorError> {
+    loop {
+        match events.recv_timeout(Duration::from_secs(2)) {
+            Ok(SupervisorEvent::StatusChanged { key: changed, status }) if &changed == key && status == expected => {
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return Err(SupervisorError::new(format!(
+                    "timed out waiting for stream `{key}` to become {}",
+                    expected.word()
+                )));
+            }
+        }
+    }
+}
+
+fn wait_for_agent_seq(events: &Receiver<SupervisorEvent>, key: &StreamKey, seq: u64) -> Result<(), SupervisorError> {
+    loop {
+        match events.recv_timeout(Duration::from_secs(2)) {
+            Ok(SupervisorEvent::Agent { key: from, seq: got, .. }) if &from == key && got >= seq => return Ok(()),
+            Ok(_) => {}
+            Err(_) => {
+                return Err(SupervisorError::new(format!("timed out waiting for stream `{key}` event {seq}")));
+            }
+        }
+    }
+}
+
+fn permission(id: &str, detail: &str) -> PermissionRequest {
+    PermissionRequest {
+        id: id.to_owned(),
+        title: "Run a command?".to_owned(),
+        detail: detail.to_owned(),
+        options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+    }
+}
+
+#[test]
+fn two_streams_move_independently_through_idle_working_waiting_and_idle() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let events = supervisor.subscribe()?;
+
+    let config = WorkspaceConfig::parse(
+        r#"{ "streams": [
+            { "key": "dev", "workdir": "/tmp/dev", "label": "development", "backend": "fake", "model": { "provider": "p", "model": "m1" } },
+            { "key": "qa", "workdir": "/tmp/qa", "backend": "fake", "model": { "provider": "p", "model": "m2" } }
+        ] }"#,
+    )?;
+    let added = supervisor.add_streams(&config)?;
+    assert_eq!(added.len(), 2);
+    let dev = key("dev")?;
+    let qa = key("qa")?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    wait_for_agent_seq(&events, &qa, 1)?;
+
+    let listed = supervisor.list_streams()?;
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.first().map(|view| &view.key), Some(&dev));
+    assert_eq!(listed.get(1).map(|view| &view.key), Some(&qa));
+    for view in &listed {
+        assert_eq!(view.status, Status::Idle);
+        assert_eq!(view.backend, "fake");
+        assert_eq!(view.exit_code, None);
+        assert_eq!(view.pending_prompts, 0);
+        assert!(view.open_permissions.is_empty());
+    }
+    let dev_view = supervisor.stream(&dev)?;
+    let StreamView {
+        key: _,
+        workdir: _,
+        label: _,
+        backend: _,
+        model: _,
+        status: _,
+        exit_code: _,
+        pending_prompts: _,
+        open_permissions: _,
+    } = dev_view.clone();
+    assert_eq!(dev_view.label.as_deref(), Some("development"));
+    assert_eq!(dev_view.model, ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() });
+    assert_eq!(dev_view.workdir, std::path::PathBuf::from("/tmp/dev"));
+
+    // dev starts working while qa stays idle
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("first".to_owned()))?, SendOutcome::Started);
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Working);
+    assert_eq!(supervisor.stream(&qa)?.status, Status::Idle);
+    assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("first".to_owned())]);
+    assert!(control.calls(&qa).is_empty());
+    wait_for_status(&events, &dev, Status::Working)?;
+
+    // dev blocks on a permission request; qa keeps moving
+    let request = permission("r1", "cargo test");
+    assert!(control.emit(&dev, AgentEvent::Permission(request.clone())));
+    wait_for_status(&events, &dev, Status::WaitingForPermission)?;
+    let dev_waiting = supervisor.stream(&dev)?;
+    assert_eq!(dev_waiting.status, Status::WaitingForPermission);
+    assert_eq!(dev_waiting.open_permissions, vec![request]);
+
+    assert_eq!(supervisor.send(&qa, SendCommand::Prompt("other".to_owned()))?, SendOutcome::Started);
+    assert_eq!(supervisor.stream(&qa)?.status, Status::Working);
+    assert_eq!(control.calls(&qa), vec![FakeCall::Prompt("other".to_owned())]);
+    assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("first".to_owned())]);
+
+    assert!(control.emit(&qa, AgentEvent::TurnEnded));
+    wait_for_status(&events, &qa, Status::Idle)?;
+    assert_eq!(supervisor.stream(&qa)?.status, Status::Idle);
+    assert_eq!(supervisor.stream(&dev)?.status, Status::WaitingForPermission);
+
+    // answering dev returns it to working and unblocks only dev
+    let answer = PermissionAnswer { request_id: "r1".to_owned(), choice: "Allow once".to_owned() };
+    supervisor.answer(&dev, answer.clone())?;
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Working);
+    assert!(supervisor.stream(&dev)?.open_permissions.is_empty());
+    assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("first".to_owned()), FakeCall::Answer(answer)]);
+    assert_eq!(supervisor.stream(&qa)?.status, Status::Idle);
+    wait_for_status(&events, &dev, Status::Working)?;
+
+    assert!(control.emit(&dev, AgentEvent::Message { text: "done".to_owned() }));
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    wait_for_status(&events, &dev, Status::Idle)?;
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Idle);
+    let recent = supervisor.recent_events(&dev, None)?;
+    assert!(
+        recent.iter().any(|logged| logged.event == AgentEvent::Message { text: "done".to_owned() }),
+        "message must be in the recent event ring"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_prompt_during_a_turn_is_queued_and_steer_and_abort_reach_the_running_turn() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("first".to_owned()))?, SendOutcome::Started);
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("second".to_owned()))?, SendOutcome::Queued);
+    assert_eq!(supervisor.stream(&dev)?.pending_prompts, 1);
+    assert_eq!(supervisor.send(&dev, SendCommand::Steer("hurry".to_owned()))?, SendOutcome::Steered);
+    assert_eq!(supervisor.send(&dev, SendCommand::Abort)?, SendOutcome::Aborted);
+    assert_eq!(
+        control.calls(&dev),
+        vec![FakeCall::Prompt("first".to_owned()), FakeCall::Steer("hurry".to_owned()), FakeCall::Abort,]
+    );
+
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    wait_for_status(&events, &dev, Status::Idle)?;
+    wait_for_status(&events, &dev, Status::Working)?;
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Working);
+    assert_eq!(supervisor.stream(&dev)?.pending_prompts, 0);
+    assert_eq!(
+        control.calls(&dev),
+        vec![
+            FakeCall::Prompt("first".to_owned()),
+            FakeCall::Steer("hurry".to_owned()),
+            FakeCall::Abort,
+            FakeCall::Prompt("second".to_owned()),
+        ]
+    );
+
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    wait_for_status(&events, &dev, Status::Idle)?;
+    assert_eq!(supervisor.send(&dev, SendCommand::Abort)?, SendOutcome::Idle);
+    let steer_error =
+        supervisor.send(&dev, SendCommand::Steer("late".to_owned())).err().map(|error| error.0).unwrap_or_default();
+    assert!(steer_error.contains("idle"), "error must name the idle state: {steer_error}");
+    Ok(())
+}
+
+#[test]
+fn a_crashed_session_reports_its_exit_code_and_restarts() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    assert_eq!(control.launches(&dev).len(), 1);
+
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("first".to_owned()))?, SendOutcome::Started);
+    assert!(control.emit(&dev, AgentEvent::Exited { code: Some(17) }));
+    wait_for_status(&events, &dev, Status::Crashed)?;
+    let crashed = supervisor.stream(&dev)?;
+    assert_eq!(crashed.status, Status::Crashed);
+    assert_eq!(crashed.exit_code, Some(17));
+
+    let prompt_error = supervisor
+        .send(&dev, SendCommand::Prompt("while dead".to_owned()))
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(prompt_error.contains("crashed"), "error must name the crash: {prompt_error}");
+    assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("first".to_owned())]);
+
+    let restarted = supervisor.restart(&dev)?;
+    assert_eq!(restarted.status, Status::Idle);
+    assert_eq!(restarted.exit_code, None);
+    assert_eq!(control.launches(&dev).len(), 2);
+    wait_for_status(&events, &dev, Status::Idle)?;
+
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("again".to_owned()))?, SendOutcome::Started);
+    wait_for_status(&events, &dev, Status::Working)?;
+    assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("first".to_owned()), FakeCall::Prompt("again".to_owned())]);
+
+    let not_crashed = supervisor.restart(&dev).err().map(|error| error.0).unwrap_or_default();
+    assert!(not_crashed.contains("not crashed"), "restart of a live stream is refused: {not_crashed}");
+    Ok(())
+}
+
+#[test]
+fn a_failed_launch_is_a_crashed_stream_that_can_restart() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    control.fail_next_launch();
+    let view = supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    assert_eq!(view.status, Status::Crashed);
+    assert_eq!(view.exit_code, None);
+    wait_for_status(&events, &dev, Status::Crashed)?;
+    let recent = supervisor.recent_events(&dev, None)?;
+    assert!(
+        recent.iter().any(|logged| matches!(logged.event, AgentEvent::Failed { .. })),
+        "the launch failure must be logged"
+    );
+    assert!(control.launches(&dev).is_empty());
+
+    let restarted = supervisor.restart(&dev)?;
+    assert_eq!(restarted.status, Status::Idle);
+    assert_eq!(control.launches(&dev).len(), 1);
+    wait_for_status(&events, &dev, Status::Idle)?;
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("hello".to_owned()))?, SendOutcome::Started);
+    assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("hello".to_owned())]);
+    Ok(())
+}
+
+#[test]
+fn an_answer_is_validated_before_it_reaches_the_backend() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    let qa = key("qa")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    supervisor.add_stream(spec("qa", "/tmp/qa", "m2")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    wait_for_agent_seq(&events, &qa, 1)?;
+
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("work".to_owned()))?, SendOutcome::Started);
+    assert!(control.emit(&dev, AgentEvent::Permission(permission("r1", "cargo test"))));
+    wait_for_status(&events, &dev, Status::WaitingForPermission)?;
+
+    let wrong_option = PermissionAnswer { request_id: "r1".to_owned(), choice: "Always".to_owned() };
+    let error = supervisor.answer(&dev, wrong_option).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("Always"), "error names the refused option: {error}");
+
+    let wrong_id = PermissionAnswer { request_id: "r9".to_owned(), choice: "Deny".to_owned() };
+    let error = supervisor.answer(&dev, wrong_id).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("r9"), "error names the unknown request: {error}");
+
+    let wrong_stream = PermissionAnswer { request_id: "r1".to_owned(), choice: "Allow once".to_owned() };
+    let error = supervisor.answer(&qa, wrong_stream).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("no open permission request"), "error names the missing request: {error}");
+
+    assert_eq!(
+        control.calls(&dev),
+        vec![FakeCall::Prompt("work".to_owned())],
+        "no refused answer may reach the backend"
+    );
+    assert_eq!(supervisor.stream(&dev)?.status, Status::WaitingForPermission);
+    assert_eq!(supervisor.stream(&dev)?.open_permissions.len(), 1);
+
+    let good = PermissionAnswer { request_id: "r1".to_owned(), choice: "Allow once".to_owned() };
+    supervisor.answer(&dev, good.clone())?;
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Working);
+    assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("work".to_owned()), FakeCall::Answer(good.clone())]);
+
+    let stale = supervisor.answer(&dev, good).err().map(|error| error.0).unwrap_or_default();
+    assert!(stale.contains("no open permission request"), "a repeated answer is stale: {stale}");
+    assert_eq!(control.calls(&dev).iter().filter(|call| matches!(call, FakeCall::Answer(_))).count(), 1);
+    Ok(())
+}
+
+#[test]
+fn set_model_updates_the_record_the_backend_and_the_next_launch() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    assert_eq!(control.launches(&dev).first().map(|launch| launch.model.clone()), Some(model("m1")));
+
+    let next = ModelChoice { provider: Some("other-provider".to_owned()), model: "m2".to_owned() };
+    supervisor.set_model(&dev, next.clone())?;
+    assert_eq!(supervisor.stream(&dev)?.model, next);
+    assert_eq!(control.calls(&dev), vec![FakeCall::SetModel(next.clone())]);
+    let mut saw_model_changed = false;
+    for _ in 0..8 {
+        match events.recv_timeout(Duration::from_secs(2)) {
+            Ok(SupervisorEvent::ModelChanged { key, model }) if key == dev && model == next => {
+                saw_model_changed = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(saw_model_changed, "subscribers must see the model change");
+
+    assert!(control.emit(&dev, AgentEvent::Exited { code: Some(1) }));
+    wait_for_status(&events, &dev, Status::Crashed)?;
+    supervisor.restart(&dev)?;
+    wait_for_status(&events, &dev, Status::Idle)?;
+    assert_eq!(control.launches(&dev).get(1).map(|launch| launch.model.clone()), Some(next));
+    Ok(())
+}
+
+#[test]
+fn the_event_ring_is_bounded_and_keeps_per_stream_sequence_numbers() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig { event_ring: 3 })?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+
+    assert!(control.emit(&dev, AgentEvent::Message { text: "one".to_owned() }));
+    assert!(control.emit(&dev, AgentEvent::ToolCall { name: "read".to_owned(), summary: "a.rs".to_owned() }));
+    assert!(control.emit(&dev, AgentEvent::ToolResult { name: "read".to_owned(), ok: true, summary: "ok".to_owned() }));
+    assert!(control.emit(&dev, AgentEvent::Message { text: "two".to_owned() }));
+    wait_for_agent_seq(&events, &dev, 5)?;
+
+    let recent = supervisor.recent_events(&dev, None)?;
+    assert_eq!(recent.iter().map(|logged| logged.seq).collect::<Vec<_>>(), vec![3, 4, 5]);
+    assert!(matches!(&recent.first().map(|logged| &logged.event), Some(AgentEvent::ToolCall { .. })));
+    assert_eq!(recent.last().map(|logged| logged.event.clone()), Some(AgentEvent::Message { text: "two".to_owned() }));
+    let last_two = supervisor.recent_events(&dev, Some(2))?;
+    assert_eq!(last_two.iter().map(|logged| logged.seq).collect::<Vec<_>>(), vec![4, 5]);
+    Ok(())
+}
+
+#[test]
+fn unknown_streams_backends_and_duplicates_are_named_errors() -> TestResult {
+    let (supervisor, _control) = setup(SupervisorConfig::default())?;
+    let dev = key("dev")?;
+    let error = supervisor
+        .add_stream(StreamSpec::new(dev.clone(), "/tmp/dev", "missing-backend", model("m")))
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(error.contains("missing-backend") && error.contains("dev"), "error names backend and stream: {error}");
+
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    let error = supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("already exists"), "duplicate stream is refused: {error}");
+
+    let ghost = key("ghost")?;
+    let error = supervisor.stream(&ghost).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("ghost"), "error names the unknown stream: {error}");
+    let error =
+        supervisor.send(&ghost, SendCommand::Prompt("hi".to_owned())).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("ghost"), "error names the unknown stream: {error}");
+    let error = supervisor
+        .register_backend("fake", Box::new(FakeBackend::new().0))
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(error.contains("already registered"), "duplicate backend is refused: {error}");
+    Ok(())
+}
+
+#[test]
+fn dropping_the_supervisor_shuts_every_session_down() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    drop(supervisor);
+    assert!(
+        control.calls(&dev).iter().any(|call| matches!(call, FakeCall::Shutdown)),
+        "dropping the supervisor must shut the session down"
+    );
+    Ok(())
+}
