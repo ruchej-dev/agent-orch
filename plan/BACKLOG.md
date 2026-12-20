@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X1** install script must build as the user and sudo only the install
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X1** install script must build as the user and sudo only the install
   Why: Running scripts/install.sh under sudo builds with root's rustup environment, which has
    no default toolchain, so cargo fails before installing anything.
   Shape: Build the release binary as the invoking user and elevate only the directory/file
@@ -29,13 +34,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: Running ./scripts/install.sh as a user builds with the user's cargo and uses sudo only
    for /usr/local installs; sudo ./scripts/install.sh refuses with a clear sentence; --user
    still needs no privileges; script tests, README, cargo test and cargo xtask plan are green.
-  `files: scripts,README.md`
+  `files: scripts,README.md` — `f9269b3`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **C4** Add an install script for the release binary and man page
   Why: Installing by hand means repeating the release build, copying the binary and remembering
    the man page location.
