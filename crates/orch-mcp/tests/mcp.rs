@@ -152,6 +152,8 @@ fn a_scripted_chief_watches_the_board_and_acts_only_after_confirmation() -> Test
         "notify_owner",
         "send_prompt",
         "new_session",
+        "start_stream",
+        "stop_stream",
         "answer_permission",
     ] {
         assert!(tools.contains(&required), "tool `{required}` is listed: {tools:?}");
@@ -341,4 +343,85 @@ fn a_scripted_chief_watches_the_board_and_acts_only_after_confirmation() -> Test
 
 fn author_label(supervisor: &Supervisor, key: &StreamKey) -> Result<Option<String>, Box<dyn Error>> {
     Ok(supervisor.stream(key)?.label)
+}
+
+#[test]
+fn chief_can_start_and_stop_stream_processes_with_confirmation() -> TestResult {
+    let temp = TempDir::new("control")?;
+    let journal_path = temp.path().join(".orch/journal.jsonl");
+    let chief = StreamKey::new("chief")?;
+    let config = SupervisorConfig {
+        journal: Some(journal_path.clone()),
+        chief: Some(chief.clone()),
+        ..SupervisorConfig::default()
+    };
+    let supervisor = Arc::new(Supervisor::with_config(config)?);
+    let (backend, control) = FakeBackend::new();
+    supervisor.register_backend("fake", Box::new(backend))?;
+    let workspace = WorkspaceConfig::parse(
+        r#"{ "streams": [
+            { "key": "dev", "workdir": "/tmp/dev", "label": "development", "backend": "fake", "model": { "provider": "p", "model": "m1" } },
+            { "key": "chief", "workdir": "/tmp/chief", "label": "chief agent", "backend": "fake", "model": { "provider": "p", "model": "m2" } }
+        ] }"#,
+    )?;
+    supervisor.add_streams(&workspace)?;
+    let dev = StreamKey::new("dev")?;
+    wait_for(|| supervisor.stream(&dev).is_ok_and(|view| view.status == Status::Sleeping), "dev sleeping")?;
+    wait_for(|| supervisor.stream(&chief).is_ok_and(|view| view.status == Status::Idle), "chief idle")?;
+    assert!(control.launches(&dev).is_empty(), "dev has no process while sleeping");
+    assert_eq!(control.launches(&chief).len(), 1, "the chief starts immediately");
+
+    let server = SocketServer::start(temp.path().join("orch.sock"), Arc::clone(&supervisor))?;
+    let mut mcp = McpServer::new(server.path(), DEFAULT_ACTOR);
+    let (refused, is_error) = tool_call(
+        &mut mcp,
+        "start_stream",
+        Json::object(vec![("stream", Json::string("dev")), ("confirmed", Json::Bool(false))]),
+    )?;
+    assert!(is_error && refused.contains("confirmation"), "unconfirmed start_stream is refused: {refused}");
+    assert!(control.launches(&dev).is_empty());
+
+    let (started, is_error) = tool_call(
+        &mut mcp,
+        "start_stream",
+        Json::object(vec![("stream", Json::string("dev")), ("confirmed", Json::Bool(true))]),
+    )?;
+    assert!(!is_error, "confirmed start_stream passes: {started}");
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Idle);
+    assert_eq!(control.launches(&dev).len(), 1);
+    let records = journal_records(&journal_path)?;
+    let start_record = records.last().ok_or("missing start_stream journal record")?;
+    assert_eq!(start_record.get("action").and_then(Json::as_str), Some("start_stream"));
+    assert_eq!(start_record.get("sent_by").and_then(Json::as_str), Some(DEFAULT_ACTOR));
+
+    let (refused, is_error) = tool_call(
+        &mut mcp,
+        "stop_stream",
+        Json::object(vec![("stream", Json::string("dev")), ("confirmed", Json::Bool(false))]),
+    )?;
+    assert!(is_error && refused.contains("confirmation"), "unconfirmed stop_stream is refused: {refused}");
+    let (stopped, is_error) = tool_call(
+        &mut mcp,
+        "stop_stream",
+        Json::object(vec![("stream", Json::string("dev")), ("confirmed", Json::Bool(true))]),
+    )?;
+    assert!(!is_error, "confirmed stop_stream passes: {stopped}");
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Sleeping);
+    assert!(control.calls(&dev).iter().any(|call| matches!(call, FakeCall::Shutdown)));
+    let records = journal_records(&journal_path)?;
+    let stop_record = records.last().ok_or("missing stop_stream journal record")?;
+    assert_eq!(stop_record.get("action").and_then(Json::as_str), Some("stop_stream"));
+    assert_eq!(stop_record.get("sent_by").and_then(Json::as_str), Some(DEFAULT_ACTOR));
+
+    let (chief_error, is_error) = tool_call(
+        &mut mcp,
+        "stop_stream",
+        Json::object(vec![("stream", Json::string("chief")), ("confirmed", Json::Bool(true))]),
+    )?;
+    assert!(
+        is_error && chief_error.contains("chief stream always stays running"),
+        "chief stop is refused: {chief_error}"
+    );
+    assert_eq!(supervisor.stream(&chief)?.status, Status::Idle);
+    Ok(())
 }

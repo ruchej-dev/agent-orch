@@ -46,6 +46,7 @@ const COLOR_WORKING: Color = Color::Rgb(255, 200, 55);
 const COLOR_WAITING: Color = Color::Rgb(255, 80, 90);
 const COLOR_CRASHED: Color = Color::Rgb(255, 85, 225);
 const COLOR_RESUMING: Color = Color::Rgb(80, 210, 255);
+const COLOR_SLEEPING: Color = Color::Rgb(125, 128, 124);
 const COLOR_CYAN: Color = Color::Rgb(90, 205, 255);
 const COLOR_MODEL: Color = Color::Rgb(110, 200, 255);
 const COLOR_YELLOW: Color = Color::Rgb(255, 210, 65);
@@ -81,6 +82,8 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand { name: "new", args: "", description: "Start a fresh session for the selected stream" },
     SlashCommand { name: "abort", args: "", description: "Abort the selected stream's running turn" },
+    SlashCommand { name: "wake", args: "", description: "Start the selected sleeping stream's agent process" },
+    SlashCommand { name: "sleep", args: "", description: "Stop the selected stream's agent process" },
     SlashCommand { name: "select", args: "", description: "Toggle terminal select/copy mode" },
     SlashCommand { name: "refresh", args: "", description: "Reload streams, permissions and the selected log" },
     SlashCommand { name: "help", args: "", description: "Show console and input keys" },
@@ -98,6 +101,7 @@ struct Palette {
     waiting: Color,
     crashed: Color,
     resuming: Color,
+    sleeping: Color,
     cyan: Color,
     model: Color,
     yellow: Color,
@@ -128,6 +132,7 @@ impl Palette {
             waiting: COLOR_WAITING,
             crashed: COLOR_CRASHED,
             resuming: COLOR_RESUMING,
+            sleeping: COLOR_SLEEPING,
             cyan: COLOR_CYAN,
             model: COLOR_MODEL,
             yellow: COLOR_YELLOW,
@@ -158,6 +163,7 @@ impl Palette {
             waiting: Color::Red,
             crashed: Color::Magenta,
             resuming: Color::Cyan,
+            sleeping: Color::DarkGray,
             cyan: Color::Cyan,
             model: Color::Cyan,
             yellow: Color::Yellow,
@@ -184,6 +190,7 @@ impl Palette {
             Status::WaitingForPermission => self.waiting,
             Status::Crashed => self.crashed,
             Status::Resuming => self.resuming,
+            Status::Sleeping => self.sleeping,
         }
     }
 
@@ -726,6 +733,8 @@ pub enum RequestTag {
     Steer(StreamKey),
     Abort(StreamKey),
     RunCommand(StreamKey),
+    StartStream(StreamKey),
+    StopStream(StreamKey),
     NewSession(StreamKey),
     SetModel,
     Answer { stream: StreamKey, request_id: String },
@@ -933,7 +942,9 @@ impl TuiApp {
                 if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
                     view.usage = UsageSummary::default();
                     view.open_permissions.clear();
-                    view.status = Status::Idle;
+                    if view.status != Status::Sleeping {
+                        view.status = Status::Idle;
+                    }
                 }
                 if self.selected_key().as_ref() == Some(&key) {
                     self.scroll = 0;
@@ -1088,6 +1099,9 @@ impl TuiApp {
                 self.last_error = None;
             }
             RequestTag::RunCommand(_) => {
+                self.last_error = None;
+            }
+            RequestTag::StartStream(_) | RequestTag::StopStream(_) => {
                 self.last_error = None;
             }
             RequestTag::NewSession(_) => {
@@ -1261,6 +1275,8 @@ impl TuiApp {
                     return None;
                 }
                 "abort" => return self.abort_action(),
+                "wake" => return self.start_stream_action(),
+                "sleep" => return self.stop_stream_action(),
                 "select" => {
                     self.select_mode = !self.select_mode;
                     return None;
@@ -1271,7 +1287,7 @@ impl TuiApp {
                 }
                 "help" => {
                     self.notice = Some(
-                        "/model [provider/model] · /new · /abort · /select · /refresh · /help · /quit · !command runs in the stream workdir · !!command keeps output out of the model context"
+                        "/model [provider/model] · /new · /abort · /wake · /sleep · /select · /refresh · /help · /quit · !command runs in the stream workdir · !!command keeps output out of the model context"
                             .to_owned(),
                     );
                     return None;
@@ -1655,6 +1671,8 @@ impl TuiApp {
                 None
             }
             KeyCode::Char('x') => self.abort_action(),
+            KeyCode::Char('w') => self.start_stream_action(),
+            KeyCode::Char('z') => self.stop_stream_action(),
             KeyCode::Char('m') => self.model_list_action(),
             KeyCode::Char('a') => self.answer_shortcut('a'),
             KeyCode::Char('f') => self.answer_shortcut('f'),
@@ -1737,6 +1755,32 @@ impl TuiApp {
         };
         let command = Json::object(vec![("command", Json::string("abort")), ("stream", Json::string(key.as_str()))]);
         Some(Action::Request { tag: RequestTag::Abort(key), command })
+    }
+
+    fn start_stream_action(&mut self) -> Option<Action> {
+        let key = match self.selected_key() {
+            Some(key) => key,
+            None => {
+                self.last_error = Some("no stream is selected".to_owned());
+                return None;
+            }
+        };
+        let command =
+            Json::object(vec![("command", Json::string("start_stream")), ("stream", Json::string(key.as_str()))]);
+        Some(Action::Request { tag: RequestTag::StartStream(key), command })
+    }
+
+    fn stop_stream_action(&mut self) -> Option<Action> {
+        let key = match self.selected_key() {
+            Some(key) => key,
+            None => {
+                self.last_error = Some("no stream is selected".to_owned());
+                return None;
+            }
+        };
+        let command =
+            Json::object(vec![("command", Json::string("stop_stream")), ("stream", Json::string(key.as_str()))]);
+        Some(Action::Request { tag: RequestTag::StopStream(key), command })
     }
 
     fn model_list_action(&mut self) -> Option<Action> {
@@ -2075,7 +2119,7 @@ impl TuiApp {
                 let hint = if self.select_mode {
                     "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
                 } else {
-                    "Tab focus · j/k move/scroll · i prompt · x abort · m models · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
+                    "Tab focus · j/k move/scroll · i prompt · x abort · w wake · z sleep · m models · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
                 };
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
@@ -2610,6 +2654,7 @@ fn status_from_word(word: &str) -> Option<Status> {
         "waiting" => Some(Status::WaitingForPermission),
         "crashed" => Some(Status::Crashed),
         "resuming" => Some(Status::Resuming),
+        "sleeping" => Some(Status::Sleeping),
         _ => None,
     }
 }
@@ -3290,7 +3335,8 @@ mod tests {
         assert_eq!(Palette::truecolor().status_color(Status::WaitingForPermission), COLOR_WAITING);
         assert_eq!(Palette::truecolor().status_color(Status::Crashed), COLOR_CRASHED);
         assert_eq!(Palette::truecolor().status_color(Status::Resuming), COLOR_RESUMING);
-        for color in [COLOR_IDLE, COLOR_WORKING, COLOR_WAITING, COLOR_CRASHED, COLOR_RESUMING] {
+        assert_eq!(Palette::truecolor().status_color(Status::Sleeping), COLOR_SLEEPING);
+        for color in [COLOR_IDLE, COLOR_WORKING, COLOR_WAITING, COLOR_CRASHED, COLOR_RESUMING, COLOR_SLEEPING] {
             assert!(matches!(color, Color::Rgb(..)), "status colors are explicit RGB, not the theme palette");
         }
         assert_eq!(pane_title(true, "Streams"), "* Streams");
@@ -3343,6 +3389,7 @@ mod tests {
         assert_eq!(system.status_color(Status::Idle), Color::Green);
         assert_eq!(system.status_color(Status::Working), Color::Yellow);
         assert_eq!(system.status_color(Status::WaitingForPermission), Color::Red);
+        assert_eq!(system.status_color(Status::Sleeping), Color::DarkGray);
         assert_eq!(system.tool_call, Color::Cyan);
         assert_eq!(system.tool_ok, Color::Yellow);
         assert_eq!(system.tool_err, Color::Red);
@@ -3998,6 +4045,60 @@ mod tests {
         ]));
         let cleared = snapshot(&app, 110, 20)?;
         assert!(!cleared.contains("RAM"), "a null resources event clears the resource segment: {cleared}");
+        Ok(())
+    }
+
+    #[test]
+    fn sleeping_stream_is_gray_and_wake_sleep_keys_work() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams = vec![StreamView {
+            key: dev,
+            workdir: PathBuf::from("/tmp/dev"),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Sleeping,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+            resources: None,
+        }];
+        assert_eq!(app.palette.status_color(Status::Sleeping), COLOR_SLEEPING);
+        assert_ne!(COLOR_SLEEPING, COLOR_IDLE, "sleeping is gray, not the idle green");
+        let snap = snapshot(&app, 100, 20)?;
+        assert!(snap.contains("sleeping"), "the card says the stream is sleeping: {snap}");
+        let action = press(&mut app, KeyCode::Char('w')).ok_or("w wakes the selected stream")?;
+        match action {
+            Action::Request { tag: RequestTag::StartStream(_), command } => {
+                assert_eq!(command.get("command").and_then(Json::as_str), Some("start_stream"));
+                assert_eq!(command.get("stream").and_then(Json::as_str), Some("dev"));
+            }
+            other => return Err(format!("expected start_stream, got {other:?}").into()),
+        }
+        let action = press(&mut app, KeyCode::Char('z')).ok_or("z sleeps the selected stream")?;
+        assert!(matches!(action, Action::Request { tag: RequestTag::StopStream(_), .. }));
+        let action = press(&mut app, KeyCode::Char('ц')).ok_or("Russian ц wakes like w")?;
+        assert!(matches!(action, Action::Request { tag: RequestTag::StartStream(_), .. }));
+        let action = press(&mut app, KeyCode::Char('я')).ok_or("Russian я sleeps like z")?;
+        assert!(matches!(action, Action::Request { tag: RequestTag::StopStream(_), .. }));
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/wake");
+        let action = press(&mut app, KeyCode::Enter).ok_or("/wake starts the stream")?;
+        assert!(matches!(action, Action::Request { tag: RequestTag::StartStream(_), .. }));
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/sleep");
+        let action = press(&mut app, KeyCode::Enter).ok_or("/sleep stops the stream")?;
+        assert!(matches!(action, Action::Request { tag: RequestTag::StopStream(_), .. }));
+        app.apply_event(&Json::object(vec![("kind", Json::string("session_reset")), ("stream", Json::string("dev"))]));
+        assert_eq!(app.streams.first().map(|view| view.status), Some(Status::Sleeping));
+        app.apply_event(&Json::object(vec![
+            ("kind", Json::string("status")),
+            ("stream", Json::string("dev")),
+            ("status", Json::string("sleeping")),
+        ]));
+        assert_eq!(app.streams.first().map(|view| view.status), Some(Status::Sleeping));
         Ok(())
     }
 

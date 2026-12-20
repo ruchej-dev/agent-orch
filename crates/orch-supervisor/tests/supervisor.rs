@@ -563,7 +563,10 @@ fn only_the_chief_stream_receives_the_supervisor_tool_server() -> TestResult {
     let chief_launch = control.launches(&chief).into_iter().next().ok_or("chief did not launch")?;
     assert_eq!(chief_launch.tool_server, Some(server), "chief gets the supervisor tool server");
     assert_eq!(chief_launch.instructions.as_deref(), Some("You are the chief."), "chief gets its role prompt");
-    let dev_launch = control.launches(&dev).into_iter().next().ok_or("dev did not launch")?;
+    assert!(control.launches(&dev).is_empty(), "a non-chief stream starts sleeping without launching");
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Sleeping);
+    supervisor.start_stream(&dev)?;
+    let dev_launch = control.launches(&dev).into_iter().next().ok_or("dev did not launch after start")?;
     assert_eq!(dev_launch.tool_server, None, "ordinary streams do not get the tool server");
     assert_eq!(dev_launch.instructions, None, "ordinary streams do not get the chief prompt");
     Ok(())
@@ -629,7 +632,6 @@ fn the_supervisor_wakes_the_chief_on_worker_turn_end_permission_and_crash() -> T
         ] }"#,
     )?;
     supervisor.add_streams(&workspace)?;
-    wait_for_agent_seq(&events, &dev, 1)?;
     wait_for_agent_seq(&events, &chief, 1)?;
     assert!(prompts(&control, &chief).is_empty(), "launching streams does not wake the chief");
 
@@ -692,7 +694,6 @@ fn a_turn_that_starts_a_queued_prompt_does_not_wake_the_chief() -> TestResult {
     let events = supervisor.subscribe()?;
     supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
     supervisor.add_stream(spec("chief", "/tmp/chief", "m2")?)?;
-    wait_for_agent_seq(&events, &dev, 1)?;
     wait_for_agent_seq(&events, &chief, 1)?;
 
     assert_eq!(supervisor.send(&dev, SendCommand::Prompt("first".to_owned()))?, SendOutcome::Started);
@@ -719,8 +720,6 @@ fn wakes_queued_while_the_chief_is_busy_are_coalesced_into_one_prompt() -> TestR
     supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
     supervisor.add_stream(spec("qa", "/tmp/qa", "m2")?)?;
     supervisor.add_stream(spec("chief", "/tmp/chief", "m3")?)?;
-    wait_for_agent_seq(&events, &dev, 1)?;
-    wait_for_agent_seq(&events, &qa, 1)?;
     wait_for_agent_seq(&events, &chief, 1)?;
 
     assert_eq!(supervisor.send(&chief, SendCommand::Prompt("owner question".to_owned()))?, SendOutcome::Started);
@@ -787,5 +786,96 @@ fn samples_and_pushes_process_resources() -> TestResult {
     }
     assert!(memory_seen, "the resources event carries the process memory");
     assert!(cpu_seen, "a later sample carries the CPU percentage");
+    Ok(())
+}
+
+#[test]
+fn non_chief_streams_sleep_until_woken_and_manual_stop_keeps_resume_token() -> TestResult {
+    let chief = key("chief")?;
+    let dev = key("dev")?;
+    let (supervisor, control) = setup(SupervisorConfig { chief: Some(chief.clone()), ..SupervisorConfig::default() })?;
+    control.enable_resume();
+    let events = supervisor.subscribe()?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    supervisor.add_stream(spec("chief", "/tmp/chief", "m2")?)?;
+    wait_for_agent_seq(&events, &chief, 1)?;
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Sleeping);
+    assert!(control.launches(&dev).is_empty(), "a non-chief stream starts without a process");
+
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("hello".to_owned()))?, SendOutcome::Started);
+    assert_eq!(control.launches(&dev).len(), 1, "the first prompt wakes the stream");
+    assert_eq!(control.calls(&dev).first(), Some(&FakeCall::Prompt("hello".to_owned())));
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    wait_for_status(&events, &dev, Status::Idle)?;
+
+    let stopped = supervisor.stop_stream(&dev)?;
+    assert_eq!(stopped.status, Status::Sleeping);
+    assert!(control.calls(&dev).iter().any(|call| matches!(call, FakeCall::Shutdown)), "stop shuts the session down");
+    let error = supervisor.stop_stream(&dev).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("already sleeping"), "stopping a sleeping stream is refused: {error}");
+
+    let started = supervisor.start_stream_by(&dev, "chief-agent")?;
+    assert_eq!(started.status, Status::Idle);
+    let launches = control.launches(&dev);
+    assert_eq!(launches.len(), 2);
+    assert_eq!(
+        launches.get(1).and_then(|launch| launch.resume.clone()).as_deref(),
+        Some("fake:dev"),
+        "starting a stopped stream resumes its session"
+    );
+    let error = supervisor.start_stream(&dev).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("already running"), "starting a running stream is refused: {error}");
+
+    let error = supervisor.stop_stream(&chief).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("chief stream always stays running"), "the chief cannot be stopped: {error}");
+    assert_ne!(supervisor.stream(&chief)?.status, Status::Sleeping, "the chief never sleeps");
+
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("work".to_owned()))?, SendOutcome::Started);
+    let error = supervisor.stop_stream(&dev).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("busy"), "a working stream cannot be stopped: {error}");
+    assert_eq!(supervisor.send(&dev, SendCommand::Abort)?, SendOutcome::Aborted);
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    wait_for_status(&events, &dev, Status::Idle)?;
+    let launches_before_command = control.launches(&dev).len();
+    let stopped_for_command = supervisor.stop_stream(&dev)?;
+    assert_eq!(stopped_for_command.status, Status::Sleeping);
+    supervisor.run_command(&dev, "echo hi".to_owned(), false)?;
+    assert_eq!(control.launches(&dev).len(), launches_before_command + 1, "a terminal command wakes the stream");
+    assert!(control.calls(&dev).iter().any(|call| {
+        matches!(call, FakeCall::RunCommand { command, exclude_from_context } if command == "echo hi" && !exclude_from_context)
+    }));
+    Ok(())
+}
+
+#[test]
+fn idle_non_chief_streams_sleep_after_the_timeout_while_the_chief_stays() -> TestResult {
+    let chief = key("chief")?;
+    let dev = key("dev")?;
+    let config = SupervisorConfig {
+        chief: Some(chief.clone()),
+        resource_sample_interval: Duration::from_millis(20),
+        stream_idle_sleep: Duration::from_millis(80),
+        ..SupervisorConfig::default()
+    };
+    let (supervisor, control) = setup(config)?;
+    let events = supervisor.subscribe()?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    supervisor.add_stream(spec("chief", "/tmp/chief", "m2")?)?;
+    wait_for_agent_seq(&events, &chief, 1)?;
+    supervisor.start_stream(&dev)?;
+    wait_for_status(&events, &dev, Status::Idle)?;
+    let mut slept = false;
+    for _ in 0..200 {
+        if supervisor.stream(&dev)?.status == Status::Sleeping {
+            slept = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(slept, "the idle non-chief stream falls asleep after the timeout");
+    assert!(control.calls(&dev).iter().any(|call| matches!(call, FakeCall::Shutdown)), "sleep stops the process");
+    assert_eq!(supervisor.stream(&chief)?.status, Status::Idle, "the chief stays awake");
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("wake".to_owned()))?, SendOutcome::Started);
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Working, "a prompt wakes a sleeping stream");
     Ok(())
 }

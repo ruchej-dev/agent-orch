@@ -361,6 +361,25 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             supervisor.run_command(&key, command, exclude_from_context).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(Json::object(vec![("outcome", Json::string("started"))])))
         }
+        "start_stream" | "stop_stream" => {
+            let key = request_stream(request)?;
+            let sent_by = match request.get("sent_by") {
+                None | Some(Json::Null) => "person".to_owned(),
+                Some(Json::String(text)) => text.clone(),
+                Some(other) => {
+                    return Err(format!("`sent_by` must be a string or null, found {}", other.kind()));
+                }
+            };
+            if sent_by.trim().is_empty() {
+                return Err("`sent_by` must not be empty".to_owned());
+            }
+            if command == "start_stream" {
+                supervisor.start_stream_by(&key, sent_by).map_err(|error| error.0)?;
+            } else {
+                supervisor.stop_stream_by(&key, sent_by).map_err(|error| error.0)?;
+            }
+            Ok(Dispatch::Reply(Json::object(Vec::new())))
+        }
         "new_session" => {
             let key = request_stream(request)?;
             let sent_by = match request.get("sent_by") {

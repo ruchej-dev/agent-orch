@@ -2,9 +2,9 @@
 //!
 //! Every tool maps one-to-one to a supervisor socket command; the chief agent has no path into a
 //! stream except this JSON-RPC stdio server and that socket. The read-only tools (`list_streams`,
-//! `list_permissions`, `get_stream_status`, `get_stream_log`) run freely, while `send_prompt` and
-//! `answer_permission` are refused until the caller passes `confirmed: true`. Actions sent are
-//! journaled under the chief agent's name.
+//! `list_permissions`, `get_stream_status`, `get_stream_log`) run freely, while `send_prompt`,
+//! `new_session`, `answer_permission`, `start_stream` and `stop_stream` are refused until the
+//! caller passes `confirmed: true`. Actions sent are journaled under the chief agent's name.
 
 #![forbid(unsafe_code)]
 #![deny(
@@ -116,6 +116,8 @@ impl McpServer {
             "get_last_message" => self.tool_last_message(&arguments),
             "send_prompt" => self.tool_send_prompt(&arguments),
             "new_session" => self.tool_new_session(&arguments),
+            "start_stream" => self.tool_stream_control("start_stream", &arguments),
+            "stop_stream" => self.tool_stream_control("stop_stream", &arguments),
             "answer_permission" => self.tool_answer_permission(&arguments),
             "notify_owner" => self.tool_notify_owner(&arguments),
             other => Err(format!("unknown tool `{other}`")),
@@ -157,6 +159,22 @@ impl McpServer {
         }
         let result = self.call_socket(Json::object(vec![
             ("command", Json::string("new_session")),
+            ("stream", Json::string(stream)),
+            ("sent_by", Json::string(self.actor.clone())),
+        ]))?;
+        Ok(result.to_json_string())
+    }
+
+    fn tool_stream_control(&mut self, command: &str, arguments: &Json) -> Result<String, String> {
+        let stream = required_string(arguments, "stream")?;
+        let confirmed = arguments.get("confirmed").and_then(Json::as_bool).unwrap_or(false);
+        if !confirmed {
+            return Err(format!(
+                "{command} for stream `{stream}` is refused without confirmation; pass `confirmed: true`"
+            ));
+        }
+        let result = self.call_socket(Json::object(vec![
+            ("command", Json::string(command)),
             ("stream", Json::string(stream)),
             ("sent_by", Json::string(self.actor.clone())),
         ]))?;
@@ -412,6 +430,46 @@ fn tool_list() -> Json {
                 "description",
                 Json::string(
                     "Start a fresh agent session for an idle stream (like pi /new), resetting its context, usage and transcript log. Requires confirmed: true and is journaled under the caller's name.",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema(
+                    vec![
+                        ("stream", string_property()),
+                        ("confirmed", Json::object(vec![("type", Json::string("boolean"))])),
+                    ],
+                    &["stream", "confirmed"],
+                    false,
+                ),
+            ),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("start_stream")),
+            (
+                "description",
+                Json::string(
+                    "Start a sleeping stream's agent process. Requires confirmed: true and is journaled under the caller's name.",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema(
+                    vec![
+                        ("stream", string_property()),
+                        ("confirmed", Json::object(vec![("type", Json::string("boolean"))])),
+                    ],
+                    &["stream", "confirmed"],
+                    false,
+                ),
+            ),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("stop_stream")),
+            (
+                "description",
+                Json::string(
+                    "Stop an idle non-chief stream's agent process (the chief always runs); the session resumes on the next start. Requires confirmed: true and is journaled under the caller's name.",
                 ),
             ),
             (

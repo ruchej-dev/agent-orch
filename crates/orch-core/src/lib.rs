@@ -77,6 +77,8 @@ pub enum Status {
     Crashed,
     /// The supervisor restored the stream from disk and is waiting for the relaunched agent's first event.
     Resuming,
+    /// The stream has no agent process; its next prompt or command starts one (and resumes the session).
+    Sleeping,
 }
 
 impl Status {
@@ -88,6 +90,7 @@ impl Status {
             Self::WaitingForPermission => "waiting",
             Self::Crashed => "crashed",
             Self::Resuming => "resuming",
+            Self::Sleeping => "sleeping",
         }
     }
 }

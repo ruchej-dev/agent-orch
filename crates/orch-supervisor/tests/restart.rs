@@ -349,3 +349,43 @@ fn the_snapshot_state_works_with_the_socket_and_workspace_config() -> TestResult
     assert!(control.calls(&dev).is_empty());
     Ok(())
 }
+
+#[test]
+fn non_chief_streams_restore_sleeping_while_the_chief_restores_running() -> TestResult {
+    let temp = TempRoot::new("sleep-restore")?;
+    let state_dir = temp.path().join(".orch");
+    let chief = key("chief")?;
+    let dev = key("dev")?;
+    let config = SupervisorConfig {
+        state_dir: Some(state_dir.clone()),
+        chief: Some(chief.clone()),
+        ..SupervisorConfig::default()
+    };
+    let dev_dir = temp.path().join("dev");
+    let chief_dir = temp.path().join("chief");
+    std::fs::create_dir_all(&dev_dir)?;
+    std::fs::create_dir_all(&chief_dir)?;
+    let first = Supervisor::with_config(config.clone())?;
+    let (first_backend, first_control) = FakeBackend::new();
+    first.register_backend("fake", Box::new(first_backend))?;
+    first.add_stream(StreamSpec::new(dev.clone(), &dev_dir, "fake", model("p", "m1")))?;
+    first.add_stream(StreamSpec::new(chief.clone(), &chief_dir, "fake", model("p", "m2")))?;
+    wait_status(&first, &chief, Status::Idle)?;
+    assert_eq!(first.stream(&dev)?.status, Status::Sleeping);
+    assert!(first_control.launches(&dev).is_empty(), "dev starts without a process");
+    assert_eq!(first_control.launches(&chief).len(), 1, "the chief launches immediately");
+    drop(first);
+
+    let second = Supervisor::with_config(config)?;
+    assert_eq!(second.stream(&dev)?.status, Status::Sleeping, "the restored non-chief stream stays sleeping");
+    assert_eq!(second.stream(&chief)?.status, Status::Resuming, "the restored chief resumes");
+    let (backend, control) = FakeBackend::new();
+    control.enable_resume();
+    second.register_backend("fake", Box::new(backend))?;
+    wait_status(&second, &chief, Status::Idle)?;
+    assert!(control.launches(&dev).is_empty(), "registering the backend does not wake sleeping streams");
+    assert_eq!(control.launches(&chief).len(), 1, "only the chief relaunches on restore");
+    assert_eq!(second.send(&dev, SendCommand::Prompt("wake".to_owned()))?, SendOutcome::Started);
+    assert_eq!(control.launches(&dev).len(), 1, "the first prompt wakes the restored sleeping stream");
+    Ok(())
+}

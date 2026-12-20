@@ -20,6 +20,24 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **X13** Let non-chief streams sleep lazily, wake on demand and stop when idle
+  Why: The supervisor starts a pi process for every configured stream at serve start and keeps
+   every idle process alive, so unused streams waste memory and there is no way to stop or
+   start a stream process deliberately.
+  Shape: Add Status::Sleeping for streams without a process: the chief stream always runs while
+   other streams start sleeping (dim gray in the TUI); a prompt or terminal command wakes a
+   sleeping stream lazily, manual start/stop keys and slash commands and chief MCP
+   start_stream/stop_stream tools control it, and non-chief idle streams are stopped after a
+   configurable idle timeout (default 30 minutes); stopping keeps the resume token so the next
+   wake resumes the session.
+  Done: Non-chief streams start and restore sleeping without launching a process, the chief
+   always launches, prompts/commands wake sleeping streams, manual start/stop in the TUI,
+   socket and chief MCP work with journaling, sleeping streams render dim gray, idle non-chief
+   streams stop after the timeout, resume tokens are preserved, serve logs sleeping/status
+   changes, tests cover sleeping/waking/manual/timeout/chief-always-up and docs/CHANGELOG
+   describe it.
+  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/fake.rs,crates/orch-supervisor/src,crates/orch-mcp/src/lib.rs,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1`
+
 ## Bugs
 
 ## Next

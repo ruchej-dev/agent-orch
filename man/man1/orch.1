@@ -86,10 +86,18 @@ entry in pi's
 and ordinary pi streams exclude
 .IR mcp__orch__* .
 .PP
+The chief stream always runs.  Every other stream starts sleeping (status
+.IR sleeping )
+without an agent process and renders dim gray in the TUI; its first prompt or terminal command, a
+manual wake or a chief start starts the process and resumes the saved session when supported.
+An idle non-chief stream stops its process after 30 minutes (configurable through
+.IR SupervisorConfig::stream_idle_sleep )
+and keeps its resume token.
+.PP
 While serving,
 .B orch serve
 prints one concise timestamped lifecycle line per significant stream event to standard error:
-stream added, agent started, working/idle/crashed/resuming, permission asked/answered, failure,
+stream added, agent started, working/idle/sleeping/crashed/resuming, permission asked/answered, failure,
 command start/finish, model switch, restart, new session and notice; ordinary messages, tool
 calls, usage and resource samples are not logged.
 .TP
@@ -332,11 +340,16 @@ to bash mode while the text starts with !.
 .B /command
 In the prompt input, a leading / opens a filtered command menu: Tab completes the selected
 command with a space, Up/Down choose, Enter runs it and Esc closes the menu before leaving the
-input.  Built-in commands are /model [provider/model], /new, /abort, /select, /refresh, /help
-and /quit; unknown /text is sent to the agent as a prompt.
+input.  Built-in commands are /model [provider/model], /new, /abort, /wake, /sleep, /select,
+/refresh, /help and /quit; unknown /text is sent to the agent as a prompt.
 .TP
 .B x
 Abort the selected stream's turn.
+.TP
+.B w / z
+Wake (start) the selected sleeping stream's agent process, or stop an idle selected stream's
+process.  The chief stream always runs and cannot be stopped; a busy stream must be aborted
+first.
 .TP
 .B m
 Open the model picker from the backend catalog with a live search input: typing filters
@@ -383,9 +396,11 @@ exposes
 .BR list_permissions ,
 .BR get_stream_status ,
 .BR get_stream_log ,
-.B send_prompt
-and
+.BR send_prompt ,
 .BR answer_permission ,
+.BR start_stream
+and
+.BR stop_stream ,
 plus
 .BR get_last_message ,
 .BR notify_owner
@@ -393,9 +408,11 @@ and
 .BR new_session
 (confirmed, like pi `/new`),
 each mapping to the supervisor socket command. The first four are read-only;
-.B send_prompt
+.BR send_prompt ,
+.BR answer_permission ,
+.BR start_stream
 and
-.B answer_permission
+.B stop_stream
 are refused unless the arguments include
 .IR confirmed:\ true .
 Non-person actions are journaled with the actor's name.

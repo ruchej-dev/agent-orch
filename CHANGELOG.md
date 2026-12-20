@@ -37,12 +37,17 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   model context. Output streams into the transcript and the input hint marks bash mode (X7).
 - Typing `/` in the `orch tui` prompt input opens a filtered slash-command menu with Tab/Enter
   completion and selection keys, and runs built-in console commands (`/model`, `/new`, `/abort`,
-  `/select`, `/refresh`, `/help`, `/quit`); unknown `/text` is sent to the agent as a prompt (X8).
+  `/wake`, `/sleep`, `/select`, `/refresh`, `/help`, `/quit`); unknown `/text` is sent to the agent
+  as a prompt (X8).
 - The `orch tui` letter shortcuts work with the Russian ЙЦУКЕН keyboard layout (same physical
   keys as Latin), while the prompt editor still inserts Cyrillic text unchanged (X9).
 - Each stream's agent process tree is sampled about once a second on Linux: the `orch tui`
   metrics line for the selected stream and `orch status` show CPU percent and resident memory
   (`CPU 12.5% · RAM 128M`) when the backend reports a process id (X10).
+- The chief stream always runs while other streams start sleeping without an agent process (dim
+  gray in the TUI); a first prompt/command wakes them, `w`/`z` and `/wake`/`/sleep` start/stop a
+  stream process, idle non-chief streams stop after 30 minutes keeping their resume token, and the
+  chief gets `start_stream`/`stop_stream` MCP tools (X13).
 - `orch serve` prints concise timestamped lifecycle lines to stderr for stream add/start/working/
   idle/crashed, permissions asked/answered, failures, commands, model switches, restarts and new
   sessions, while skipping messages, tool calls, usage and resource samples (X11).

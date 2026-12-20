@@ -75,6 +75,13 @@ backend launches the chief stream it adds/updates the `orch` entry in pi's
 `~/.pi/agent/mcp.json` automatically (preserving other servers) and excludes the
 `mcp__orch__*` tools from ordinary streams.
 
+The chief stream always runs. Every other stream starts **sleeping** (`status: sleeping`): no
+agent process is launched until the first prompt or terminal command, a manual wake, or a chief
+start command; sleeping streams render in a dim gray in the TUI. A sleeping stream's next prompt
+or command starts its process and resumes its saved session when the backend supports it; an
+idle non-chief stream stops its process after 30 minutes (configurable in
+`SupervisorConfig::stream_idle_sleep`) and falls back to sleeping with its resume token kept.
+
 Terminal 2 (from the same directory):
 
 ```sh
@@ -87,8 +94,8 @@ Closing `orch tui` never stops agents; closing `orch serve` shuts the sessions d
 
 `orch serve` also prints one concise timestamped lifecycle line per significant stream event to
 stderr, e.g. `stream \`dev\` started: pi rpc pid 1234`, `stream \`dev\` working`,
-`stream \`dev\` idle`, `stream \`dev\` waiting for permission ...`, `stream \`dev\` crashed`,
-or `stream \`dev\` runs $ ls`. Ordinary agent messages, tool calls, usage updates and resource
+`stream \`dev\` idle`, `stream \`dev\` sleeping`, `stream \`dev\` waiting for permission ...`,
+`stream \`dev\` crashed`, or `stream \`dev\` runs $ ls`. Ordinary agent messages, tool calls, usage updates and resource
 samples are not logged, so the serve terminal stays quiet but shows what is running.
 
 ## CLI
@@ -131,9 +138,12 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `/` in the prompt input opens the command menu: type to filter, `Tab` completes the selected
   command with a space, `Up`/`Down` choose, `Enter` runs it, `Esc` closes the menu before leaving
   the input. Built-in commands: `/model [provider/model]` (open the picker or switch the selected
-  stream), `/new`, `/abort`, `/select`, `/refresh`, `/help`, `/quit`; unknown `/text` is sent to
-  the agent as a prompt
+  stream), `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/refresh`, `/help`, `/quit`; unknown
+  `/text` is sent to the agent as a prompt
 - `x` — abort the selected stream's turn
+- `w` — wake/start the selected sleeping stream's agent process; `z` — stop an idle selected
+  stream's process (the chief stream always runs and cannot be stopped; a busy stream must be
+  aborted first)
 - `m` — open model picker with live search: type to filter `provider/model` by tokens,
   `Backspace` edits the query and `Ctrl+U` clears it; `↑`/`↓`, `PgUp`/`PgDn` and
   `Home`/`End` move over the filtered list (the title shows the query and cursor position),
@@ -145,7 +155,7 @@ Model switches are refused with the backend's reason and leave the old model in 
 - `s` — toggle select/copy mode: releases terminal mouse capture so dragging over the log selects
   text and your terminal's copy shortcut works; press `s` again to restore image-path clicks
 - `r` — refresh, `q` — quit
-- Letter shortcuts (`j`/`k`, `i`, `m`, `n`, `x`, `s`, `r`, `q`, permission answers and the
+- Letter shortcuts (`j`/`k`, `i`, `m`, `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers and the
   picker/confirmation keys) accept both Latin and Russian ЙЦУКЕН keys on the same physical keys;
   the prompt editor still inserts Cyrillic text as typed
 
@@ -163,7 +173,7 @@ memory and CPU, e.g. `CPU 12.5% · RAM 128M`. The sample covers the agent proces
 processes and updates about once a second on Linux `/proc` (it is omitted where `/proc` is not
 available). `orch status` appends the same `CPU … RAM …` figures.
 Statuses and cards use explicit truecolor RGB colors (working bright yellow, waiting bright red,
-idle/finished bright green, crashed bright magenta, resuming bright cyan) so the palette stays
+idle/finished bright green, crashed bright magenta, resuming bright cyan, sleeping dim gray) so the palette stays
 vivid regardless of the terminal's ANSI color0-15 theme. Transcript prefixes each have their own
 bright color — `agent:` green, `tool call <name>:` cyan, `tool result <name> ok:` gold, `tool result
 <name> error:` red, `permission <id>:` orange, `failed:` red, `exited` magenta, `started:` dim —
@@ -211,8 +221,10 @@ orch mcp --socket .orch/orch.sock --actor chief-agent [--permission-policy ask|a
 ```
 
 Tools: `list_streams`, `list_permissions`, `get_stream_status`, `get_stream_log`,
-`get_last_message`, `notify_owner`, `new_session` and `send_prompt`, `answer_permission`
-(the mutations require `"confirmed": true`; with policy `ask`, `answer_permission` is refused).
+`get_last_message`, `notify_owner`, `new_session`, `send_prompt`, `start_stream`, `stop_stream`
+and `answer_permission` (the mutations require `"confirmed": true`; with policy `ask`,
+`answer_permission` is refused). `start_stream`/`stop_stream` wake or park a stream process and
+are journaled under the chief actor.
 The chief does not poll: the supervisor sends it a short `[supervisor]` prompt when another stream
 finishes its turn and settles idle, asks for a permission or crashes; the chief reads that stream
 with `get_stream_status`/`get_stream_log`/`get_last_message` and answers or acts, or ends its turn

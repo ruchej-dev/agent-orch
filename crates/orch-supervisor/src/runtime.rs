@@ -85,6 +85,7 @@ pub(crate) struct StreamRuntime {
     pub(crate) usage: UsageSummary,
     pub(crate) resources: Option<ResourceUsage>,
     pub(crate) sampler: ResourceSampler,
+    pub(crate) last_active: Instant,
     pub(crate) events: EventRing,
     next_seq: u64,
     pending_prompts: VecDeque<String>,
@@ -104,6 +105,7 @@ impl StreamRuntime {
             usage: UsageSummary::default(),
             resources: None,
             sampler: ResourceSampler::default(),
+            last_active: Instant::now(),
             events: EventRing::new(ring_capacity),
             next_seq: 0,
             pending_prompts: VecDeque::new(),
@@ -149,7 +151,9 @@ impl StreamRuntime {
         self.usage = UsageSummary::default();
         self.pending_prompts.clear();
         self.clear_waiting("the stream started a new session");
-        self.status = Status::Idle;
+        if self.status != Status::Sleeping {
+            self.status = Status::Idle;
+        }
         self.exit_code = None;
         self.resume_token = token;
     }
@@ -266,5 +270,14 @@ impl StreamRuntime {
         let usage = self.sampler.sample(pid, now);
         self.resources = usage;
         usage
+    }
+
+    pub(crate) fn touch(&mut self, now: Instant) {
+        self.last_active = now;
+    }
+
+    pub(crate) fn clear_resources(&mut self) {
+        self.resources = None;
+        self.sampler = ResourceSampler::default();
     }
 }

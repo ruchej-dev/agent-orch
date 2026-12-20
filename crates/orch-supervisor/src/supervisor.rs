@@ -57,6 +57,8 @@ pub struct SupervisorConfig {
     pub chief_instructions: Option<String>,
     /// How often the supervisor samples each stream's CPU and memory.
     pub resource_sample_interval: Duration,
+    /// How long an idle non-chief stream keeps its agent process before it sleeps.
+    pub stream_idle_sleep: Duration,
 }
 
 impl Default for SupervisorConfig {
@@ -69,6 +71,7 @@ impl Default for SupervisorConfig {
             tool_server: None,
             chief_instructions: None,
             resource_sample_interval: Duration::from_secs(1),
+            stream_idle_sleep: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -182,6 +185,8 @@ enum Command {
     Answer { key: StreamKey, answered_by: String, answer: PermissionAnswer },
     Restart(StreamKey),
     NewSession { key: StreamKey, by: String },
+    StartStream { key: StreamKey, by: String },
+    StopStream { key: StreamKey, by: String },
     Shell { key: StreamKey, command: String, exclude_from_context: bool },
     Notify { from: String, message: String },
     ListStreams,
@@ -386,6 +391,40 @@ impl Supervisor {
         expect_unit(response, "run_command")
     }
 
+    /// Starts a sleeping stream's agent process as the person.
+    pub fn start_stream(&self, key: &StreamKey) -> Result<StreamView, SupervisorError> {
+        self.start_stream_by(key, "person")
+    }
+
+    /// Starts a sleeping stream's agent process on behalf of a named client and journals it.
+    pub fn start_stream_by(&self, key: &StreamKey, by: impl Into<String>) -> Result<StreamView, SupervisorError> {
+        let by = by.into();
+        if by.trim().is_empty() {
+            return Err(SupervisorError::new("starting a stream needs a non-empty `sent_by`"));
+        }
+        match self.request(Command::StartStream { key: key.clone(), by })? {
+            Response::Stream(view) => Ok(*view),
+            other => Err(wrong_reply("start_stream", &other)),
+        }
+    }
+
+    /// Stops a sleeping-eligible stream's agent process as the person, keeping its resume token.
+    pub fn stop_stream(&self, key: &StreamKey) -> Result<StreamView, SupervisorError> {
+        self.stop_stream_by(key, "person")
+    }
+
+    /// Stops a stream's agent process on behalf of a named client and journals it.
+    pub fn stop_stream_by(&self, key: &StreamKey, by: impl Into<String>) -> Result<StreamView, SupervisorError> {
+        let by = by.into();
+        if by.trim().is_empty() {
+            return Err(SupervisorError::new("stopping a stream needs a non-empty `sent_by`"));
+        }
+        match self.request(Command::StopStream { key: key.clone(), by })? {
+            Response::Stream(view) => Ok(*view),
+            other => Err(wrong_reply("stop_stream", &other)),
+        }
+    }
+
     /// Starts a fresh session for an idle stream as the person.
     pub fn new_session(&self, key: &StreamKey) -> Result<(), SupervisorError> {
         self.new_session_by(key, "person")
@@ -471,12 +510,13 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         tool_server,
         chief_instructions,
         resource_sample_interval,
+        stream_idle_sleep,
     } = config;
     let mut streams = HashMap::new();
     let mut order = Vec::new();
     for item in loaded {
         let key = item.record.spec.key.clone();
-        let runtime = StreamRuntime::restore(
+        let mut runtime = StreamRuntime::restore(
             item.record.spec,
             event_ring,
             item.record.exit_code,
@@ -484,6 +524,9 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
             item.record.usage,
             item.events,
         );
+        if chief.is_some() && chief.as_ref() != Some(&key) {
+            runtime.set_status(Status::Sleeping);
+        }
         order.push(key.clone());
         streams.insert(key, runtime);
     }
@@ -495,22 +538,29 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         pending_wakes: Vec::new(),
         tool_server,
         chief_instructions,
+        stream_idle_sleep,
         tx,
         backends: HashMap::new(),
         streams,
         order,
         subscribers: Vec::new(),
     };
+    let interval = resource_sample_interval.max(Duration::from_millis(1));
+    let mut next_tick = Instant::now() + interval;
     loop {
-        match receiver.recv_timeout(resource_sample_interval) {
+        match receiver.recv_timeout(interval) {
             Ok(Message::Command { command, reply }) => {
                 let result = state.handle_command(command);
                 let _ = reply.send(result);
             }
             Ok(Message::BackendEvent { key, event }) => state.handle_backend_event(&key, event),
             Ok(Message::Shutdown) => break,
-            Err(RecvTimeoutError::Timeout) => state.sample_resources(),
             Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if Instant::now() >= next_tick {
+            state.tick();
+            next_tick = Instant::now() + interval;
         }
     }
     state.shutdown_sessions();
@@ -524,6 +574,7 @@ struct LoopState {
     pending_wakes: Vec<String>,
     tool_server: Option<ToolServer>,
     chief_instructions: Option<String>,
+    stream_idle_sleep: Duration,
     tx: Sender<Message>,
     backends: HashMap<String, Box<dyn AgentBackend>>,
     streams: HashMap<StreamKey, StreamRuntime>,
@@ -569,6 +620,12 @@ impl LoopState {
             }
             Command::Restart(key) => self.restart_stream(&key).map(|view| Response::Stream(Box::new(view))),
             Command::NewSession { key, by } => self.new_session_stream(&key, &by).map(|()| Response::Unit),
+            Command::StartStream { key, by } => {
+                self.start_stream_on(&key, &by).map(|view| Response::Stream(Box::new(view)))
+            }
+            Command::StopStream { key, by } => {
+                self.stop_stream_on(&key, &by).map(|view| Response::Stream(Box::new(view)))
+            }
             Command::Shell { key, command, exclude_from_context } => {
                 self.run_command_stream(&key, command, exclude_from_context).map(|()| Response::Unit)
             }
@@ -641,26 +698,31 @@ impl LoopState {
         let mut runtime = StreamRuntime::new(spec.clone(), self.event_ring);
         let mut out = Vec::new();
         let mut logged_for_disk = Vec::new();
-        let tool_server = self.tool_server_for(&spec.key);
-        let instructions = self.instructions_for(&spec.key);
-        match launch_session(&self.backends, &self.tx, &spec, None, tool_server, instructions) {
-            Ok(session) => {
-                let token = session.session_token();
-                runtime.session = Some(session);
-                if token.is_some() {
-                    runtime.set_resume_token(token);
+        if self.uses_sleep() && !self.is_chief(&spec.key) {
+            runtime.set_status(Status::Sleeping);
+            out.push(SupervisorEvent::StatusChanged { key: spec.key.clone(), status: Status::Sleeping });
+        } else {
+            let tool_server = self.tool_server_for(&spec.key);
+            let instructions = self.instructions_for(&spec.key);
+            match launch_session(&self.backends, &self.tx, &spec, None, tool_server, instructions) {
+                Ok(session) => {
+                    let token = session.session_token();
+                    runtime.session = Some(session);
+                    if token.is_some() {
+                        runtime.set_resume_token(token);
+                    }
                 }
-            }
-            Err(error) => {
-                runtime.set_status(Status::Crashed);
-                let failed = runtime.record(AgentEvent::Failed { message: error.0 });
-                out.push(SupervisorEvent::Agent {
-                    key: spec.key.clone(),
-                    seq: failed.seq,
-                    event: failed.event.clone(),
-                });
-                out.push(SupervisorEvent::StatusChanged { key: spec.key.clone(), status: Status::Crashed });
-                logged_for_disk.push(failed);
+                Err(error) => {
+                    runtime.set_status(Status::Crashed);
+                    let failed = runtime.record(AgentEvent::Failed { message: error.0 });
+                    out.push(SupervisorEvent::Agent {
+                        key: spec.key.clone(),
+                        seq: failed.seq,
+                        event: failed.event.clone(),
+                    });
+                    out.push(SupervisorEvent::StatusChanged { key: spec.key.clone(), status: Status::Crashed });
+                    logged_for_disk.push(failed);
+                }
             }
         }
         let view = runtime.view();
@@ -686,6 +748,176 @@ impl LoopState {
         if self.chief.as_ref() == Some(key) { self.chief_instructions.clone() } else { None }
     }
 
+    fn uses_sleep(&self) -> bool {
+        self.chief.is_some()
+    }
+
+    fn is_chief(&self, key: &StreamKey) -> bool {
+        self.chief.as_ref() == Some(key)
+    }
+
+    /// Launches the agent process of a sleeping stream, keeping its resume token when supported.
+    fn launch_runtime_session(&mut self, key: &StreamKey) -> Result<(), SupervisorError> {
+        let tool_server = self.tool_server_for(key);
+        let instructions = self.instructions_for(key);
+        let mut out = Vec::new();
+        let mut logged_for_disk = Vec::new();
+        let result = (|| -> Result<(), SupervisorError> {
+            let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
+            if runtime.session.is_some() {
+                return Ok(());
+            }
+            let spec = runtime.spec.clone();
+            let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
+            let resume = if supports_resume { runtime.resume_token() } else { None };
+            match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions) {
+                Ok(session) => {
+                    let token = session.session_token();
+                    runtime.session = Some(session);
+                    if token.is_some() {
+                        runtime.set_resume_token(token);
+                    }
+                    runtime.clear_waiting("the stream was started anew");
+                    runtime.clear_pending_prompts();
+                    runtime.exit_code = None;
+                    runtime.touch(Instant::now());
+                    if runtime.set_status(Status::Idle) {
+                        out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
+                    }
+                    Ok(())
+                }
+                Err(error) => {
+                    runtime.set_status(Status::Crashed);
+                    let failed = runtime.record(AgentEvent::Failed { message: error.0.clone() });
+                    out.push(SupervisorEvent::Agent { key: key.clone(), seq: failed.seq, event: failed.event.clone() });
+                    out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
+                    logged_for_disk.push(failed);
+                    Err(error)
+                }
+            }
+        })();
+        for logged in &logged_for_disk {
+            self.persist_event(key, logged);
+        }
+        self.persist_record(key);
+        for event in out {
+            broadcast(&mut self.subscribers, event);
+        }
+        result
+    }
+
+    fn start_stream_on(&mut self, key: &StreamKey, by: &str) -> Result<StreamView, SupervisorError> {
+        {
+            let runtime = self.streams.get(key).ok_or_else(|| unknown_stream(key))?;
+            match runtime.status {
+                Status::Sleeping => {}
+                Status::Crashed => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is crashed; restart it before starting it"
+                    )));
+                }
+                Status::Resuming => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is resuming; wait for its first event before starting it"
+                    )));
+                }
+                status => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is already running (status: {})",
+                        status.word()
+                    )));
+                }
+            }
+        }
+        self.launch_runtime_session(key)?;
+        if by != "person" {
+            self.journal.record_send(key, "start_stream", "", by)?;
+        }
+        let view = self.streams.get(key).ok_or_else(|| unknown_stream(key))?.view();
+        Ok(view)
+    }
+
+    fn stop_stream_on(&mut self, key: &StreamKey, by: &str) -> Result<StreamView, SupervisorError> {
+        self.stop_stream_internal(key, Some(by))
+    }
+
+    fn stop_stream_internal(&mut self, key: &StreamKey, by: Option<&str>) -> Result<StreamView, SupervisorError> {
+        if self.is_chief(key) {
+            return Err(SupervisorError::new("the chief stream always stays running and cannot be stopped"));
+        }
+        let session = {
+            let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
+            match runtime.status {
+                Status::Sleeping => {
+                    return Err(SupervisorError::new(format!("stream `{key}` is already sleeping")));
+                }
+                Status::Working | Status::WaitingForPermission => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is busy (status: {}); abort the turn before stopping it",
+                        runtime.status.word()
+                    )));
+                }
+                Status::Crashed => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is crashed; restart it before stopping it"
+                    )));
+                }
+                Status::Resuming => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is resuming; wait for its first event before stopping it"
+                    )));
+                }
+                Status::Idle => {}
+            }
+            let session = runtime.session.take();
+            runtime.clear_waiting("the stream was stopped");
+            runtime.clear_pending_prompts();
+            runtime.clear_resources();
+            runtime.exit_code = None;
+            runtime.set_status(Status::Sleeping);
+            session
+        };
+        if let Some(mut session) = session {
+            let _ = session.shutdown();
+        }
+        if let Some(by) = by.filter(|by| *by != "person") {
+            self.journal.record_send(key, "stop_stream", "", by)?;
+        }
+        self.persist_record(key);
+        broadcast(&mut self.subscribers, SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Sleeping });
+        broadcast(&mut self.subscribers, SupervisorEvent::ResourcesChanged { key: key.clone(), resources: None });
+        let view = self.streams.get(key).ok_or_else(|| unknown_stream(key))?.view();
+        Ok(view)
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        self.sample_resources(now);
+        let Some(chief) = self.chief.clone() else {
+            return;
+        };
+        let timeout = self.stream_idle_sleep;
+        if timeout.is_zero() {
+            return;
+        }
+        let expired: Vec<StreamKey> = self
+            .order
+            .iter()
+            .filter(|key| {
+                *key != &chief
+                    && self.streams.get(*key).is_some_and(|runtime| {
+                        runtime.status == Status::Idle
+                            && runtime.session.is_some()
+                            && now.saturating_duration_since(runtime.last_active) >= timeout
+                    })
+            })
+            .cloned()
+            .collect();
+        for key in expired {
+            let _ = self.stop_stream_internal(&key, None);
+        }
+    }
+
     fn new_session_stream(&mut self, key: &StreamKey, by: &str) -> Result<(), SupervisorError> {
         {
             let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
@@ -706,14 +938,18 @@ impl LoopState {
                         "stream `{key}` is resuming; wait for its first event before starting a new session"
                     )));
                 }
-                Status::Idle => {}
+                Status::Sleeping => {
+                    runtime.begin_new_session(None);
+                }
+                Status::Idle => {
+                    let session = runtime.session.as_mut().ok_or_else(|| no_session(key))?;
+                    session.new_session().map_err(|error| {
+                        SupervisorError::new(format!("stream `{key}` refused the new session: {error}"))
+                    })?;
+                    let token = session.session_token();
+                    runtime.begin_new_session(token);
+                }
             }
-            let session = runtime.session.as_mut().ok_or_else(|| no_session(key))?;
-            session
-                .new_session()
-                .map_err(|error| SupervisorError::new(format!("stream `{key}` refused the new session: {error}")))?;
-            let token = session.session_token();
-            runtime.begin_new_session(token);
         }
         if by != "person" {
             self.journal.record_send(key, "new_session", "", by)?;
@@ -737,6 +973,10 @@ impl LoopState {
         if command.is_empty() {
             return Err(SupervisorError::new("a terminal command cannot be empty"));
         }
+        let sleeping = self.streams.get(key).is_some_and(|runtime| runtime.status == Status::Sleeping);
+        if sleeping {
+            self.launch_runtime_session(key)?;
+        }
         let mut out = Vec::new();
         let mut logged_for_disk = Vec::new();
         let failure = {
@@ -752,8 +992,14 @@ impl LoopState {
                         "stream `{key}` is resuming; wait for its first event before running a terminal command"
                     )));
                 }
+                Status::Sleeping => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is sleeping; start it before running a terminal command"
+                    )));
+                }
                 _ => {}
             }
+            runtime.touch(Instant::now());
             let logged = runtime.record(AgentEvent::Command { command: command.clone(), exclude_from_context });
             out.push(SupervisorEvent::Agent { key: key.clone(), seq: logged.seq, event: logged.event.clone() });
             logged_for_disk.push(logged);
@@ -783,8 +1029,7 @@ impl LoopState {
         Ok(())
     }
 
-    fn sample_resources(&mut self) {
-        let now = Instant::now();
+    fn sample_resources(&mut self, now: Instant) {
         let order = self.order.clone();
         let mut changed = Vec::new();
         for key in &order {
@@ -897,8 +1142,14 @@ impl LoopState {
             SendCommand::Abort => String::new(),
         };
         let mut out = Vec::new();
+        let wake = matches!(&action, SendCommand::Prompt(_))
+            && self.streams.get(key).is_some_and(|runtime| runtime.status == Status::Sleeping);
+        if wake {
+            self.launch_runtime_session(key)?;
+        }
         let outcome = {
             let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
+            runtime.touch(Instant::now());
             match action {
                 SendCommand::Prompt(text) => match runtime.status {
                     Status::Crashed => {
@@ -909,6 +1160,11 @@ impl LoopState {
                     Status::Resuming => {
                         return Err(SupervisorError::new(format!(
                             "stream `{key}` is resuming; wait for its first event before sending a prompt"
+                        )));
+                    }
+                    Status::Sleeping => {
+                        return Err(SupervisorError::new(format!(
+                            "stream `{key}` is sleeping; start it before sending a prompt"
                         )));
                     }
                     Status::Idle => {
@@ -932,9 +1188,10 @@ impl LoopState {
                     }
                 },
                 SendCommand::Steer(text) => match runtime.status {
-                    Status::Idle => {
+                    Status::Idle | Status::Sleeping => {
                         return Err(SupervisorError::new(format!(
-                            "stream `{key}` is idle; there is no running turn to steer"
+                            "stream `{key}` is {0}; there is no running turn to steer",
+                            runtime.status.word()
                         )));
                     }
                     Status::Crashed => {
@@ -956,7 +1213,7 @@ impl LoopState {
                     }
                 },
                 SendCommand::Abort => match runtime.status {
-                    Status::Idle | Status::Resuming => SendOutcome::Idle,
+                    Status::Idle | Status::Resuming | Status::Sleeping => SendOutcome::Idle,
                     Status::Crashed => {
                         return Err(SupervisorError::new(format!(
                             "stream `{key}` is crashed; there is no running turn to abort"
@@ -996,10 +1253,16 @@ impl LoopState {
                     "stream `{key}` is crashed; restart it before changing its model"
                 )));
             }
-            let session = runtime.session.as_mut().ok_or_else(|| no_session(key))?;
-            session.set_model(model.clone()).map_err(|error| {
-                SupervisorError::new(format!("stream `{key}` refused model `{}`: {error}", model.model))
-            })?;
+            if runtime.status == Status::Resuming {
+                return Err(SupervisorError::new(format!(
+                    "stream `{key}` is resuming; wait for its first event before changing its model"
+                )));
+            }
+            if let Some(session) = runtime.session.as_mut() {
+                session.set_model(model.clone()).map_err(|error| {
+                    SupervisorError::new(format!("stream `{key}` refused model `{}`: {error}", model.model))
+                })?;
+            }
             if runtime.spec.model != model {
                 runtime.spec.model = model.clone();
                 out.push(SupervisorEvent::ModelChanged { key: key.clone(), model });
@@ -1039,6 +1302,7 @@ impl LoopState {
                 SupervisorError::new(format!("stream `{key}` did not accept the permission answer: {error}"))
             })?;
             let _ = runtime.take_permission(index, "already answered");
+            runtime.touch(Instant::now());
             if runtime.open_permissions().is_empty() && runtime.status == Status::WaitingForPermission {
                 let restored = runtime.restore_after_permissions();
                 out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: restored });
@@ -1102,6 +1366,10 @@ impl LoopState {
             let Some(runtime) = self.streams.get_mut(key) else {
                 return;
             };
+            if runtime.status == Status::Sleeping && runtime.session.is_none() {
+                return;
+            }
+            runtime.touch(Instant::now());
             let name = describe_stream(key, runtime.spec.label.as_deref());
             let logged = runtime.record(event);
             logged_for_disk = logged.clone();

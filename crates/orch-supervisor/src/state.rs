@@ -274,6 +274,7 @@ fn status_from_word(word: &str) -> Option<Status> {
         "waiting" => Some(Status::WaitingForPermission),
         "crashed" => Some(Status::Crashed),
         "resuming" => Some(Status::Resuming),
+        "sleeping" => Some(Status::Sleeping),
         _ => None,
     }
 }

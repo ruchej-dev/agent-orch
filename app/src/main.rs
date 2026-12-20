@@ -555,6 +555,7 @@ fn format_lifecycle_event(event: &SupervisorEvent) -> Option<String> {
             Status::Idle => Some(format!("stream `{key}` idle")),
             Status::Crashed => Some(format!("stream `{key}` crashed")),
             Status::Resuming => Some(format!("stream `{key}` resuming")),
+            Status::Sleeping => Some(format!("stream `{key}` sleeping")),
             Status::WaitingForPermission => None,
         },
         SupervisorEvent::Agent { key, event, .. } => match event {
@@ -666,6 +667,11 @@ mod tests {
             format_lifecycle_event(&SupervisorEvent::StatusChanged { key: dev.clone(), status: Status::Idle })
                 .as_deref(),
             Some("stream `dev` idle")
+        );
+        assert_eq!(
+            format_lifecycle_event(&SupervisorEvent::StatusChanged { key: dev.clone(), status: Status::Sleeping })
+                .as_deref(),
+            Some("stream `dev` sleeping")
         );
         assert_eq!(
             format_lifecycle_event(&SupervisorEvent::StatusChanged {
