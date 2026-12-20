@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X14** Refresh README and man with diagrams and multi-project guidance
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **X14** Refresh README and man with diagrams and multi-project guidance
   Why: README and the manual page grew feature by feature; the sleeping/waking lifecycle,
    multi-project workspaces, TUI layout and permission/chief flow are hard to picture, and the
    runtime/restore notes still describe the old eager launch.
@@ -32,13 +37,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    TUI layout sketch, its runtime/restore text matches sleeping/lazy wake, and the man page has
    matching ASCII architecture/state/TUI schemes, a multi-project section and corrected runtime
    notes; man builds/embeds and docs gates are green.
-  `files: README.md,man/man1/orch.1`
+  `files: README.md,man/man1/orch.1` — `c22740d`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **X13** Let non-chief streams sleep lazily, wake on demand and stop when idle
   Why: The supervisor starts a pi process for every configured stream at serve start and keeps
    every idle process alive, so unused streams waste memory and there is no way to stop or
