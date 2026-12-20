@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=8cbabbb updated=2026-12-20
+STATE: milestone=M1 phase=A task=X16 state=doing base=8cbabbb updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,7 @@ streams survive a supervisor restart.
 
 ## Next
 
-Nothing is scheduled: 1 open task waits in `## Next`.
+X16 is next: Split the permission popup into scrollable text and fixed answer options
 
 ## Index
 

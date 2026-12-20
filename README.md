@@ -275,6 +275,8 @@ the input box grows with multi-line prompts and the model picker has a search fi
   context, usage and transcript and archives the old log, like `orch new-session <stream>`
 - `a` / `f` / `d` — answer selected request allow-once / allow-for-stream / deny
 - `1`..`9` — answer with the numbered offered option
+- `PgUp` / `PgDn` — scroll the permission popup's question and detail text while a request is
+  waiting (the options stay pinned below); otherwise scroll the log
 - `s` — toggle select/copy mode: releases terminal mouse capture so dragging over the log selects
   text and your terminal's copy shortcut works; press `s` again to restore image-path clicks
 - `r` — refresh, `q` — quit
@@ -305,10 +307,12 @@ bright color — `agent:` green, `you:` cyan, `tool call <name>:` cyan, `tool re
 <name> error:` red, `permission <id>:` orange, `failed:` red, `exited` magenta, `started:` dim —
 with the rest of the line in light text; the permission inbox and model picker are color-coded
 too. When a permission request is
-waiting, a centered `Permission Required` popup shows the stream, request id, full question and
-multiline detail, the numbered options (`[1] ...`, `[2] ...`) and the answer keys (`a` allow once,
-`f` for the session, `d` deny, `1..9` any offered option); the top banner also turns yellow with
-the key hint. When an agent reads an image, the transcript shows a highlighted `image: <absolute path>` line
+waiting, a centered `Permission Required` popup shows the stream and request id in its title and
+splits into two parts: a scrollable text pane with the wrapped question and multiline detail
+(`PgUp`/`PgDn` scroll it) and a fixed bottom pane with the numbered options (`[1] ...`,
+`[2] ...`) and the answer keys (`a` allow once, `f` for the session, `d` deny, `1..9` any
+offered option); options never scroll out of view when the detail is long, and the top banner
+also turns yellow with the key hint. When an agent reads an image, the transcript shows a highlighted `image: <absolute path>` line
 (the raw image bytes stay out of the log); clicking that path opens it with `xdg-open` (or `open`
 on macOS). A red banner says `supervisor unavailable — reconnecting…` while `orch serve` is
 absent and disappears when the console reconnects and reloads the board.

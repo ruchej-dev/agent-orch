@@ -10,6 +10,8 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - Prompts and steering messages sent to a stream are now logged in its transcript with their sender
   (`you:` for the person, the actor's name for the chief or supervisor) and survive a supervisor
   restart (X15).
+- The `Permission Required` popup is split into a scrollable text part (`PgUp`/`PgDn`) and a pinned
+  answer-options part, so a long question and detail no longer push the choices off-screen (X16).
 
 ## 0.2.0 - 2026-12-20
 

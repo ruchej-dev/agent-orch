@@ -20,8 +20,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-## Bugs
-- `[ ]` **X16** Split the permission popup into scrollable text and fixed answer options
+- `[~]` **X16** Split the permission popup into scrollable text and fixed answer options
   Why: A long permission question and detail fill the popup and push the options off-screen
    with no way to scroll, so the owner cannot read the request or see the offered choices.
   Shape: Split the permission popup into two parts: a scrollable text pane for the wrapped
@@ -32,6 +31,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    visible, the scroll clamps and resets on request changes, snapshot tests cover a long detail
    and scrolling, and docs are updated.
   `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
+## Bugs
 
 ## Next
 

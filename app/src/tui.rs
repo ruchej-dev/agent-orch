@@ -6,7 +6,7 @@
 //! connection and pushes supervisor events into the UI loop; a second client connection sends
 //! commands, so closing the console leaves every agent running and reopening it reloads the board.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -759,6 +759,8 @@ pub struct TuiApp {
     permissions: Vec<OpenPermission>,
     selected: usize,
     permission_cursor: usize,
+    permission_scroll: usize,
+    permission_scroll_limit: Cell<usize>,
     focus: Focus,
     scroll: usize,
     mode: Mode,
@@ -786,6 +788,8 @@ impl TuiApp {
             permissions: Vec::new(),
             selected: 0,
             permission_cursor: 0,
+            permission_scroll: 0,
+            permission_scroll_limit: Cell::new(0),
             focus: Focus::Streams,
             scroll: 0,
             mode: Mode::Normal,
@@ -894,6 +898,9 @@ impl TuiApp {
                             .iter()
                             .any(|existing| existing.stream == open.stream && existing.request.id == open.request.id)
                         {
+                            if self.permissions.is_empty() {
+                                self.reset_permission_scroll();
+                            }
                             self.permissions.push(open);
                         }
                         if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
@@ -1025,9 +1032,19 @@ impl TuiApp {
                         }
                     }
                 }
+                let selected = self
+                    .permissions
+                    .get(self.permission_cursor)
+                    .map(|open| (open.stream.clone(), open.request.id.clone()));
+                let same = selected.is_some_and(|(stream, id)| {
+                    permissions.iter().any(|open| open.stream == stream && open.request.id == id)
+                });
                 self.permissions = permissions;
                 if self.permission_cursor >= self.permissions.len() {
                     self.permission_cursor = self.permissions.len().saturating_sub(1);
+                }
+                if !same {
+                    self.reset_permission_scroll();
                 }
                 self.last_error = None;
             }
@@ -1138,6 +1155,7 @@ impl TuiApp {
         if self.permission_cursor >= self.permissions.len() {
             self.permission_cursor = self.permissions.len().saturating_sub(1);
         }
+        self.reset_permission_scroll();
     }
 
     /// Handles one key press and returns the action the UI loop must execute, if any.
@@ -1656,11 +1674,19 @@ impl TuiApp {
                 None
             }
             KeyCode::PageDown => {
-                self.scroll = self.scroll.saturating_sub(10);
+                if self.permissions.is_empty() {
+                    self.scroll = self.scroll.saturating_sub(10);
+                } else {
+                    self.scroll_permission_text(true, 10);
+                }
                 None
             }
             KeyCode::PageUp => {
-                self.scroll = self.scroll.saturating_add(10);
+                if self.permissions.is_empty() {
+                    self.scroll = self.scroll.saturating_add(10);
+                } else {
+                    self.scroll_permission_text(false, 10);
+                }
                 None
             }
             KeyCode::Char('i') | KeyCode::Enter => {
@@ -1710,6 +1736,7 @@ impl TuiApp {
             Focus::Inbox => {
                 if self.permission_cursor.saturating_add(1) < self.permissions.len() {
                     self.permission_cursor = self.permission_cursor.saturating_add(1);
+                    self.reset_permission_scroll();
                 }
             }
             Focus::Log => {
@@ -1728,11 +1755,29 @@ impl TuiApp {
                 }
             }
             Focus::Inbox => {
-                self.permission_cursor = self.permission_cursor.saturating_sub(1);
+                if self.permission_cursor > 0 {
+                    self.permission_cursor = self.permission_cursor.saturating_sub(1);
+                    self.reset_permission_scroll();
+                }
             }
             Focus::Log => {
                 self.scroll = self.scroll.saturating_add(1);
             }
+        }
+    }
+
+    fn reset_permission_scroll(&mut self) {
+        self.permission_scroll = 0;
+        self.permission_scroll_limit.set(0);
+    }
+
+    fn scroll_permission_text(&mut self, down: bool, step: usize) {
+        let limit = self.permission_scroll_limit.get();
+        self.permission_scroll = self.permission_scroll.min(limit);
+        if down {
+            self.permission_scroll = self.permission_scroll.saturating_add(step).min(limit);
+        } else {
+            self.permission_scroll = self.permission_scroll.saturating_sub(step);
         }
     }
 
@@ -2175,65 +2220,78 @@ impl TuiApp {
         let Some(open) = self.permissions.get(self.permission_cursor).or_else(|| self.permissions.first()) else {
             return;
         };
-        let mut lines = vec![
-            Line::from(vec![
-                Span::styled(
-                    format!("Stream `{}`", open.stream),
-                    Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!("  ·  request {}", open.request.id), Style::default().fg(self.palette.cyan)),
-            ]),
-            Line::styled("Question", Style::default().fg(self.palette.dim)),
-            Line::styled(
-                open.request.title.clone(),
-                Style::default().fg(self.palette.text).add_modifier(Modifier::BOLD),
-            ),
+        let width = area.width.saturating_sub(6).clamp(40, 110).min(area.width);
+        let inner_width = usize::from(width.saturating_sub(2)).max(1);
+        let text_style = Style::default().fg(self.palette.text);
+        let label_style = Style::default().fg(self.palette.dim);
+        let mut text_raw = vec![
+            Line::styled("Question", label_style),
+            Line::styled(open.request.title.clone(), text_style.add_modifier(Modifier::BOLD)),
         ];
         if !open.request.detail.trim().is_empty() {
-            lines.push(Line::styled("Detail", Style::default().fg(self.palette.dim)));
+            text_raw.push(Line::styled("Detail", label_style));
             for part in open.request.detail.lines() {
-                lines.push(Line::styled(format!("  {part}"), Style::default().fg(self.palette.text)));
+                text_raw.push(Line::styled(format!("  {part}"), text_style));
             }
         }
-        lines.push(Line::raw(""));
-        lines.push(Line::styled(
-            "Options (press the number, or a/f/d):",
-            Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD),
-        ));
+        let text_lines: Vec<Line<'static>> =
+            text_raw.iter().flat_map(|line| wrap_styled_line(line, inner_width)).collect();
+
+        let mut options_raw = vec![
+            Line::styled(
+                "Options (press the number, or a/f/d):",
+                Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD),
+            ),
+            Line::raw(""),
+        ];
         for (index, option) in open.request.options.iter().enumerate() {
-            lines.push(Line::from(vec![
+            options_raw.push(Line::from(vec![
                 Span::styled(
                     format!("  [{}] ", index.saturating_add(1)),
                     Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(option.clone(), Style::default().fg(self.palette.text)),
+                Span::styled(option.clone(), text_style),
             ]));
         }
-        lines.push(Line::raw(""));
-        lines.push(Line::styled(
+        options_raw.push(Line::raw(""));
+        options_raw.push(Line::styled(
             format!(
-                "Press 1..{} to answer · a allow once · f for session · d deny · Tab switches focus",
+                "Press 1..{} to answer · a allow once · f for session · d deny · PgUp/PgDn scroll text",
                 open.request.options.len()
             ),
-            Style::default().fg(self.palette.dim),
+            label_style,
         ));
-        let desired_height = u16::try_from(lines.len()).unwrap_or(u16::MAX).saturating_add(3);
-        let max_height = area.height.saturating_sub(2).max(6);
-        let height = desired_height.min(max_height).min(area.height);
-        let width = area.width.saturating_sub(6).clamp(40, 110).min(area.width);
+        let option_lines: Vec<Line<'static>> =
+            options_raw.iter().flat_map(|line| wrap_styled_line(line, inner_width)).collect();
+
+        let desired_height = text_lines.len().saturating_add(option_lines.len()).saturating_add(2);
+        let max_height = area.height.saturating_sub(2).max(6).min(area.height);
+        let height = u16::try_from(desired_height).unwrap_or(u16::MAX).min(max_height);
         let x = area.x.saturating_add(area.width.saturating_sub(width) / 2);
         let y = area.y.saturating_add(area.height.saturating_sub(height) / 2);
         let popup = Rect::new(x, y, width, height);
         frame.render_widget(Clear, popup);
+        let title = format!(" Permission Required — stream `{}` · request {} ", open.stream, open.request.id);
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD))
-            .title(Line::styled(
-                " Permission Required ",
-                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
-            ));
-        let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }).block(block);
-        frame.render_widget(paragraph, popup);
+            .title(Line::styled(title, Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD)));
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+
+        let options_cap = if inner.height > 1 { inner.height.saturating_sub(1) } else { inner.height };
+        let options_h = u16::try_from(option_lines.len()).unwrap_or(u16::MAX).min(options_cap);
+        let text_height = inner.height.saturating_sub(options_h);
+        let text_area = Rect::new(inner.x, inner.y, inner.width, text_height);
+        let options_area = Rect::new(inner.x, inner.y.saturating_add(text_height), inner.width, options_h);
+
+        let max_scroll = text_lines.len().saturating_sub(usize::from(text_height));
+        self.permission_scroll_limit.set(max_scroll);
+        let scroll = self.permission_scroll.min(max_scroll);
+        let visible_text: Vec<Line> = text_lines.into_iter().skip(scroll).take(usize::from(text_height)).collect();
+        frame.render_widget(Paragraph::new(Text::from(visible_text)), text_area);
+        let visible_options: Vec<Line> = option_lines.into_iter().take(usize::from(options_h)).collect();
+        frame.render_widget(Paragraph::new(Text::from(visible_options)), options_area);
     }
 
     fn render_new_session_popup(&self, frame: &mut Frame, area: Rect, key: &StreamKey) {
@@ -3896,6 +3954,72 @@ mod tests {
         assert!(snapshot(&app, 100, 20)?.contains("had no running turn to abort"));
         app.apply_response(RequestTag::Abort(dev), Ok(Json::object(vec![("outcome", Json::string("aborted"))])));
         assert!(snapshot(&app, 100, 20)?.contains("aborted `dev`"));
+        Ok(())
+    }
+
+    #[test]
+    fn permission_popup_scrolls_long_text_and_keeps_options_visible() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = StreamKey::new("dev").map_err(|error| std::io::Error::other(error.0))?;
+        let detail = (1..=40).map(|line| format!("detail line {line:02}")).collect::<Vec<_>>().join("\n");
+        app.permissions.push(OpenPermission {
+            stream: dev.clone(),
+            request: PermissionRequest {
+                id: "r1".to_owned(),
+                title: "Run a very long command?".to_owned(),
+                detail,
+                options: vec!["Allow once".to_owned(), "Allow for stream".to_owned(), "Deny".to_owned()],
+            },
+        });
+        let top = snapshot(&app, 100, 24)?;
+        assert!(top.contains("Permission Required"), "popup title shows: {top}");
+        assert!(
+            top.contains("detail line 01") && !top.contains("detail line 40"),
+            "long detail starts at the top and is clipped: {top}"
+        );
+        assert!(
+            top.contains("[1] Allow once")
+                && top.contains("[2] Allow for stream")
+                && top.contains("[3] Deny")
+                && top.contains("PgUp/PgDn scroll text"),
+            "options and scroll hint stay visible below long text: {top}"
+        );
+        assert!(app.permission_scroll_limit.get() > 0, "long text has scroll range");
+        for _ in 0..20 {
+            let _ = press(&mut app, KeyCode::PageDown);
+        }
+        let bottom = snapshot(&app, 100, 24)?;
+        assert!(
+            bottom.contains("detail line 40") && !bottom.contains("detail line 01"),
+            "PgDn scrolls the detail text down: {bottom}"
+        );
+        assert!(
+            bottom.contains("[1] Allow once") && bottom.contains("[3] Deny"),
+            "options remain visible after scrolling: {bottom}"
+        );
+        assert_eq!(app.permission_scroll, app.permission_scroll_limit.get(), "scroll clamps at the end");
+        for _ in 0..20 {
+            let _ = press(&mut app, KeyCode::PageUp);
+        }
+        assert_eq!(app.permission_scroll, 0, "PgUp returns to the top");
+        let again = snapshot(&app, 100, 24)?;
+        assert!(again.contains("detail line 01"), "the top is visible again: {again}");
+
+        let _ = press(&mut app, KeyCode::PageDown);
+        app.permissions.push(OpenPermission {
+            stream: dev,
+            request: PermissionRequest {
+                id: "r2".to_owned(),
+                title: "Refuse?".to_owned(),
+                detail: "short".to_owned(),
+                options: vec!["Yes".to_owned(), "No".to_owned()],
+            },
+        });
+        app.focus = Focus::Inbox;
+        let _ = press(&mut app, KeyCode::Char('j'));
+        let _ = snapshot(&app, 100, 24)?;
+        assert_eq!(app.permission_scroll, 0, "moving to another request resets the text scroll");
+        assert!(app.permission_cursor == 1, "the second request is selected");
         Ok(())
     }
 
