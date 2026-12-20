@@ -20,20 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X15** Show person and chief prompts in the stream log
-  Why: The supervisor logs agent messages, tool calls and terminal commands but never records a
-   prompt or steering message sent to a stream, so the owner's own messages are absent from the
-   transcript and the chief cannot see who asked what.
-  Shape: Add AgentEvent::Prompt { sent_by, text }; the supervisor records, persists and
-   broadcasts a Prompt event when a prompt is accepted (started or queued) or steered, without
-   duplicating queued prompts on delivery; protocol, CLI and TUI render and label it (you: for
-   person, name otherwise); tests cover supervisor log/restore, protocol round trip and
-   transcript.
-  Done: Sent prompts and steers appear in the stream log and survive a supervisor restart, TUI
-   and CLI display them with the sender label, queued prompts appear once, tests and docs are
-   updated.
-  `files: crates/orch-core/src/lib.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 - `[ ]` **X16** Split the permission popup into scrollable text and fixed answer options
   Why: A long permission question and detail fill the popup and push the options off-screen
@@ -50,6 +36,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Next
 
 ## Done
+- `[x]` **X15** Show person and chief prompts in the stream log
+  Why: The supervisor logs agent messages, tool calls and terminal commands but never records a
+   prompt or steering message sent to a stream, so the owner's own messages are absent from the
+   transcript and the chief cannot see who asked what.
+  Shape: Add AgentEvent::Prompt { sent_by, text }; the supervisor records, persists and
+   broadcasts a Prompt event when a prompt is accepted (started or queued) or steered, without
+   duplicating queued prompts on delivery; protocol, CLI and TUI render and label it (you: for
+   person, name otherwise); tests cover supervisor log/restore, protocol round trip and
+   transcript.
+  Done: Sent prompts and steers appear in the stream log and survive a supervisor restart, TUI
+   and CLI display them with the sender label, queued prompts appear once, tests and docs are
+   updated.
+  `files: crates/orch-core/src/lib.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `8cbabbb`
+
 - `[x]` **X14** Refresh README and man with diagrams and multi-project guidance
   Why: README and the manual page grew feature by feature; the sleeping/waking lifecycle,
    multi-project workspaces, TUI layout and permission/chief flow are hard to picture, and the

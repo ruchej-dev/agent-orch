@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=X15 state=doing base=f2d211e2dd56f50c4f54c0c47e92d0d25eedd96d updated=2026-12-20
+STATE: milestone=M1 phase=A task=- state=idle base=8cbabbb updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,7 @@ streams survive a supervisor restart.
 
 ## Next
 
-X15 is next: Show person and chief prompts in the stream log
+Nothing is scheduled: 1 open task waits in `## Next`.
 
 ## Index
 
