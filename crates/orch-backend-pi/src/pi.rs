@@ -317,6 +317,25 @@ impl AgentSession for PiSession {
         Ok(())
     }
 
+    fn new_session(&mut self) -> Result<(), BackendError> {
+        let response =
+            self.request(|id| Json::object(vec![("id", Json::string(id)), ("type", Json::string("new_session"))]))?;
+        if response.get("success").and_then(Json::as_bool) == Some(false) {
+            let reason = response.get("error").and_then(Json::as_str).unwrap_or("no reason given");
+            return Err(BackendError::new(format!("pi refused new_session: {reason}")));
+        }
+        let state = self.query_state();
+        self.session_id = state.session_id;
+        if state.context_window.is_some() {
+            *lock(&self.state.context_window) = state.context_window;
+        }
+        if state.auto_compact.is_some() {
+            *lock(&self.state.auto_compact) = state.auto_compact;
+        }
+        lock(&self.state.tool_paths).clear();
+        Ok(())
+    }
+
     fn answer_permission(&mut self, answer: PermissionAnswer) -> Result<(), BackendError> {
         let kind = lock(&self.dialogs).get(&answer.request_id).copied();
         let Some(kind) = kind else {
@@ -1003,6 +1022,26 @@ mod tests {
                                     ("command", Json::string("set_model")),
                                     ("success", Json::Bool(true)),
                                 ])),
+                                "new_session" => Some(Json::object(vec![
+                                    ("id", Json::string(id)),
+                                    ("type", Json::string("response")),
+                                    ("command", Json::string("new_session")),
+                                    ("success", Json::Bool(true)),
+                                ])),
+                                "get_state" => Some(Json::object(vec![
+                                    ("id", Json::string(id)),
+                                    ("type", Json::string("response")),
+                                    ("command", Json::string("get_state")),
+                                    ("success", Json::Bool(true)),
+                                    (
+                                        "data",
+                                        Json::object(vec![
+                                            ("sessionId", Json::string("sess-new")),
+                                            ("model", Json::object(vec![("contextWindow", Json::integer(1_000_000))])),
+                                            ("autoCompactionEnabled", Json::Bool(true)),
+                                        ]),
+                                    ),
+                                ])),
                                 "get_available_models" => Some(Json::object(vec![
                                     ("id", Json::string(id)),
                                     ("type", Json::string("response")),
@@ -1363,6 +1402,19 @@ mod tests {
         assert_eq!(orch.get("command").and_then(Json::as_str), Some("/usr/local/bin/orch"));
         drop(session);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_session_sends_the_rpc_command_and_refreshes_the_session_token() {
+        let mut harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        harness.session.new_session().expect("new_session succeeds");
+        let written = written_lines(&harness.written);
+        assert!(
+            written.iter().any(|line| line.get("type").and_then(Json::as_str) == Some("new_session")),
+            "pi received the new_session command: {written:?}"
+        );
+        assert_eq!(harness.session.session_token().as_deref(), Some("sess-new"));
     }
 
     #[test]

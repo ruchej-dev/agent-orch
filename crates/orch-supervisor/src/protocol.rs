@@ -505,6 +505,11 @@ pub fn supervisor_event_to_json(event: &SupervisorEvent) -> Json {
             ("kind", Json::string("restarted")),
             ("stream", Json::string(key.as_str())),
         ]),
+        SupervisorEvent::SessionReset { key } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("session_reset")),
+            ("stream", Json::string(key.as_str())),
+        ]),
         SupervisorEvent::Notice { from, message } => Json::object(vec![
             ("type", Json::string("event")),
             ("kind", Json::string("notice")),

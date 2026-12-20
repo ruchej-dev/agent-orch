@@ -92,6 +92,7 @@ orch status                              # stream cards: key, status, model, lab
 orch prompt <stream> <text>              # send a prompt and print its events until turn end
 orch permissions                         # open permission requests across all streams
 orch answer <stream> <id> <choice>       # answer one request
+orch new-session <stream>                # start a fresh session (like pi /new): reset context/log/usage
 orch models <stream>                     # providers and models the backend reports
 orch model <stream> <model> [--provider <name>]  # switch a stream's model profile
 orch mcp [--socket <path>] [--actor <name>]      # MCP stdio server for the chief agent
@@ -169,7 +170,10 @@ Tools: `list_streams`, `list_permissions`, `get_stream_status`, `get_stream_log`
 (the mutations require `"confirmed": true`; with policy `ask`, `answer_permission` is refused).
 `wait_for_change` long-polls the board and returns fresh streams/permissions/last sequence numbers;
 `notify_owner` shows a bold `NOTICE from chief-agent: ...` banner in the TUI (and rings the bell)
-and is journaled. Every chief action is journaled with its actor.
+and is journaled. `new_session` (confirmed) starts a fresh session in an idle stream like pi
+`/new`: the agent's context is reset, usage and the transcript ring are cleared, the old log is
+archived and the resume token is replaced, while the stream config and the journal stay. Every
+chief action is journaled with its actor.
 
 ## Manual page
 

@@ -43,6 +43,7 @@ commands:
   prompt [--socket <path>] <stream> <text>    send a prompt and print its events
   permissions [--socket <path>]               list every open permission request across streams
   answer [--socket <path>] <stream> <id> <choice>   answer one open permission request
+  new-session [--socket <path>] <stream>      start a fresh agent session in one stream (resets context)
   models [--socket <path>] <stream>           list the providers and models the stream's backend offers
   model [--socket <path>] <stream> <model> [--provider <name>]   switch the stream's model profile
   mcp [--socket <path>] [--actor <name>] [--permission-policy ask|auto]   serve the supervisor commands as MCP tools for the chief agent
@@ -65,6 +66,7 @@ fn main() {
         Some("prompt") => finish(run_prompt(&args[1..])),
         Some("permissions") => finish(run_permissions(&args[1..])),
         Some("answer") => finish(run_answer(&args[1..])),
+        Some("new-session") => finish(run_new_session(&args[1..])),
         Some("models") => finish(run_models(&args[1..])),
         Some("model") => finish(run_model(&args[1..])),
         Some("mcp") => finish(run_mcp(&args[1..])),
@@ -324,6 +326,22 @@ fn run_answer(args: &[String]) -> Result<(), String> {
         ]))
         .map_err(|error| error.0)?;
     println!("answered `{request_id}` on `{key}`: {choice}");
+    Ok(())
+}
+
+fn run_new_session(args: &[String]) -> Result<(), String> {
+    let (socket_path, words) = parse_socket_with_words(args, "new-session")?;
+    if words.len() != 1 {
+        return Err(format!("`new-session` needs a stream key\n\n{USAGE}"));
+    }
+    let stream_text = words.first().copied().unwrap_or_default();
+    let key = StreamKey::new(stream_text).map_err(|error| error.0)?;
+    let socket_path = socket_path.unwrap_or_else(default_socket);
+    let mut client = SocketClient::connect(&socket_path).map_err(|error| error.0)?;
+    client
+        .request(Json::object(vec![("command", Json::string("new_session")), ("stream", Json::string(key.as_str()))]))
+        .map_err(|error| error.0)?;
+    println!("started a new session in `{key}`");
     Ok(())
 }
 

@@ -344,6 +344,18 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             supervisor.set_model(&key, choice.clone()).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(Json::object(vec![("model", model_to_json(&choice))])))
         }
+        "new_session" => {
+            let key = request_stream(request)?;
+            let sent_by = match request.get("sent_by") {
+                None | Some(Json::Null) => "person".to_owned(),
+                Some(Json::String(text)) => text.clone(),
+                Some(other) => {
+                    return Err(format!("`sent_by` must be a string or null, found {}", other.kind()));
+                }
+            };
+            supervisor.new_session_by(&key, sent_by).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(Json::object(Vec::new())))
+        }
         "answer_permission" => {
             let key = request_stream(request)?;
             let answer = permission_answer_from_json(request).map_err(|error| error.0)?;

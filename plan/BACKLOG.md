@@ -20,6 +20,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **C9** Add new_session resetting a stream context like pi /new
+  Why: The owner asked for new sessions equivalent to pi /new: at minimum the agent context is
+   reset, and the chief should be able to start a fresh session after a stream finishes work.
+  Shape: Add AgentSession::new_session (pi sends RPC new_session and refreshes state),
+   Supervisor/socket/CLI/MCP new_session commands that refuse while working, reset the stream
+   usage/event ring and archive+clear its log, reset resume token/status, persist the snapshot
+   and broadcast SessionReset; MCP requires confirmed:true and journals the chief actor.
+  Done: pi new_session resets context via RPC; supervisor new_session clears usage/events/log
+   (archives old log), keeps config and journal, refuses working/crashed streams; CLI and MCP
+   (confirmed) expose it; TUI clears the transcript on SessionReset; tests cover backend,
+   supervisor, socket/MCP, CLI and TUI; cargo test and cargo xtask plan are green.
+  `files: crates,app/src,README.md`
+
 ## Bugs
 
 ## Next

@@ -8,6 +8,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::io::Write;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use orch_core::json::Json;
 use orch_core::jsonl::JsonlReader;
@@ -107,6 +108,28 @@ impl StateStore {
             .and_then(|()| file.flush())
             .and_then(|()| file.sync_data())
             .map_err(|error| SupervisorError::new(format!("cannot append to stream log `{}`: {error}", path.display())))
+    }
+
+    pub(crate) fn reset_log(&self, key: &StreamKey) -> Result<(), SupervisorError> {
+        let path = self.log_path(key);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {
+                let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+                let archive = self.logs_dir().join(format!("{}.jsonl.old.{nanos}", key.as_str()));
+                std::fs::rename(&path, &archive).map_err(|error| {
+                    SupervisorError::new(format!(
+                        "cannot archive stream log `{}` to `{}`: {error}",
+                        path.display(),
+                        archive.display()
+                    ))
+                })?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(SupervisorError::new(format!("cannot inspect stream log `{}`: {error}", path.display())));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn load(&self, ring_capacity: usize) -> Result<Vec<LoadedStream>, SupervisorError> {

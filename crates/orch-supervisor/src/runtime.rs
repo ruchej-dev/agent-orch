@@ -35,6 +35,10 @@ impl EventRing {
         self.items.push_back(event);
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.items.clear();
+    }
+
     pub(crate) fn recent(&self, limit: Option<usize>) -> Vec<LoggedEvent> {
         let keep = limit.unwrap_or(self.items.len());
         let skip = self.items.len().saturating_sub(keep);
@@ -127,6 +131,18 @@ impl StreamRuntime {
     }
 
     pub(crate) fn set_resume_token(&mut self, token: Option<String>) {
+        self.resume_token = token;
+    }
+
+    /// Resets the stream for a fresh agent session, keeping its config and identity.
+    pub(crate) fn begin_new_session(&mut self, token: Option<String>) {
+        self.events.clear();
+        self.next_seq = 0;
+        self.usage = UsageSummary::default();
+        self.pending_prompts.clear();
+        self.clear_waiting("the stream started a new session");
+        self.status = Status::Idle;
+        self.exit_code = None;
         self.resume_token = token;
     }
 

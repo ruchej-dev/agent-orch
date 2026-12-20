@@ -149,6 +149,11 @@ pub enum SupervisorEvent {
         /// The stream that was relaunched.
         key: StreamKey,
     },
+    /// A stream started a fresh agent session (like pi `/new`).
+    SessionReset {
+        /// The stream whose session was reset.
+        key: StreamKey,
+    },
     /// A client asked to attract the owner's attention.
     Notice {
         /// Who sent the notice (a stream key, actor or `person`).
@@ -165,6 +170,7 @@ enum Command {
     SetModel { key: StreamKey, model: ModelChoice },
     Answer { key: StreamKey, answered_by: String, answer: PermissionAnswer },
     Restart(StreamKey),
+    NewSession { key: StreamKey, by: String },
     Notify { from: String, message: String },
     ListStreams,
     ListPermissions,
@@ -353,6 +359,21 @@ impl Supervisor {
         }
     }
 
+    /// Starts a fresh session for an idle stream as the person.
+    pub fn new_session(&self, key: &StreamKey) -> Result<(), SupervisorError> {
+        self.new_session_by(key, "person")
+    }
+
+    /// Starts a fresh session for an idle stream on behalf of a named client.
+    pub fn new_session_by(&self, key: &StreamKey, by: impl Into<String>) -> Result<(), SupervisorError> {
+        let by = by.into();
+        if by.trim().is_empty() {
+            return Err(SupervisorError::new("a new session needs a non-empty `sent_by`"));
+        }
+        let response = self.request(Command::NewSession { key: key.clone(), by })?;
+        expect_unit(response, "new_session")
+    }
+
     /// Broadcasts an attention notice from a named client and journals it.
     pub fn notify(&self, from: impl Into<String>, message: impl Into<String>) -> Result<(), SupervisorError> {
         let from = from.into();
@@ -508,6 +529,7 @@ impl LoopState {
                 self.answer_stream(&key, &answered_by, answer).map(|()| Response::Unit)
             }
             Command::Restart(key) => self.restart_stream(&key).map(|view| Response::Stream(Box::new(view))),
+            Command::NewSession { key, by } => self.new_session_stream(&key, &by).map(|()| Response::Unit),
             Command::Notify { from, message } => {
                 self.journal.record_notice(&from, &message)?;
                 broadcast(&mut self.subscribers, SupervisorEvent::Notice { from, message });
@@ -620,6 +642,46 @@ impl LoopState {
 
     fn instructions_for(&self, key: &StreamKey) -> Option<String> {
         if self.chief.as_ref() == Some(key) { self.chief_instructions.clone() } else { None }
+    }
+
+    fn new_session_stream(&mut self, key: &StreamKey, by: &str) -> Result<(), SupervisorError> {
+        {
+            let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
+            match runtime.status {
+                Status::Working | Status::WaitingForPermission => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is busy (status: {}); abort or wait for the turn to end before starting a new session",
+                        runtime.status.word()
+                    )));
+                }
+                Status::Crashed => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is crashed; restart it before starting a new session"
+                    )));
+                }
+                Status::Resuming => {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{key}` is resuming; wait for its first event before starting a new session"
+                    )));
+                }
+                Status::Idle => {}
+            }
+            let session = runtime.session.as_mut().ok_or_else(|| no_session(key))?;
+            session
+                .new_session()
+                .map_err(|error| SupervisorError::new(format!("stream `{key}` refused the new session: {error}")))?;
+            let token = session.session_token();
+            runtime.begin_new_session(token);
+        }
+        if by != "person" {
+            self.journal.record_send(key, "new_session", "", by)?;
+        }
+        if let Some(store) = &self.state {
+            store.reset_log(key)?;
+        }
+        self.persist_record(key);
+        broadcast(&mut self.subscribers, SupervisorEvent::SessionReset { key: key.clone() });
+        Ok(())
     }
 
     fn persist_record(&self, key: &StreamKey) {

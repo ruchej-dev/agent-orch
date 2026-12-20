@@ -39,6 +39,10 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   bottom info line, and statuses use bright working/waiting/idle colors (B5); the TUI uses explicit
   truecolor RGB colors so themes cannot wash them to gray, and every transcript prefix has its own
   color (B6).
+- `orch new-session <stream>` and the confirmed MCP `new_session` tool start a fresh session in an
+  idle stream like pi `/new`: context, usage and transcript ring reset, the old log is archived and
+  the resume token replaced; busy/crashed streams are refused and the TUI clears the transcript
+  (C9).
 - The chief stream receives a generated role/system prompt (tools, stream key/label matching,
   watching and permission policy) plus project settings from `orch.json` (`chief.instructions`,
   `chief.permission_policy` ask|auto, `chief.permission_rules`); `wait_for_change`,

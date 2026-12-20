@@ -1,7 +1,7 @@
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
+use orch_core::{AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
 use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
 use orch_supervisor::{
     ModelCatalog, SendCommand, SendOutcome, StreamSpec, StreamView, Supervisor, SupervisorConfig, SupervisorError,
@@ -525,5 +525,46 @@ fn only_the_chief_stream_receives_the_supervisor_tool_server() -> TestResult {
     let dev_launch = control.launches(&dev).into_iter().next().ok_or("dev did not launch")?;
     assert_eq!(dev_launch.tool_server, None, "ordinary streams do not get the tool server");
     assert_eq!(dev_launch.instructions, None, "ordinary streams do not get the chief prompt");
+    Ok(())
+}
+
+#[test]
+fn new_session_resets_usage_events_and_refuses_busy_streams() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    assert!(control.emit(&dev, AgentEvent::Message { text: "old context".to_owned() }));
+    assert!(control.emit(
+        &dev,
+        AgentEvent::Usage(AgentUsage {
+            input: 1_000,
+            output: 2_000,
+            cache_read: 9_000,
+            cache_write: 0,
+            total_tokens: 500_000,
+            cost_micros: 389_000,
+            context_window: Some(1_000_000),
+            auto_compact: Some(true),
+        })
+    ));
+    for _ in 0..200 {
+        if supervisor.stream(&dev).is_ok_and(|view| view.usage.context_tokens == 500_000) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!supervisor.recent_events(&dev, None)?.is_empty());
+    supervisor.new_session(&dev)?;
+    assert_eq!(control.calls(&dev).last(), Some(&FakeCall::NewSession));
+    assert!(supervisor.recent_events(&dev, None)?.is_empty(), "new session clears the transcript events");
+    let view = supervisor.stream(&dev)?;
+    assert_eq!(view.usage.context_tokens, 0);
+    assert_eq!(view.usage.input, 0);
+    assert_eq!(view.status, Status::Idle);
+
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("work".to_owned()))?, SendOutcome::Started);
+    let error = supervisor.new_session(&dev).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("busy") && error.contains("working"), "busy stream is refused: {error}");
+    assert_eq!(control.calls(&dev).iter().filter(|call| matches!(call, FakeCall::NewSession)).count(), 1);
     Ok(())
 }

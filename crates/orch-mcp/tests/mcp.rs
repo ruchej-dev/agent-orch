@@ -151,6 +151,7 @@ fn a_scripted_chief_watches_the_board_and_acts_only_after_confirmation() -> Test
         "wait_for_change",
         "notify_owner",
         "send_prompt",
+        "new_session",
         "answer_permission",
     ] {
         assert!(tools.contains(&required), "tool `{required}` is listed: {tools:?}");
@@ -315,6 +316,27 @@ fn a_scripted_chief_watches_the_board_and_acts_only_after_confirmation() -> Test
     assert!(is_error, "ask policy refuses self-answering: {refused}");
     assert!(refused.contains("permission_policy"), "refusal names the policy: {refused}");
     assert_eq!(journal_records(&journal_path)?.len(), 3, "a refused answer writes no journal record");
+
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    wait_for(|| supervisor.stream(&dev).is_ok_and(|view| view.status == Status::Idle), "dev idle before new_session")?;
+    let (refused, is_error) = tool_call(
+        &mut mcp,
+        "new_session",
+        Json::object(vec![("stream", Json::string("dev")), ("confirmed", Json::Bool(false))]),
+    )?;
+    assert!(is_error && refused.contains("confirmation"), "unconfirmed new_session is refused: {refused}");
+    let (started, is_error) = tool_call(
+        &mut mcp,
+        "new_session",
+        Json::object(vec![("stream", Json::string("dev")), ("confirmed", Json::Bool(true))]),
+    )?;
+    assert!(!is_error, "confirmed new_session passes: {started}");
+    assert_eq!(control.calls(&dev).last(), Some(&FakeCall::NewSession));
+    let records = journal_records(&journal_path)?;
+    assert_eq!(records.len(), 4);
+    let reset = records.get(3).ok_or("missing new_session journal record")?;
+    assert_eq!(reset.get("action").and_then(Json::as_str), Some("new_session"));
+    assert_eq!(reset.get("sent_by").and_then(Json::as_str), Some(DEFAULT_ACTOR));
     Ok(())
 }
 

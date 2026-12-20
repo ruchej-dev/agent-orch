@@ -374,6 +374,10 @@ impl AgentSession for ModelEchoSession {
         Ok(())
     }
 
+    fn new_session(&mut self) -> Result<(), BackendError> {
+        Ok(())
+    }
+
     fn answer_permission(&mut self, _answer: PermissionAnswer) -> Result<(), BackendError> {
         Ok(())
     }
@@ -417,6 +421,10 @@ fn models_and_model_cli_list_and_switch_the_profile_for_the_next_turn() -> TestR
     let stderr = String::from_utf8(refused.stderr)?;
     assert!(stderr.contains("Model not found: missing"), "got `{stderr}`");
     assert_eq!(supervisor.stream(&dev)?.model, ModelChoice { provider: Some("q".to_owned()), model: "m2".to_owned() });
+
+    let reset = run_orch(&["new-session", "--socket", &socket, "dev"])?;
+    assert!(reset.status.success(), "new-session failed: {}", String::from_utf8_lossy(&reset.stderr));
+    assert!(String::from_utf8(reset.stdout)?.contains("started a new session in `dev`"));
     Ok(())
 }
 

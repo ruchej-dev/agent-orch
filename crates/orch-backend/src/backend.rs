@@ -82,6 +82,10 @@ pub trait AgentSession: Send {
     fn abort(&mut self) -> Result<(), BackendError>;
     /// Switches the model the next turn uses.
     fn set_model(&mut self, model: ModelChoice) -> Result<(), BackendError>;
+    /// Starts a fresh session for this stream (like pi `/new`), resetting the conversation context.
+    fn new_session(&mut self) -> Result<(), BackendError> {
+        Err(BackendError::new("this backend does not support starting a new session"))
+    }
     /// Answers an open permission request.
     fn answer_permission(&mut self, answer: PermissionAnswer) -> Result<(), BackendError>;
     /// The opaque session reference this session can be resumed with, when the backend has one.

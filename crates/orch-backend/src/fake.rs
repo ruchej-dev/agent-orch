@@ -23,6 +23,8 @@ pub enum FakeCall {
     Abort,
     /// `set_model` with the requested model.
     SetModel(ModelChoice),
+    /// `new_session` requested.
+    NewSession,
     /// `answer_permission` with the validated answer.
     Answer(PermissionAnswer),
     /// `shutdown` when the supervisor stopped.
@@ -173,6 +175,14 @@ impl AgentSession for FakeSession {
         self.record(FakeCall::SetModel(model));
         if let Some(reason) = lock(&self.shared).set_model_error.clone() {
             return Err(BackendError::new(reason));
+        }
+        Ok(())
+    }
+
+    fn new_session(&mut self) -> Result<(), BackendError> {
+        self.record(FakeCall::NewSession);
+        if self.resume_token.is_some() {
+            self.resume_token = Some(format!("fake-new:{}", self.key));
         }
         Ok(())
     }

@@ -115,6 +115,14 @@ Ask a stream to stop its running turn.
 List every open permission request across streams with stream, request id, title, options and
 detail.
 .TP
+.B new-session
+.RB [ \-\-socket
+.IR path ]
+.I stream
+Start a fresh agent session in an idle stream like pi `/new`: reset the conversation context,
+usage metrics and event ring, archive the old log and replace the resume token; refuse busy or
+crashed streams. The stream config and journal are kept.
+.TP
 .B answer
 .RB [ \-\-socket
 .IR path ]
@@ -325,9 +333,11 @@ and
 .BR answer_permission ,
 plus
 .BR get_last_message ,
-.BR wait_for_change
+.BR wait_for_change ,
+.BR notify_owner
 and
-.BR notify_owner ,
+.BR new_session
+(confirmed, like pi `/new`),
 each mapping to the supervisor socket command. The first four are read-only;
 .B send_prompt
 and

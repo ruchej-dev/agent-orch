@@ -116,6 +116,7 @@ impl McpServer {
             "get_stream_log" => self.tool_stream_command("get_stream_log", &arguments, vec!["limit"]),
             "get_last_message" => self.tool_last_message(&arguments),
             "send_prompt" => self.tool_send_prompt(&arguments),
+            "new_session" => self.tool_new_session(&arguments),
             "answer_permission" => self.tool_answer_permission(&arguments),
             "notify_owner" => self.tool_notify_owner(&arguments),
             "wait_for_change" => self.tool_wait_for_change(&arguments),
@@ -145,6 +146,22 @@ impl McpServer {
             }
         }
         let result = self.call_socket(Json::Object(fields))?;
+        Ok(result.to_json_string())
+    }
+
+    fn tool_new_session(&mut self, arguments: &Json) -> Result<String, String> {
+        let stream = required_string(arguments, "stream")?;
+        let confirmed = arguments.get("confirmed").and_then(Json::as_bool).unwrap_or(false);
+        if !confirmed {
+            return Err(format!(
+                "new_session for stream `{stream}` is refused without confirmation; pass `confirmed: true` to reset its session"
+            ));
+        }
+        let result = self.call_socket(Json::object(vec![
+            ("command", Json::string("new_session")),
+            ("stream", Json::string(stream)),
+            ("sent_by", Json::string(self.actor.clone())),
+        ]))?;
         Ok(result.to_json_string())
     }
 
@@ -461,6 +478,26 @@ fn tool_list() -> Json {
                         ("confirmed", Json::object(vec![("type", Json::string("boolean"))])),
                     ],
                     &["stream", "text", "confirmed"],
+                    false,
+                ),
+            ),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("new_session")),
+            (
+                "description",
+                Json::string(
+                    "Start a fresh agent session for an idle stream (like pi /new), resetting its context, usage and transcript log. Requires confirmed: true and is journaled under the caller's name.",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema(
+                    vec![
+                        ("stream", string_property()),
+                        ("confirmed", Json::object(vec![("type", Json::string("boolean"))])),
+                    ],
+                    &["stream", "confirmed"],
                     false,
                 ),
             ),

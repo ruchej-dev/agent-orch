@@ -441,6 +441,19 @@ impl TuiApp {
             "stream_added" | "restarted" => {
                 self.refresh_needed = true;
             }
+            "session_reset" => {
+                self.logs.insert(key.clone(), Vec::new());
+                self.permissions.retain(|open| open.stream != key);
+                self.last_activity.insert(key.clone(), "new session".to_owned());
+                if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
+                    view.usage = UsageSummary::default();
+                    view.open_permissions.clear();
+                    view.status = Status::Idle;
+                }
+                if self.selected_key().as_ref() == Some(&key) {
+                    self.scroll = 0;
+                }
+            }
             "notice" => {
                 let from = record.get("from").and_then(Json::as_str).unwrap_or("?");
                 let message = record.get("message").and_then(Json::as_str).unwrap_or("");
@@ -2009,6 +2022,19 @@ mod tests {
         let _ = press(&mut app, KeyCode::Esc);
         let cleared = snapshot(&app, 100, 20)?;
         assert!(!cleared.contains("NOTICE from"), "escape clears the notice: {cleared}");
+        Ok(())
+    }
+    #[test]
+    fn a_session_reset_event_clears_the_transcript_and_usage() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.logs.insert(
+            dev.clone(),
+            vec![LoggedEvent { seq: 1, event: AgentEvent::Message { text: "old context".to_owned() } }],
+        );
+        assert!(app.logs.get(&dev).map(Vec::len).unwrap_or(0) > 0, "old event is in the transcript");
+        app.apply_event(&Json::object(vec![("kind", Json::string("session_reset")), ("stream", Json::string("dev"))]));
+        assert_eq!(app.logs.get(&dev).map(Vec::len), Some(0), "session reset clears the transcript");
         Ok(())
     }
 }
