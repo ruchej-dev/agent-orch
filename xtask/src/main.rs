@@ -11,8 +11,12 @@ use std::path::{Path, PathBuf};
 use state_contract::Config;
 
 fn main() {
-    let config =
-        Config { runner: "cargo xtask".to_owned(), name: "xtask".to_owned(), project: "Orch".to_owned(), ..Config::default() };
+    let config = Config {
+        runner: "cargo xtask".to_owned(),
+        name: "xtask".to_owned(),
+        project: "Orch".to_owned(),
+        ..Config::default()
+    };
     std::process::exit(state_contract::cli::run_main(&workspace_root(), &[], config));
 }
 
