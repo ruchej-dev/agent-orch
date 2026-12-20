@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=B2 state=doing base=f9269b3 updated=2026-12-20
+STATE: milestone=M1 phase=A task=- state=idle base=367f1be updated=2026-12-20
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -12,7 +12,7 @@ No agent is launched yet; the work order starts with the supervisor.
 
 ## Next
 
-B2 is next: Color-code the TUI and guide permission answers
+Nothing is scheduled: the backlog holds no open task.
 
 ## Index
 

@@ -20,7 +20,12 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B2** Color-code the TUI and guide permission answers
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **B2** Color-code the TUI and guide permission answers
   Why: The console is monochrome, so stream cards blur together and transcript events and a
    waiting permission request are hard to tell apart at a glance.
   Shape: Color-code TUI panes: status colors and selected card highlight on the left, per-event
@@ -31,13 +36,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    permission request shows an instruction banner and answering shortcuts cover pi's
    Yes/session/No options; driven snapshot and style tests pass; cargo test and cargo xtask
    plan are green.
-  `files: app/src,README.md`
+  `files: app/src,README.md` — `367f1be`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **X1** install script must build as the user and sudo only the install
   Why: Running scripts/install.sh under sudo builds with root's rustup environment, which has
    no default toolchain, so cargo fails before installing anything.
