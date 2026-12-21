@@ -3,6 +3,14 @@
 What a person using Orch notices, newest first. One line per change with its task id. Groups per
 release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edits add no line.
 
+## Unreleased
+
+### Fixed
+
+- `orch tui` always shows the `Permission Required` popup whenever a permission request is open
+  in normal mode, regardless of pane focus, and lets `a`/`f`/`d`, `1..9` and `PgUp`/`PgDn` answer
+  or scroll without first pressing `Tab` to focus the permissions pane (X20).
+
 ## 0.6.0 - 2026-12-21
 
 ### Added

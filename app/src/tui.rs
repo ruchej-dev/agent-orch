@@ -2862,11 +2862,11 @@ impl TuiApp {
             }
             key.modifiers = KeyModifiers::NONE;
         }
-        let answering_focused = self.focus == Focus::Inbox && !self.permissions.is_empty();
+        let answering = !self.permissions.is_empty();
         if let KeyCode::Char(ch) = key.code
             && ch.is_ascii_digit()
             && !key.modifiers.contains(KeyModifiers::ALT)
-            && !answering_focused
+            && !answering
         {
             if ch == '0' && self.pending_count.is_none() {
                 return None;
@@ -2964,7 +2964,7 @@ impl TuiApp {
             KeyCode::Char(']') => self.jump_attention(true),
             KeyCode::Char('[') => self.jump_attention(false),
             KeyCode::PageDown => {
-                if self.focus == Focus::Inbox && !self.permissions.is_empty() {
+                if !self.permissions.is_empty() {
                     self.scroll_permission_text(true, 10);
                 } else {
                     self.scroll_log_by(true, 10);
@@ -2972,7 +2972,7 @@ impl TuiApp {
                 None
             }
             KeyCode::PageUp => {
-                if self.focus == Focus::Inbox && !self.permissions.is_empty() {
+                if !self.permissions.is_empty() {
                     self.scroll_permission_text(false, 10);
                 } else {
                     self.scroll_log_by(false, 10);
@@ -3015,13 +3015,10 @@ impl TuiApp {
                 self.open_thinking_picker();
                 None
             }
-            KeyCode::Char('a') if self.focus == Focus::Inbox => self.answer_shortcut('a'),
-            KeyCode::Char('f') if self.focus == Focus::Inbox => self.answer_shortcut('f'),
-            KeyCode::Char('d') if self.focus == Focus::Inbox => self.answer_shortcut('d'),
-            KeyCode::Char(ch) if ch.is_ascii_digit() => {
-                if self.focus != Focus::Inbox {
-                    return None;
-                }
+            KeyCode::Char('a') if !self.permissions.is_empty() => self.answer_shortcut('a'),
+            KeyCode::Char('f') if !self.permissions.is_empty() => self.answer_shortcut('f'),
+            KeyCode::Char('d') if !self.permissions.is_empty() => self.answer_shortcut('d'),
+            KeyCode::Char(ch) if ch.is_ascii_digit() && !self.permissions.is_empty() => {
                 let index = ch.to_digit(10).and_then(|digit| usize::try_from(digit).ok())?.checked_sub(1)?;
                 self.answer_option(index)
             }
@@ -3875,7 +3872,7 @@ impl TuiApp {
         } else if self.mode == Mode::ThinkingPicker {
             self.render_thinking_picker(frame, area);
         } else {
-            if self.mode == Mode::Normal && self.focus == Focus::Inbox && !self.permissions.is_empty() {
+            if self.mode == Mode::Normal && !self.permissions.is_empty() {
                 self.render_permission_popup(frame, area);
             }
             if self.confirm_permission_answer.is_some() {
@@ -3922,19 +3919,11 @@ impl TuiApp {
         } else if let Some(notice) = &self.notice {
             (notice.clone(), Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD))
         } else if !self.permissions.is_empty() {
-            let base = if self.focus == Focus::Inbox {
-                format!(
-                    "! {} perm · {} permission request(s) waiting — answer in the focused popup (a/f/d confirm, 1..9 option)",
-                    self.permissions.len(),
-                    self.permissions.len()
-                )
-            } else {
-                format!(
-                    "! {} perm · {} permission request(s) waiting — Tab to Permissions to review and answer",
-                    self.permissions.len(),
-                    self.permissions.len()
-                )
-            };
+            let base = format!(
+                "! {} perm · {} permission request(s) waiting — answer in the popup (a/f/d confirm, 1..9 option)",
+                self.permissions.len(),
+                self.permissions.len()
+            );
             let full = format!("{} · {base}", self.header_summary());
             let text = if full.chars().count() <= usize::from(area.width) { full } else { base };
             let text = if text.chars().count() <= usize::from(area.width) {
@@ -5115,12 +5104,12 @@ impl TuiApp {
             entry("/ ; Ctrl+N / Ctrl+P", "search the transcript; next / previous match"),
             entry("Space", "toggle between the chief and the last other stream"),
             Line::raw(""),
-            heading("Permissions pane (focus it with Tab)"),
-            entry("j / k", "select an open permission request"),
-            entry("a / f / d", "allow once / allow for session / deny (only while focused)"),
-            entry("1 .. 9", "choose a numbered offered option (only while focused)"),
+            heading("Permissions popup"),
+            entry("a / f / d", "allow once / allow for session / deny"),
+            entry("1 .. 9", "choose a numbered offered option"),
             entry("y / Enter or Esc", "confirm or cancel a deny / session answer"),
             entry("PgUp / PgDn", "scroll the permission question and detail"),
+            entry("j / k (permissions pane)", "select among several open permission requests"),
             Line::raw(""),
             heading("Prompt input mode (i)"),
             entry("Enter", "send the prompt (or run the selected / command)"),
@@ -7077,16 +7066,19 @@ mod tests {
         let inbox = snapshot(&app, 100, 30)?;
         assert!(inbox.contains("Permissions (1)") && inbox.contains("r1"), "inbox lists the request: {inbox}");
         assert!(
-            inbox.contains("permission request(s) waiting") && inbox.contains("Tab to Permissions"),
-            "waiting permission shows the instruction banner without stealing the screen: {inbox}"
+            inbox.contains("permission request(s) waiting") && inbox.contains("answer in the popup"),
+            "waiting permission shows the answer instruction banner: {inbox}"
         );
         assert!(
-            inbox.contains("! 1 perm") && !inbox.contains("Permission Required"),
-            "non-focused requests stay badges and do not force a popup: {inbox}"
+            inbox.contains("! 1 perm")
+                && inbox.contains("Permission Required")
+                && inbox.contains("Run a command?")
+                && inbox.contains("cargo test")
+                && inbox.contains("[1] Allow once")
+                && inbox.contains("[2] Allow for stream")
+                && inbox.contains("[3] Deny"),
+            "an open permission always shows the full popup regardless of focus: {inbox}"
         );
-        let calls_before = control.calls(&dev).len();
-        let _ = press(&mut app, KeyCode::Char('a'));
-        assert_eq!(control.calls(&dev).len(), calls_before, "answers are ignored outside permissions focus");
         let _ = press(&mut app, KeyCode::Tab);
         let _ = press(&mut app, KeyCode::Tab);
         assert_eq!(app.focus, Focus::Inbox);
@@ -8009,24 +8001,25 @@ mod tests {
         app.streams = vec![view];
         app.permissions = vec![OpenPermission { stream: dev.clone(), request: request.clone() }];
 
-        // Outside permissions focus the request is a badge and banner only, and answer keys do nothing.
+        // Outside permissions focus the request is still a modal popup and answer keys act immediately.
         let streams_snap = snapshot(&app, 100, 24)?;
         assert!(streams_snap.contains("! 1 perm"), "the card and header badge show the request: {streams_snap}");
         assert!(
-            streams_snap.contains("! 1 perm") && streams_snap.contains("Tab to Permissions"),
-            "the banner names the request without a popup: {streams_snap}"
+            streams_snap.contains("! 1 perm") && streams_snap.contains("answer in the popup"),
+            "the banner names the request and where to answer: {streams_snap}"
         );
         assert!(
-            !streams_snap.contains("Permission Required"),
-            "the popup does not steal a non-focused screen: {streams_snap}"
+            streams_snap.contains("Permission Required")
+                && streams_snap.contains("Run a command?")
+                && streams_snap.contains("[1] Allow once"),
+            "the popup appears without permissions focus: {streams_snap}"
         );
-        assert!(press(&mut app, KeyCode::Char('a')).is_none(), "a does not answer outside focus");
-        assert!(press(&mut app, KeyCode::Char('d')).is_none(), "d does not answer outside focus");
-        assert!(press(&mut app, KeyCode::Char('1')).is_none(), "digits do not answer outside focus");
-        assert!(app.permissions.len() == 1, "the request stays open");
+        let digit_action = press(&mut app, KeyCode::Char('1')).ok_or("digit answers outside focus")?;
+        assert!(matches!(digit_action, Action::Request { tag: RequestTag::Answer { .. }, .. }));
+        assert!(app.permissions.len() == 1, "the request stays open until the reply is sent");
         let _ = press(&mut app, KeyCode::Tab);
         assert_eq!(app.focus, Focus::Log);
-        assert!(!snapshot(&app, 100, 24)?.contains("Permission Required"), "log focus keeps the request non-modal");
+        assert!(snapshot(&app, 100, 24)?.contains("Permission Required"), "log focus keeps the popup visible");
 
         let _ = press(&mut app, KeyCode::Tab);
         assert_eq!(app.focus, Focus::Inbox);
