@@ -25,6 +25,18 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Next
 
 ## Done
+- `[x]` **X20** Permission popup is hidden unless the permissions pane has focus
+  Why: The permission popup only appears when the permissions pane has focus, so an owner who
+   does not know to press Tab sees only a red inbox line and cannot discover the offered
+   answers.
+  Shape: Render the Permission Required popup whenever a permission request is open in normal
+   mode regardless of pane focus, let the a/f/d and 1..9 answer keys and PgUp/PgDn work while
+   the popup is visible, and update the banner, help, docs and tests.
+  Done: An open permission popup always appears over the normal console with its question and
+   numbered options, answers work without switching focus, and docs/CHANGELOG/tests cover the
+   behavior.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `7e3b832`
+
 - `[x]` **B28** Group streams into named collapsible lists
   Why: The stream list is flat apart from the pinned chief, so with many streams across
    projects the owner scrolls one long list and cannot fold away streams that are not relevant
