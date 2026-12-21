@@ -395,9 +395,10 @@ full body.
   Cyrillic text as typed
 
 The transcript wraps long agent messages, tool results, prompts and command output to the pane
-width, so nothing is cut off at the right edge; scrolling counts the wrapped rows. When you scroll
-away from the bottom the visible rows stay anchored while new events arrive, and the transcript
-title shows `↓ N new line(s) below`; the bottom keeps following new events and `G` returns there.
+width, so nothing is cut off at the right edge; scrolling counts the wrapped rows and clamps to the
+real overflow so short logs keep their bottom lines when the pane grows. When you scroll away from
+the bottom the visible rows stay anchored while new events arrive, and the transcript title shows
+`↓ N new line(s) below`; the bottom keeps following new events and `G` returns there.
 Long tool results and command-output blocks start collapsed as a summary row with their line
 count, and `Enter` on the selected message expands or collapses that block while keeping the
 message cursor, yank and image hitboxes aligned. Prompts and steering messages sent to a stream
