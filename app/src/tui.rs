@@ -2260,6 +2260,10 @@ impl TuiApp {
             Span::styled(label, base.fg(status_style)),
             Span::styled(" · ".to_owned(), base.fg(status_style)),
             Span::styled(view.status.word().to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                if is_chief_stream(&view.key) { format!(" {CHIEF_ICON}") } else { String::new() },
+                base.fg(status_style),
+            ),
         ]);
         let mut detail_spans = vec![Span::styled("   ".to_owned(), base.fg(status_style))];
         if let Some(level) = &view.thinking_level {
@@ -2359,9 +2363,10 @@ impl TuiApp {
             }
         }
         let shown: Vec<Line> = entries.into_iter().map(|(line, _)| line).collect();
+        let icon = if is_chief_stream(&view.key) { format!(" {CHIEF_ICON}") } else { String::new() };
         let title = match &view.label {
-            Some(label) => format!("Stream `{}` ({label}) — transcript", view.key),
-            None => format!("Stream `{}` — transcript", view.key),
+            Some(label) => format!("Stream `{}` ({label}){icon} — transcript", view.key),
+            None => format!("Stream `{}`{icon} — transcript", view.key),
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -2942,6 +2947,8 @@ fn format_usage_summary(usage: &UsageSummary) -> String {
     }
     if parts.is_empty() { "tokens: no usage yet".to_owned() } else { parts.join(" ") }
 }
+
+const CHIEF_ICON: &str = "🤖";
 
 fn is_chief_stream(key: &StreamKey) -> bool {
     key.as_str() == "chief"
@@ -4149,6 +4156,14 @@ mod tests {
         let chief_row = lines.iter().position(|line| line.contains("chief ·")).ok_or("chief row")?;
         let divider_row = lines.get(chief_row.saturating_sub(1)).ok_or("divider row")?;
         assert!(divider_row.contains("────"), "a horizontal divider sits above chief: {snap}");
+        assert!(
+            lines.get(chief_row).is_some_and(|line| line.contains(CHIEF_ICON)),
+            "chief shows the robot icon: {snap}"
+        );
+        assert!(
+            lines.iter().filter(|line| line.contains("dev ·")).all(|line| !line.contains(CHIEF_ICON)),
+            "ordinary streams do not get the robot icon: {snap}"
+        );
         Ok(())
     }
     #[test]
@@ -4203,6 +4218,10 @@ mod tests {
         let jumped = snapshot(&app, 80, 24)?;
         let left = left_panel(&jumped);
         assert!(left.contains("> chief"), "the chief row is selected after Space: {left}");
+        assert!(
+            jumped.lines().any(|line| line.contains("Stream `chief`") && line.contains(CHIEF_ICON)),
+            "the chief transcript title carries the robot icon: {jumped}"
+        );
         let _ = app.take_refresh();
         let _ = press(&mut app, KeyCode::Char(' '));
         assert_eq!(

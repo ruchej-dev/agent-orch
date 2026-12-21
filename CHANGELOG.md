@@ -7,6 +7,8 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- The chief stream shows a robot icon 🤖 in its stream row and transcript title so it stands out
+  in the console (B15).
 - The chief stream now gets broad built-in tool permissions in every project (path/write/edit,
   bash and external directories allowed, with critical secrets, privilege escalation and
   destructive commands still denied), and `chief.permission.allow`/`deny` path and command

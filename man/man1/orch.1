@@ -472,7 +472,7 @@ supports it, and sleeping keeps the resume token.
   | > dev (development) . idle | | agent: task finished                 | |
   |   stream/agent . sleeping  | | tool call bash: cargo test          | |
   |   ------------------------ | | -- turn ended --                     | |
-  |   chief agent . working    | | image: /tmp/shot.png                 | |
+  |   chief . working          | | image: /tmp/shot.png                 | |
   |                            | +--------------------------------------+ |
   +----------------------------+                                          |
   + Permissions (0)--------------------------------------------------------+
@@ -483,7 +483,8 @@ supports it, and sleeping keeps the resume token.
   tokens/cost/context metrics . CPU 12.5% . RAM 128M
 .fi
 .PP
-Stream cards show each stream's thinking level when its backend reports one.  Sleeping rows are
+Stream cards show each stream's thinking level when its backend reports one, and the chief stream
+shows a robot icon in its row and transcript title.  Sleeping rows are
 dim gray; working is bright yellow, waiting bright red, crashed bright magenta, resuming bright
 cyan and idle bright green.  The chief stream row is pinned at the bottom of the stream list while
 the other streams scroll above it, and Space jumps to the chief or back to the last other stream
