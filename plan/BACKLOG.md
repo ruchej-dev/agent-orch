@@ -23,19 +23,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **B23** Make permission answers focus-safe and interruption-free
-  Why: A permission popup appears over the console whenever any request is open and single-key
-   a/f/d/1..9 answers work globally, so an owner reading or working in normal mode can answer a
-   request by accident or lose the screen they were reading.
-  Shape: Bind answer keys only while the inbox or permission popup has focus, keep non-focused
-   requests visible as badges in the header and cards without stealing the screen, keep full
-   request details and options in focus, require confirmation for deny or remember-for-session
-   decisions, and show who answered (owner or chief auto) in the transcript and inbox; tests
-   cover focus-gated answers, badges, confirmation and rendering.
-  Done: Permission answers only fire when the request is focused, open requests remain visible
-   through badges and banner without a forced popup, irreversible or remembered choices
-   confirm, the answer shows its actor, tests and docs/CHANGELOG cover the behavior.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 - `[ ]` **B24** Show live model reasoning so a working stream visibly thinks
   Why: While a model reasons before its next message the console shows only the working
    spinner; long reasoning turns look like a hung stream and the owner cannot quickly inspect
@@ -105,6 +92,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B23** Make permission answers focus-safe and interruption-free
+  Why: A permission popup appears over the console whenever any request is open and single-key
+   a/f/d/1..9 answers work globally, so an owner reading or working in normal mode can answer a
+   request by accident or lose the screen they were reading.
+  Shape: Bind answer keys only while the inbox or permission popup has focus, keep non-focused
+   requests visible as badges in the header and cards without stealing the screen, keep full
+   request details and options in focus, require confirmation for deny or remember-for-session
+   decisions, and show who answered (owner or chief auto) in the transcript and inbox; tests
+   cover focus-gated answers, badges, confirmation and rendering.
+  Done: Permission answers only fire when the request is focused, open requests remain visible
+   through badges and banner without a forced popup, irreversible or remembered choices
+   confirm, the answer shows its actor, tests and docs/CHANGELOG cover the behavior.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `9b8fb69`
+
 - `[x]` **B22** Show focus-aware key hints and a full help overlay
   Why: The single footer spells every shortcut at once, overflows on narrow terminals and does
    not tell the owner which keys act on the focused pane or mode.
