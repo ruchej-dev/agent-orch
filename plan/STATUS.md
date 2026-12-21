@@ -1,12 +1,12 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=3413e87 updated=2026-12-22
+STATE: milestone=M1 phase=A task=- state=idle base=38034e0ff291fef39f5344c2471fd6a8effca5c8 updated=2026-12-22
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
 ## Where we are
 
-Orch 0.6.0: the supervisor owns stream state and agents over a Unix socket, reloads orch.json
+Orch 0.7.0: the supervisor owns stream state and agents over a Unix socket, reloads orch.json
 live without interrupting unchanged streams, and restores streams, logs and journals after a
 restart. The TUI shows the board with collapsible named stream groups, a pinned chief row and
 robot icon, unread/attention badges and jumps, focus-aware key hints and a keyboard help overlay,
