@@ -321,8 +321,10 @@ full body.
   cursor, and its prompt line names the target stream (`to dev`, or `to 🤖 chief` for the chief).
   Each stream keeps its own draft, cursor and prompt history with a merged global history
   fallback; switching streams restores that stream's draft and a reconnect keeps it too. `Enter`
-  sends, `Shift+Enter` / `Alt+Enter` / `Ctrl+J` (or a trailing `\` before `Enter`)
-  inserts a newline, `Ctrl+S` steers, `Esc` leaves the input and keeps the draft for that stream.
+  sends, `Ctrl+J` (or a trailing `\` before `Enter`) inserts a newline on every terminal, and
+  `Shift+Enter` / `Alt+Enter` insert a newline where the terminal supports the kitty keyboard
+  protocol (orch enables it automatically when available); `Ctrl+S` steers, `Esc` leaves the
+  input and keeps the draft for that stream.
   Edit with arrows/`Home`/`End` (or
   `Ctrl+A`/`Ctrl+E`/`Ctrl+B`/`Ctrl+F`), `Backspace`/`Delete`, `Ctrl+W` / `Alt+D` for words,
   `Ctrl+U`/`Ctrl+K` for lines and `Ctrl+Y` to yank; `Up`/`Down` move lines and browse prompt

@@ -18,10 +18,13 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode,
-    KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEventKind,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
-use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement,
+};
 use orch_core::json::Json;
 use orch_core::{AgentEvent, ModelChoice, ResourceUsage, Status, StreamKey, UsageSummary};
 use orch_supervisor::protocol::{
@@ -6515,27 +6518,43 @@ enum NetMsg {
 
 /// Runs the terminal console against the supervisor socket until the person quits.
 pub fn run(socket: PathBuf, system_colors: bool, notify: bool) -> Result<(), String> {
-    let result = run_inner(socket, system_colors, notify);
+    let mut enhanced_keyboard = false;
+    let result = run_inner(socket, system_colors, notify, &mut enhanced_keyboard);
     let _ = disable_raw_mode();
     let mut stdout = std::io::stdout();
+    if enhanced_keyboard {
+        let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+    }
     let _ = execute!(stdout, DisableMouseCapture, DisableBracketedPaste, LeaveAlternateScreen, crossterm::cursor::Show);
     let _ = stdout.flush();
     result
 }
 
-fn run_inner(socket: PathBuf, system_colors: bool, notify: bool) -> Result<(), String> {
+fn run_inner(socket: PathBuf, system_colors: bool, notify: bool, enhanced_keyboard: &mut bool) -> Result<(), String> {
     let launch = ensure_supervisor_running(&socket)?;
     let supervisor_log =
         launch.as_ref().map(|launch| launch.log.clone()).unwrap_or_else(|| supervisor_log_path(&socket));
     let supervisor_pid = launch.and_then(|launch| launch.pid);
     enable_raw_mode().map_err(|error| format!("cannot put the terminal in raw mode: {error}"))?;
+    let keyboard_enhanced = supports_keyboard_enhancement().unwrap_or(false);
     let mut stdout = std::io::stdout();
-    if let Err(error) =
+    let setup = if keyboard_enhanced {
+        execute!(
+            stdout,
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste,
+            crossterm::cursor::Hide,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )
+    } else {
         execute!(stdout, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, crossterm::cursor::Hide)
-    {
+    };
+    if let Err(error) = setup {
         let _ = disable_raw_mode();
         return Err(format!("cannot open the alternate screen: {error}"));
     }
+    *enhanced_keyboard = keyboard_enhanced;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend).map_err(|error| format!("cannot start the terminal: {error}"))?;
     let (net_tx, net_rx) = mpsc::channel::<NetMsg>();

@@ -604,9 +604,11 @@ press the same keys.
 Open the prompt input: it wraps and grows with multi-line text and has a cursor, and its prompt
 line names the target stream (to dev, or to the chief robot icon and chief).  Each stream keeps
 its own draft, cursor and prompt history with a merged global history fallback; switching streams
-restores the stream's draft and reconnecting keeps it.  Enter sends a prompt, Shift+Enter,
-Alt+Enter, Ctrl+J or a trailing backslash before Enter inserts a newline, Ctrl+S sends a steer,
-and Esc leaves the input while keeping the draft for that stream.  Arrows, Home/End
+restores the stream's draft and reconnecting keeps it.  Enter sends a prompt; Ctrl+J or a
+trailing backslash before Enter inserts a newline on every terminal, while Shift+Enter and
+Alt+Enter do so where the terminal supports the kitty keyboard protocol (orch enables it
+automatically when available).  Ctrl+S sends a steer, and Esc leaves the input while keeping the
+draft for that stream.  Arrows, Home/End
 (Ctrl+A/Ctrl+E/Ctrl+B/Ctrl+F) move the cursor; Backspace/Delete, Ctrl+W/Alt+D, Ctrl+U/Ctrl+K and
 Ctrl+Y edit words and lines; Up/Down move between lines and browse prompt history; Ctrl+C clears
 then quits and Ctrl+D exits an empty editor.  A prompt sent while the stream is busy is queued

@@ -10,6 +10,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 - `orch tui` always shows the `Permission Required` popup whenever a permission request is open
   in normal mode, regardless of pane focus, and lets `a`/`f`/`d`, `1..9` and `PgUp`/`PgDn` answer
   or scroll without first pressing `Tab` to focus the permissions pane (X20).
+- `orch tui` now enables the terminal's kitty keyboard enhancement protocol when supported and
+  pops it on exit, so `Shift+Enter` and `Alt+Enter` insert a newline in the prompt editor instead
+  of submitting it; `Ctrl+J` and a trailing backslash remain the portable newline keys (X21).
 
 ## 0.6.0 - 2026-12-21
 
