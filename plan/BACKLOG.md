@@ -23,18 +23,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **B22** Show focus-aware key hints and a full help overlay
-  Why: The single footer spells every shortcut at once, overflows on narrow terminals and does
-   not tell the owner which keys act on the focused pane or mode.
-  Shape: Replace the static footer with hints for the focused pane and active mode, add a
-   full-screen ? help overlay grouped by pane and mode with close on Esc/?/q, extend the slash
-   command menu to expose help and the new console actions, and keep the connection and
-   permission banner separate from hints; tests cover footer per focus and help overlay
-   rendering.
-  Done: The footer changes with focus and mode without clipping, ? opens a grouped keyboard
-   help overlay and closes cleanly, the slash menu points at it, snapshot tests cover the
-   states, and README/man/CHANGELOG describe the overlay.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 - `[ ]` **B23** Make permission answers focus-safe and interruption-free
   Why: A permission popup appears over the console whenever any request is open and single-key
    a/f/d/1..9 answers work globally, so an owner reading or working in normal mode can answer a
@@ -117,6 +105,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B22** Show focus-aware key hints and a full help overlay
+  Why: The single footer spells every shortcut at once, overflows on narrow terminals and does
+   not tell the owner which keys act on the focused pane or mode.
+  Shape: Replace the static footer with hints for the focused pane and active mode, add a
+   full-screen ? help overlay grouped by pane and mode with close on Esc/?/q, extend the slash
+   command menu to expose help and the new console actions, and keep the connection and
+   permission banner separate from hints; tests cover footer per focus and help overlay
+   rendering.
+  Done: The footer changes with focus and mode without clipping, ? opens a grouped keyboard
+   help overlay and closes cleanly, the slash menu points at it, snapshot tests cover the
+   states, and README/man/CHANGELOG describe the overlay.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `6d5cb56`
+
 - `[x]` **B21** Add a narrow-terminal layout and transcript zoom
   Why: The fixed 32/68 split and fixed 5-line inbox squeeze the transcript and clip the footer
    on small terminals, and reading a long reply benefits from a full-width view.
