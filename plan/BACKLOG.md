@@ -23,8 +23,34 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
+- `[ ]` **B15** Give the chief stream a robot icon in the console
+  Why: The chief stream is distinguished only by its pinned row and key, and the owner asked
+   for an icon such as a robot to make it visually recognizable.
+  Shape: Show a robot icon next to the chief stream in the terminal console stream row/card and
+   transcript title, using a unicode emoji/glyph that works in the text TUI, and cover it with
+   snapshot tests plus a README note.
+  Done: The chief stream shows a robot icon in its stream row and transcript title without
+   shifting other streams, tests cover that only the chief gets it, and docs/CHANGELOG mention
+   it.
+  `files: app/src/tui.rs,README.md,CHANGELOG.md`
 
 ## Done
+- `[x]` **X19** The chief stream asks the owner for its own routine tools instead of almost full freedom
+  Why: The chief stream runs in its own workdir whose pi permission config only allows
+   mcp.orch, so every bash/read/edit/external_directory action asks the owner (41 requests in
+   z3l, 4 denied, a chief turn stalled for hours waiting for an answer);
+   chief.permission_policy only controls answering other streams, not the chief's own tools.
+  Shape: Install broad built-in chief permission rules in the pi backend for every project
+   (path/write/edit/bash/external_directory allow * with critical denies for secrets,
+   destructive commands and privilege escalation), keep mcp.orch allowed, and let orch.json
+   chief.permission allow/deny paths and commands extend the defaults (deny wins); carry the
+   overrides through LaunchSpec, reload them live and document them.
+  Done: Any project's chief runs with the built-in broad rules and only asks for critical
+   actions; chief.permission allow/deny entries extend the defaults and apply on launch and
+   live reload; tests cover defaults, overrides, config parsing and reload; docs and CHANGELOG
+   name the behaviour.
+  `files: crates/orch-backend/src/backend.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,app/src/main.rs,README.md,CHANGELOG.md` — `16d622e`
+
 - `[x]` **A5** The supervisor picks up config changes live without a restart: settings, new streams and models
   Why: orch.json is read only when orch serve starts: adding a stream (e.g. a temporary test
    stream), changing a model profile, chief instructions/rules or permission policy, or a
