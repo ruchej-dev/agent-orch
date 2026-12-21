@@ -25,6 +25,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Next
 
 ## Done
+- `[x]` **X21** Shift+Enter submits the prompt instead of inserting a newline
+  Why: The help and footer promise Shift+Enter for a new input line, but the console never
+   enables the terminal keyboard enhancement protocol, so most terminals send plain Enter and
+   the prompt is submitted instead.
+  Shape: Query keyboard enhancement support at TUI startup, push the disambiguate-escape-codes
+   flag while the console runs and pop it on exit so Shift+Enter and Alt+Enter arrive as
+   modified Enter key events; document the terminal support alongside the always-available
+   Ctrl+J and trailing-backslash newline keys.
+  Done: On terminals supporting the kitty keyboard protocol Shift+Enter inserts a newline
+   instead of submitting, the enhancement flag is cleaned up on exit, and docs/CHANGELOG/tests
+   cover the behavior.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `7255e07`
+
 - `[x]` **X20** Permission popup is hidden unless the permissions pane has focus
   Why: The permission popup only appears when the permissions pane has focus, so an owner who
    does not know to press Tab sees only a red inbox line and cannot discover the offered
