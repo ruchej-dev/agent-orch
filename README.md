@@ -275,7 +275,9 @@ field.
   open). `gg` / `G` jump to the first/last stream, permission or transcript edge; `N G` jumps to
   the N-th item or event. `Ctrl+U` / `Ctrl+D` move half a page. In the transcript, `J` / `K` move
   a highlighted message cursor between logged events and `G` returns to the tail; the transcript
-  only follows new events while at the bottom
+  only follows new events while at the bottom, keeps the scrolled rows anchored otherwise and
+  shows `↓ N new line(s) below` in the title. `Enter` on the cursor expands or collapses a long
+  tool result or command-output block
 - `/` in normal mode opens transcript search (outside the prompt input): type the query, `Enter`
   finds the next matching message from the cursor and wraps around, `Ctrl+N` / `Ctrl+P` repeat
   next / previous match, `Esc` cancels and a missing match is named
@@ -340,11 +342,16 @@ field.
   Cyrillic text as typed
 
 The transcript wraps long agent messages, tool results, prompts and command output to the pane
-width, so nothing is cut off at the right edge; scrolling counts the wrapped rows. Prompts and
-steering messages sent to a stream are logged with the stream and survive a restart; the person's
-own lines are labeled `you:`, while prompts from the chief or the supervisor carry that sender's
-name. Thinking-level changes reported by the backend or made from the console are logged in the
-transcript as `— thinking level: <level> —`.
+width, so nothing is cut off at the right edge; scrolling counts the wrapped rows. When you scroll
+away from the bottom the visible rows stay anchored while new events arrive, and the transcript
+title shows `↓ N new line(s) below`; the bottom keeps following new events and `G` returns there.
+Long tool results and command-output blocks start collapsed as a summary row with their line
+count, and `Enter` on the selected message expands or collapses that block while keeping the
+message cursor, yank and image hitboxes aligned. Prompts and steering messages sent to a stream
+are logged with the stream and survive a restart; the person's own lines are labeled `you:`, while
+prompts from the chief or the supervisor carry that sender's name. Thinking-level changes reported
+by the backend or made from the console are logged in the transcript as
+`— thinking level: <level> —`.
 
 Stream cards on the left show key, label, status, thinking level (when the backend reports one),
 unread and attention badges and last activity without repeating the provider/model: a stream waiting

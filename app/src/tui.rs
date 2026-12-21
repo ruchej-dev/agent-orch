@@ -7,7 +7,7 @@
 //! commands, so closing the console leaves every agent running and reopening it reloads the board.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -68,6 +68,7 @@ const INPUT_CHAR_LIMIT: usize = 32_000;
 const INPUT_MAX_ROWS: usize = 8;
 const SLASH_MENU_MAX_ROWS: usize = 6;
 const CLIPBOARD_CHAR_LIMIT: usize = 1_000_000;
+const COLLAPSE_LINE_THRESHOLD: usize = 6;
 
 struct SlashCommand {
     name: &'static str,
@@ -853,6 +854,8 @@ pub struct TuiApp {
     transcript_width: Cell<usize>,
     transcript_height: Cell<usize>,
     transcript_max_scroll: Cell<usize>,
+    transcript_total_lines: Cell<usize>,
+    expanded_blocks: HashSet<(StreamKey, u64)>,
     picker: Option<PickerState>,
     thinking_picker: Option<ThinkingPickerState>,
     reconnect: bool,
@@ -898,6 +901,8 @@ impl TuiApp {
             transcript_width: Cell::new(80),
             transcript_height: Cell::new(20),
             transcript_max_scroll: Cell::new(0),
+            transcript_total_lines: Cell::new(0),
+            expanded_blocks: HashSet::new(),
             picker: None,
             thinking_picker: None,
             reconnect: false,
@@ -1201,6 +1206,17 @@ impl TuiApp {
                             .message_cursor
                             .and_then(|cursor| cursor.checked_sub(dropped))
                             .map(|cursor| cursor.min(self.logs.get(&key).map_or(0, Vec::len).saturating_sub(1)));
+                    }
+                    let was_scrolled = self.scroll > 0;
+                    let old_total = self.transcript_total_lines.get();
+                    let width = self.transcript_width.get().max(1);
+                    let new_total = self.transcript_entries(&key, width).len();
+                    self.transcript_total_lines.set(new_total);
+                    if was_scrolled {
+                        let added = new_total.saturating_sub(old_total);
+                        let visible = self.transcript_height.get().max(1);
+                        let max_scroll = new_total.saturating_sub(visible);
+                        self.scroll = self.scroll.saturating_add(added).min(max_scroll);
                     }
                     if self.scroll == 0 {
                         self.mark_seen(&key);
@@ -2259,6 +2275,7 @@ impl TuiApp {
                 }
                 None
             }
+            KeyCode::Enter if self.focus == Focus::Log && self.toggle_collapse_at_cursor() => None,
             KeyCode::Char('i') | KeyCode::Enter => {
                 if self.selected_key().is_none() {
                     self.last_error = Some("no stream is selected".to_owned());
@@ -2326,6 +2343,11 @@ impl TuiApp {
     fn scroll_log_by(&mut self, down: bool, lines: usize) {
         if down {
             self.scroll = self.scroll.saturating_sub(lines);
+            if self.scroll == 0
+                && let Some(key) = self.selected_key()
+            {
+                self.mark_seen(&key);
+            }
         } else {
             self.scroll = self.scroll.saturating_add(lines);
         }
@@ -2439,6 +2461,79 @@ impl TuiApp {
         }
     }
 
+    fn command_output_block_at(&self, key: &StreamKey, index: usize) -> Option<(u64, String)> {
+        let events = self.logs.get(key)?;
+        if !matches!(events.get(index).map(|logged| &logged.event), Some(AgentEvent::CommandOutput { .. })) {
+            return None;
+        }
+        let mut start = index;
+        while start > 0
+            && matches!(
+                events.get(start.saturating_sub(1)).map(|logged| &logged.event),
+                Some(AgentEvent::CommandOutput { .. })
+            )
+        {
+            start = start.saturating_sub(1);
+        }
+        let mut text = String::new();
+        let mut cursor = start;
+        while let Some(AgentEvent::CommandOutput { text: part }) = events.get(cursor).map(|logged| &logged.event) {
+            text.push_str(part);
+            cursor = cursor.saturating_add(1);
+        }
+        let seq = events.get(start)?.seq;
+        Some((seq, text))
+    }
+
+    fn long_collapse_entry(&self, key: &StreamKey, index: usize, width: usize) -> Option<(u64, usize)> {
+        let events = self.logs.get(key)?;
+        let logged = events.get(index)?;
+        match &logged.event {
+            AgentEvent::ToolResult { .. } => {
+                let rows: usize = self
+                    .palette
+                    .event_lines(&logged.event)
+                    .iter()
+                    .map(|line| wrap_styled_line(line, width).len())
+                    .sum();
+                if rows > COLLAPSE_LINE_THRESHOLD { Some((logged.seq, rows)) } else { None }
+            }
+            AgentEvent::CommandOutput { .. } => {
+                let (seq, text) = self.command_output_block_at(key, index)?;
+                let rows: usize = self
+                    .palette
+                    .command_output_lines(&text)
+                    .iter()
+                    .map(|line| wrap_styled_line(line, width).len())
+                    .sum();
+                if rows > COLLAPSE_LINE_THRESHOLD { Some((seq, rows)) } else { None }
+            }
+            _ => None,
+        }
+    }
+
+    fn toggle_collapse_at_cursor(&mut self) -> bool {
+        let Some(key) = self.selected_key() else {
+            return false;
+        };
+        let len = self.logs.get(&key).map(Vec::len).unwrap_or(0);
+        if len == 0 {
+            return false;
+        }
+        let index = self.message_cursor.unwrap_or(len.saturating_sub(1)).min(len.saturating_sub(1));
+        self.message_cursor = Some(index);
+        let width = self.transcript_width.get().max(1);
+        let Some((seq, _)) = self.long_collapse_entry(&key, index, width) else {
+            return false;
+        };
+        let entry = (key, seq);
+        if !self.expanded_blocks.remove(&entry) {
+            self.expanded_blocks.insert(entry);
+        }
+        self.reveal_event(index);
+        true
+    }
+
     fn move_message_cursor(&mut self, forward: bool, count: usize) {
         self.focus = Focus::Log;
         let len = self.selected_key().and_then(|key| self.logs.get(&key)).map(Vec::len).unwrap_or(0);
@@ -2474,13 +2569,31 @@ impl TuiApp {
         let total = entries.len();
         let max_scroll = total.saturating_sub(visible);
         self.transcript_max_scroll.set(max_scroll);
-        let mut range: Option<(usize, usize)> = None;
-        for (row, (_, _, tag)) in entries.iter().enumerate() {
-            if *tag == Some(index) {
-                range = Some(match range {
-                    Some((first, _)) => (first, row),
-                    None => (row, row),
-                });
+        let find_range = |wanted: usize| -> Option<(usize, usize)> {
+            let mut range: Option<(usize, usize)> = None;
+            for (row, (_, _, tag)) in entries.iter().enumerate() {
+                if *tag == Some(wanted) {
+                    range = Some(match range {
+                        Some((first, _)) => (first, row),
+                        None => (row, row),
+                    });
+                }
+            }
+            range
+        };
+        let mut range = find_range(index);
+        if range.is_none() {
+            let mut nearest: Option<(usize, usize)> = None;
+            for (_, _, tag) in entries.iter() {
+                if let Some(tag) = *tag {
+                    let distance = tag.abs_diff(index);
+                    if nearest.is_none_or(|(best, _)| distance < best) {
+                        nearest = Some((distance, tag));
+                    }
+                }
+            }
+            if let Some((_, tag)) = nearest {
+                range = find_range(tag);
             }
         }
         let Some((first, last)) = range else {
@@ -2500,6 +2613,11 @@ impl TuiApp {
             new_scroll = total.saturating_sub(desired_end).min(max_scroll);
         }
         self.scroll = new_scroll;
+        if self.scroll == 0
+            && let Some(key) = self.selected_key()
+        {
+            self.mark_seen(&key);
+        }
     }
 
     fn handle_search_key(&mut self, key: KeyEvent) -> Option<Action> {
@@ -3070,9 +3188,25 @@ impl TuiApp {
         let lines = self.transcript_entries(&view.key, width);
         let visible = usize::from(area.height).saturating_sub(3).max(1);
         let total = lines.len();
+        let seen = self.last_seen.get(&view.key).copied().unwrap_or(0);
+        let new_below = if self.scroll > 0 {
+            let events = self.logs.get(&view.key);
+            lines
+                .iter()
+                .filter(|(_, _, tag)| {
+                    let Some(index) = *tag else {
+                        return false;
+                    };
+                    events.and_then(|events| events.get(index)).is_some_and(|logged| logged.seq > seen)
+                })
+                .count()
+        } else {
+            0
+        };
         self.transcript_width.set(width);
         self.transcript_height.set(visible);
         self.transcript_max_scroll.set(total.saturating_sub(visible));
+        self.transcript_total_lines.set(total);
         let end = total.saturating_sub(self.scroll.min(total));
         let start = end.saturating_sub(visible);
         let entries = lines.get(start..end).map(<[(Line, Option<String>, Option<usize>)]>::to_vec).unwrap_or_default();
@@ -3088,10 +3222,25 @@ impl TuiApp {
             }
         }
         let cursor = self.message_cursor;
+        let cursor_tag = cursor.and_then(|cursor| {
+            if lines.iter().any(|(_, _, tag)| *tag == Some(cursor)) {
+                return Some(cursor);
+            }
+            let mut nearest: Option<(usize, usize)> = None;
+            for (_, _, tag) in lines.iter() {
+                if let Some(tag) = *tag {
+                    let distance = tag.abs_diff(cursor);
+                    if nearest.is_none_or(|(best, _)| distance < best) {
+                        nearest = Some((distance, tag));
+                    }
+                }
+            }
+            nearest.map(|(_, tag)| tag)
+        });
         let shown: Vec<Line> = entries
             .into_iter()
             .map(|(mut line, _, tag)| {
-                if cursor.is_some() && tag == cursor {
+                if cursor_tag.is_some() && tag == cursor_tag {
                     for span in &mut line.spans {
                         span.style = span.style.bg(self.palette.selected_bg).add_modifier(Modifier::BOLD);
                     }
@@ -3104,7 +3253,13 @@ impl TuiApp {
             Some(query) if !query.is_empty() => format!(" · /{query}"),
             _ => String::new(),
         };
-        let follow_suffix = if self.scroll > 0 { " · scrolled (G tail)" } else { "" };
+        let follow_suffix = if new_below > 0 {
+            format!(" · ↓ {new_below} new line{} below", if new_below == 1 { "" } else { "s" })
+        } else if self.scroll > 0 {
+            " · scrolled (G tail)".to_owned()
+        } else {
+            String::new()
+        };
         let title = match &view.label {
             Some(label) => {
                 format!("{icon}Stream `{}` ({label}) — transcript{search_suffix}{follow_suffix}", view.key)
@@ -3279,7 +3434,7 @@ impl TuiApp {
                 let hint = if self.select_mode {
                     "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
                 } else {
-                    "Tab/h/l focus · j/k move/scroll · gg/G top/tail · Ctrl+U/D page · J/K message · y/Y copy · / search · Ctrl+N/P next/prev · [ / ] attention · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
+                    "Tab/h/l focus · j/k move/scroll · gg/G top/tail · Enter collapse/expand · Ctrl+U/D page · J/K message · y/Y copy · / search · Ctrl+N/P next/prev · [ / ] attention · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
                 };
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
@@ -3598,15 +3753,34 @@ impl TuiApp {
                     }
                 }
                 if !text.is_empty() {
-                    let rule =
-                        Line::from(Span::styled("─".repeat(width.max(1)), Style::default().fg(self.palette.green)));
-                    lines.push((rule.clone(), None, Some(block_index)));
-                    for line in self.palette.command_output_lines(&text) {
-                        for wrapped in wrap_styled_line(&line, width) {
+                    let rendered: Vec<Line<'static>> = self
+                        .palette
+                        .command_output_lines(&text)
+                        .into_iter()
+                        .flat_map(|line| wrap_styled_line(&line, width))
+                        .collect();
+                    let seq = events.get(block_index).map(|logged| logged.seq).unwrap_or(0);
+                    let long = rendered.len() > COLLAPSE_LINE_THRESHOLD;
+                    let expanded = self.expanded_blocks.contains(&(key.clone(), seq));
+                    if long {
+                        let label = if expanded { "collapse" } else { "expand" };
+                        let summary = Line::styled(
+                            format!("[command output: {} lines — Enter {label}]", rendered.len()),
+                            Style::default().fg(self.palette.green).add_modifier(Modifier::BOLD),
+                        );
+                        for wrapped in wrap_styled_line(&summary, width) {
                             lines.push((wrapped, None, Some(block_index)));
                         }
                     }
-                    lines.push((rule, None, Some(block_index)));
+                    if !long || expanded {
+                        let rule =
+                            Line::from(Span::styled("─".repeat(width.max(1)), Style::default().fg(self.palette.green)));
+                        lines.push((rule.clone(), None, Some(block_index)));
+                        for wrapped in rendered {
+                            lines.push((wrapped, None, Some(block_index)));
+                        }
+                        lines.push((rule, None, Some(block_index)));
+                    }
                 }
                 continue;
             }
@@ -3614,6 +3788,33 @@ impl TuiApp {
                 AgentEvent::Image { path } => Some(path.clone()),
                 _ => None,
             };
+            if let AgentEvent::ToolResult { name, ok, .. } = &logged.event {
+                let rendered: Vec<Line<'static>> = self
+                    .palette
+                    .event_lines(&logged.event)
+                    .into_iter()
+                    .flat_map(|line| wrap_styled_line(&line, width))
+                    .collect();
+                if rendered.len() > COLLAPSE_LINE_THRESHOLD {
+                    let expanded = self.expanded_blocks.contains(&(key.clone(), logged.seq));
+                    let label = if expanded { "collapse" } else { "expand" };
+                    let status = if *ok { "ok" } else { "error" };
+                    let summary = Line::styled(
+                        format!("[tool result {name} {status}: {} lines — Enter {label}]", rendered.len()),
+                        Style::default().fg(self.palette.tool_call).add_modifier(Modifier::BOLD),
+                    );
+                    for wrapped in wrap_styled_line(&summary, width) {
+                        lines.push((wrapped, None, Some(index)));
+                    }
+                    if expanded {
+                        for wrapped in rendered {
+                            lines.push((wrapped, None, Some(index)));
+                        }
+                    }
+                    index = index.saturating_add(1);
+                    continue;
+                }
+            }
             for line in self.palette.event_lines(&logged.event) {
                 for wrapped in wrap_styled_line(&line, width) {
                     lines.push((wrapped, image_path.clone(), Some(index)));
@@ -6472,16 +6673,53 @@ mod tests {
         assert_eq!(app.scroll, 0, "a fresh transcript follows the tail");
         let _ = press(&mut app, KeyCode::Char('k'));
         assert_eq!(app.scroll, 1);
+        let viewport = {
+            let _ = snapshot(&app, 100, 20)?;
+            let lines = app.transcript_entries(&dev, 80);
+            let visible = 20usize.saturating_sub(3).max(1);
+            let end = lines.len().saturating_sub(app.scroll.min(lines.len()));
+            let start = end.saturating_sub(visible);
+            lines
+                .get(start..end)
+                .map(|rows| {
+                    rows.iter()
+                        .map(|(line, _, _)| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
         app.apply_event(&record(31, "message 30"));
-        assert_eq!(app.scroll, 1, "new events do not pull a scrolled-up view back to the tail");
+        assert!(app.scroll > 1, "the scrolled view is anchored, not pulled to the tail");
+        let anchored = {
+            let _ = snapshot(&app, 100, 20)?;
+            let lines = app.transcript_entries(&dev, 80);
+            let visible = 20usize.saturating_sub(3).max(1);
+            let end = lines.len().saturating_sub(app.scroll.min(lines.len()));
+            let start = end.saturating_sub(visible);
+            lines
+                .get(start..end)
+                .map(|rows| {
+                    rows.iter()
+                        .map(|(line, _, _)| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(viewport, anchored, "new events do not move the visible transcript rows");
+        let indicator = snapshot(&app, 100, 20)?;
+        assert!(
+            indicator.contains("new line") && indicator.contains("below"),
+            "the title shows how many new lines arrived below: {indicator}"
+        );
         let _ = press(&mut app, KeyCode::Char('G'));
         assert_eq!(app.scroll, 0, "G returns to the tail and follows again");
         app.apply_event(&record(32, "message 31"));
         assert_eq!(app.unread_count(&dev), 0, "the tail marks new events seen");
         let _ = press(&mut app, KeyCode::Char('k'));
         assert!(app.scroll > 0);
+        let before = app.scroll;
         app.apply_event(&record(33, "message 32"));
-        assert_eq!(app.scroll, 1, "the scrolled view stays away from the tail");
+        assert!(app.scroll > before, "the scrolled view stays anchored while new events arrive");
         assert_eq!(app.unread_count(&dev), 1, "scrolled-away events stay unread while not following");
         Ok(())
     }
@@ -6719,6 +6957,117 @@ mod tests {
         assert_eq!(history.input.text(), "dev prompt");
         let _ = press(&mut history, KeyCode::Up);
         assert_eq!(history.input.text(), "qa own", "global entries fill in behind the stream history");
+        Ok(())
+    }
+    #[test]
+    fn transcript_collapses_long_outputs_and_keeps_rows_aligned() -> Result<(), Box<dyn std::error::Error>> {
+        let dev = key("dev")?;
+        let mut app = TuiApp::new();
+        app.streams.push(tui_stream_view("dev")?);
+        let tool_summary = (1..=12).map(|line| format!("tool-line-{line:02}")).collect::<Vec<_>>().join("\n");
+        let command_text = (1..=12).map(|line| format!("cmd-line-{line:02}\n")).collect::<String>();
+        let mut events = vec![
+            LoggedEvent { seq: 1, event: AgentEvent::Message { text: "intro".to_owned() } },
+            LoggedEvent {
+                seq: 2,
+                event: AgentEvent::ToolResult { name: "bash".to_owned(), ok: true, summary: tool_summary.clone() },
+            },
+            LoggedEvent {
+                seq: 3,
+                event: AgentEvent::Command { command: "seq 12".to_owned(), exclude_from_context: true },
+            },
+        ];
+        let lines: Vec<&str> = command_text.lines().collect();
+        for (chunk_index, chunk) in lines.chunks(4).enumerate() {
+            let text = chunk.iter().map(|line| format!("{line}\n")).collect::<String>();
+            let chunk_index = i64::try_from(chunk_index).unwrap_or(0);
+            events.push(LoggedEvent {
+                seq: u64::try_from(chunk_index).unwrap_or(0).saturating_add(4),
+                event: AgentEvent::CommandOutput { text },
+            });
+        }
+        events.push(LoggedEvent { seq: 8, event: AgentEvent::Image { path: "/tmp/shot.png".to_owned() } });
+        app.logs.insert(dev.clone(), events);
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Log);
+
+        let collapsed = snapshot(&app, 100, 30)?;
+        assert!(
+            collapsed.contains("[tool result bash ok: 12 lines — Enter expand]"),
+            "long tool result starts collapsed: {collapsed}"
+        );
+        assert!(
+            collapsed.contains("[command output: 12 lines — Enter expand]"),
+            "long command output starts collapsed: {collapsed}"
+        );
+        assert!(
+            !collapsed.contains("tool-line-05") && !collapsed.contains("cmd-line-05"),
+            "collapsed output does not flood the transcript: {collapsed}"
+        );
+        assert!(collapsed.contains("/tmp/shot.png"), "the image line remains after collapsed blocks: {collapsed}");
+
+        let _ = press(&mut app, KeyCode::Char('g'));
+        let _ = press(&mut app, KeyCode::Char('g'));
+        let _ = press(&mut app, KeyCode::Char('J'));
+        assert_eq!(app.message_cursor, Some(1));
+        let _ = press(&mut app, KeyCode::Enter);
+        let expanded = snapshot(&app, 100, 30)?;
+        assert!(
+            expanded.contains("tool-line-05") && expanded.contains("tool-line-12"),
+            "Enter expands the selected long tool result: {expanded}"
+        );
+        assert!(expanded.contains("[tool result bash ok: 12 lines — Enter collapse]"), "header offers collapse");
+        let _ = press(&mut app, KeyCode::Enter);
+        let collapsed_again = snapshot(&app, 100, 30)?;
+        assert!(
+            !collapsed_again.contains("tool-line-05") && collapsed_again.contains("Enter expand"),
+            "Enter collapses it again: {collapsed_again}"
+        );
+
+        app.message_cursor = Some(4);
+        let _ = press(&mut app, KeyCode::Enter);
+        let command_expanded = snapshot(&app, 100, 30)?;
+        assert!(
+            command_expanded.contains("cmd-line-05") && command_expanded.contains("cmd-line-12"),
+            "Enter expands a command output block even from a later output event: {command_expanded}"
+        );
+        assert!(
+            command_expanded.contains("[command output: 12 lines — Enter collapse]"),
+            "expanded command output shows the collapse summary: {command_expanded}"
+        );
+        assert!(!command_expanded.contains("tool-line-05"), "the other block stays collapsed");
+
+        app.message_cursor = Some(1);
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y copies the collapsed tool result")?;
+        match action {
+            Action::Copy { text, .. } => {
+                assert_eq!(text, tool_summary, "yank copies the raw collapsed text, not the summary row");
+            }
+            other => return Err(format!("expected a copy action, got {other:?}").into()),
+        }
+
+        let aligned = snapshot(&app, 100, 30)?;
+        let image_row =
+            aligned.lines().position(|line| line.contains("/tmp/shot.png")).ok_or("image line is rendered")?;
+        let image_row = u16::try_from(image_row)?;
+        assert_eq!(app.click_at(50, image_row), Some("/tmp/shot.png".to_owned()), "image hitbox follows the rows");
+
+        let _ = press(&mut app, KeyCode::Char('g'));
+        let _ = press(&mut app, KeyCode::Char('g'));
+        app.message_cursor = Some(5);
+        let _ = press(&mut app, KeyCode::Enter);
+        let recollapsed = snapshot(&app, 100, 30)?;
+        assert!(!recollapsed.contains("cmd-line-05"), "the command block can be collapsed again: {recollapsed}");
+        let image_row = recollapsed
+            .lines()
+            .position(|line| line.contains("/tmp/shot.png"))
+            .ok_or("image line is rendered after collapsing")?;
+        let image_row = u16::try_from(image_row)?;
+        assert_eq!(
+            app.click_at(50, image_row),
+            Some("/tmp/shot.png".to_owned()),
+            "image hitbox stays aligned after collapsing"
+        );
         Ok(())
     }
 }

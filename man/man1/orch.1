@@ -533,9 +533,12 @@ the motion (for example 5j or 3k) while no permission request is waiting, becaus
 open permission options.  gg and G jump to the first or last stream, permission or transcript
 edge, and N G jumps to the N-th item or event.  Ctrl+U and Ctrl+D move half a page.  In the
 transcript J and K move a highlighted message cursor between logged events; G returns to the
-tail, and the transcript follows new events only while at the bottom.  The chief stream row stays
-pinned at the bottom of the stream pane while the other streams scroll above it to keep the
-selected card in view.
+tail, and the transcript follows new events only while at the bottom; when scrolled away it keeps the
+visible rows anchored and the title shows how many new lines arrived below.  Long tool results
+and command-output blocks start collapsed as a summary row with their line count, and Enter on the
+selected message expands or collapses that block while cursor, yank and image hitboxes stay
+aligned.  The chief stream row stays pinned at the bottom of the stream pane while the other
+streams scroll above it to keep the selected card in view.
 .TP
 .B /
 In normal mode, open transcript search outside the prompt input.  Type the query and press

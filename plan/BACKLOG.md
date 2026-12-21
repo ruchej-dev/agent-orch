@@ -20,6 +20,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **B25** Keep the transcript reading position and collapse long tool output
+  Why: New events shift the transcript while the owner reads history, and long tool results
+   flood the pane with raw text that pushes messages far apart.
+  Shape: Anchor the viewport to the current rows when scrolled away from the bottom and
+   auto-follow only when at the bottom; add a per-event collapse toggle for long tool results
+   and command output (summary row with line count and Enter to expand or collapse), keeping
+   message cursor, yank and image hitboxes aligned with collapsed or expanded rows; tests cover
+   anchored scroll, collapse state and re-render.
+  Done: Scrolled-away history stays put when new events arrive while the bottom follows new
+   events, long tool and command outputs collapse to a summary row and expand on demand, yank
+   and image clicks still target the right content, tests/docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
 ## Bugs
 
 ## Next
@@ -76,18 +89,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    reasoning does not bloat journal or snapshots, it clears or marks finished at turn end,
    oversized text is bounded, and tests/docs/CHANGELOG cover it.
   `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-- `[ ]` **B25** Keep the transcript reading position and collapse long tool output
-  Why: New events shift the transcript while the owner reads history, and long tool results
-   flood the pane with raw text that pushes messages far apart.
-  Shape: Anchor the viewport to the current rows when scrolled away from the bottom and
-   auto-follow only when at the bottom; add a per-event collapse toggle for long tool results
-   and command output (summary row with line count and Enter to expand or collapse), keeping
-   message cursor, yank and image hitboxes aligned with collapsed or expanded rows; tests cover
-   anchored scroll, collapse state and re-render.
-  Done: Scrolled-away history stays put when new events arrive while the bottom follows new
-   events, long tool and command outputs collapse to a summary row and expand on demand, yank
-   and image clicks still target the right content, tests/docs/CHANGELOG cover it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 - `[ ]` **B26** Show the chief effective access policy in the console
   Why: Chief access settings exist only in orch.json and the pi permission config, so the owner
    cannot see from the TUI which policy is active, which built-in permissions the chief has or
@@ -138,6 +139,26 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    attention/unread badges, Enter collapses and expands a group with sensible selection and
    attention-jump behavior, tests and docs/CHANGELOG cover it.
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B29** Control and auto-start the supervisor from the TUI
+  Why: TUI cannot start or restart the supervisor, so the owner needs a second terminal to run
+   orch serve and must kill/relaunch it by hand; the supervisor must stay alive across TUI exit
+   and the next TUI must attach to it.
+  Shape: When the socket is absent, orch tui launches orch serve as a detached background
+   process (current executable, --socket, stdin null, output to .orch/serve.log, separate
+   process group) and waits for the socket; when a supervisor already serves the socket TUI
+   simply attaches and never owns or kills it on exit. Add a socket shutdown command that
+   answers and then stops the server/supervisor cleanly so a restart releases the socket. Add a
+   supervisor overlay/panel in the TUI with connection state, socket path, PID when owned, log
+   tail, reload and restart actions; restart asks confirmation and warns active turns interrupt
+   before shutting down, respawning detached and reconnecting. Keep it usable over SSH/tmux, no
+   embedded PTY. Tests cover shutdown protocol, detached launch, reattach, panel rendering and
+   restart confirmation.
+  Done: orch tui starts a detached supervisor when the socket is absent and attaches to an
+   already-running one; killing or restarting the TUI leaves the supervisor alive and the next
+   TUI reconnects to the same streams; a confirmed TUI restart cleanly shuts down, respawns and
+   reconnects; the panel shows status and log tail with reload/restart; tests and
+   docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,app/src/main.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/supervisor.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
 - `[x]` **B20** Keep input drafts and history per stream with an explicit target

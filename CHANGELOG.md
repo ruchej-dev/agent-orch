@@ -7,6 +7,10 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- `orch tui` keeps a scrolled-away transcript anchored when new events arrive and shows
+  `↓ N new line(s) below` in the title, and collapses long tool results and command-output blocks
+  to a line-count summary that `Enter` expands or collapses without breaking the message cursor,
+  yank or image hitboxes (B25).
 - `orch tui` keeps the input draft, cursor and prompt history per stream (with merged global
   history fallback), restores the draft on stream switch and reconnect, names the target stream
   on the prompt line (with the chief robot icon), keeps `!` commands scoped to that target, and
