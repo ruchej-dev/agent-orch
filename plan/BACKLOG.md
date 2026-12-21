@@ -23,7 +23,9 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **A5** The supervisor picks up config changes live without a restart: settings, new streams and models
+
+## Done
+- `[x]` **A5** The supervisor picks up config changes live without a restart: settings, new streams and models
   Why: orch.json is read only when orch serve starts: adding a stream (e.g. a temporary test
    stream), changing a model profile, chief instructions/rules or permission policy, or a
    workdir requires restarting the supervisor, which kills every live stream and can lose
@@ -38,9 +40,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    settings/policy/models without restarting the supervisor or interrupting unchanged live
    streams; conflicting changes are refused with a readable sentence; tests and docs cover the
    behaviour.
-  `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,app/src/main.rs,README.md`
+  `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,app/src/main.rs,README.md` — `416be79`
 
-## Done
 - `[x]` **X18** A pi RPC record over 4 MiB kills the stream and leaves it stuck working
   Why: crates/orch-core/src/jsonl.rs caps a JSONL record at 4 MiB; pi sends a whole tool result
    in one event, so a large output (seen 2026-12-21: stream-core after N48/P36/V7, likely a big
