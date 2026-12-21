@@ -23,23 +23,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **B24** Show live model reasoning so a working stream visibly thinks
-  Why: While a model reasons before its next message the console shows only the working
-   spinner; long reasoning turns look like a hung stream and the owner cannot quickly inspect
-   what the model is thinking.
-  Shape: Map backend reasoning deltas (pi message_update thinking deltas and final thinking
-   content blocks) into a bounded ephemeral reasoning event; carry a bounded latest-reasoning
-   buffer through supervisor stream state, StreamView and pushed protocol events without
-   writing it to the durable journal or snapshots; show a compact last-line thinking indicator
-   on the working card and let a key or slash command open a scrollable live reasoning overlay
-   for the selected stream, cleared or marked finished at turn end and on new session; cap
-   buffer and event text; tests cover backend mapping, supervisor/protocol buffer and TUI
-   card/overlay.
-  Done: A working stream streams live reasoning into a bounded buffer shown as a compact
-   indicator on the card, a key opens a scrollable reasoning overlay for the selected stream,
-   reasoning does not bloat journal or snapshots, it clears or marks finished at turn end,
-   oversized text is bounded, and tests/docs/CHANGELOG cover it.
-  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 - `[ ]` **B26** Show the chief effective access policy in the console
   Why: Chief access settings exist only in orch.json and the pi permission config, so the owner
    cannot see from the TUI which policy is active, which built-in permissions the chief has or
@@ -92,6 +75,24 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B24** Show live model reasoning so a working stream visibly thinks
+  Why: While a model reasons before its next message the console shows only the working
+   spinner; long reasoning turns look like a hung stream and the owner cannot quickly inspect
+   what the model is thinking.
+  Shape: Map backend reasoning deltas (pi message_update thinking deltas and final thinking
+   content blocks) into a bounded ephemeral reasoning event; carry a bounded latest-reasoning
+   buffer through supervisor stream state, StreamView and pushed protocol events without
+   writing it to the durable journal or snapshots; show a compact last-line thinking indicator
+   on the working card and let a key or slash command open a scrollable live reasoning overlay
+   for the selected stream, cleared or marked finished at turn end and on new session; cap
+   buffer and event text; tests cover backend mapping, supervisor/protocol buffer and TUI
+   card/overlay.
+  Done: A working stream streams live reasoning into a bounded buffer shown as a compact
+   indicator on the card, a key opens a scrollable reasoning overlay for the selected stream,
+   reasoning does not bloat journal or snapshots, it clears or marks finished at turn end,
+   oversized text is bounded, and tests/docs/CHANGELOG cover it.
+  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `8b6b3c1`
+
 - `[x]` **B23** Make permission answers focus-safe and interruption-free
   Why: A permission popup appears over the console whenever any request is open and single-key
    a/f/d/1..9 answers work globally, so an owner reading or working in normal mode can answer a
