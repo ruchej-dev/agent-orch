@@ -7,6 +7,10 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- `orch tui` keeps the input draft, cursor and prompt history per stream (with merged global
+  history fallback), restores the draft on stream switch and reconnect, names the target stream
+  on the prompt line (with the chief robot icon), keeps `!` commands scoped to that target, and
+  leaves the draft in place on `Esc` (B20).
 - `orch tui` yanks a message at the transcript cursor (`y`) or the selected stream's last agent
   reply (`Y`) as plain contiguous text through OSC 52 with a clipboard-helper fallback, showing
   a notice naming the copied stream and message (B19).

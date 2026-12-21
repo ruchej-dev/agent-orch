@@ -741,6 +741,19 @@ impl InputEditor {
         self.exit_history();
     }
 
+    fn merge_history(&mut self, global: &[String]) {
+        for entry in global {
+            if self.history.len() >= 100 {
+                break;
+            }
+            if !self.history.iter().any(|existing| existing == entry) {
+                self.history.push(entry.clone());
+            }
+        }
+        self.history.truncate(100);
+        self.exit_history();
+    }
+
     fn history_previous(&mut self) {
         if self.history.is_empty() {
             return;
@@ -828,6 +841,8 @@ pub struct TuiApp {
     scroll: usize,
     mode: Mode,
     input: InputEditor,
+    drafts: HashMap<StreamKey, InputEditor>,
+    global_history: Vec<String>,
     autocomplete_cursor: usize,
     autocomplete_hidden: bool,
     message_cursor: Option<usize>,
@@ -871,6 +886,8 @@ impl TuiApp {
             scroll: 0,
             mode: Mode::Normal,
             input: InputEditor::default(),
+            drafts: HashMap::new(),
+            global_history: Vec::new(),
             autocomplete_cursor: 0,
             autocomplete_hidden: false,
             message_cursor: None,
@@ -1017,7 +1034,17 @@ impl TuiApp {
         if index >= self.streams.len() {
             return;
         }
-        self.selected = index;
+        let previous_key = self.selected_key();
+        let new_key = self.streams.get(index).map(|view| view.key.clone());
+        if previous_key != new_key {
+            if let Some(key) = previous_key {
+                self.drafts.insert(key, self.input.clone());
+            }
+            self.selected = index;
+            self.restore_draft_for(new_key.as_ref());
+        } else {
+            self.selected = index;
+        }
         self.scroll = 0;
         self.message_cursor = None;
         self.pending_count = None;
@@ -1027,6 +1054,43 @@ impl TuiApp {
         }
         self.refresh_needed = true;
         self.remember_selection();
+    }
+
+    fn save_draft_for_selected(&mut self) {
+        if let Some(key) = self.selected_key() {
+            self.drafts.insert(key, self.input.clone());
+        }
+    }
+
+    fn restore_draft_for(&mut self, key: Option<&StreamKey>) {
+        let mut editor = key.and_then(|key| self.drafts.get(key).cloned()).unwrap_or_default();
+        editor.merge_history(&self.global_history);
+        self.input = editor;
+        self.autocomplete_cursor = 0;
+        self.autocomplete_hidden = false;
+    }
+
+    fn input_target_label(&self) -> String {
+        match self.selected_key() {
+            Some(key) if is_chief_stream(&key) => format!("{CHIEF_ICON} {key}"),
+            Some(key) => key.to_string(),
+            None => "no stream".to_owned(),
+        }
+    }
+
+    fn remember_prompt(&mut self, text: &str) {
+        self.input.remember(text);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(position) = self.global_history.iter().position(|entry| entry == trimmed) {
+            self.global_history.remove(position);
+        }
+        self.global_history.insert(0, trimmed.to_owned());
+        if self.global_history.len() > 100 {
+            self.global_history.truncate(100);
+        }
     }
 
     /// Feeds one pushed supervisor event record into the board.
@@ -1228,10 +1292,22 @@ impl TuiApp {
                     }
                 }
                 self.streams = streams;
-                self.selected =
-                    selected_key.and_then(|key| self.streams.iter().position(|view| view.key == key)).unwrap_or(0);
-                if self.selected >= self.streams.len() {
-                    self.selected = self.streams.len().saturating_sub(1);
+                let mut selected = selected_key
+                    .as_ref()
+                    .and_then(|key| self.streams.iter().position(|view| &view.key == key))
+                    .unwrap_or(0);
+                if selected >= self.streams.len() {
+                    selected = self.streams.len().saturating_sub(1);
+                }
+                let new_key = self.streams.get(selected).map(|view| view.key.clone());
+                if new_key != selected_key {
+                    if let Some(key) = selected_key {
+                        self.drafts.insert(key, self.input.clone());
+                    }
+                    self.selected = selected;
+                    self.restore_draft_for(new_key.as_ref());
+                } else {
+                    self.selected = selected;
                 }
                 self.last_error = None;
                 self.remember_selection();
@@ -1435,8 +1511,8 @@ impl TuiApp {
         let rows = rows.len().min(INPUT_MAX_ROWS);
         let menu_rows = self.visible_slash_matches().len().min(SLASH_MENU_MAX_ROWS);
         let cap = usize::from(height.saturating_sub(11))
-            .clamp(3, INPUT_MAX_ROWS.saturating_add(SLASH_MENU_MAX_ROWS).saturating_add(1));
-        let height = rows.saturating_add(menu_rows).saturating_add(1).max(3).min(cap);
+            .clamp(3, INPUT_MAX_ROWS.saturating_add(SLASH_MENU_MAX_ROWS).saturating_add(2));
+        let height = rows.saturating_add(menu_rows).saturating_add(2).max(3).min(cap);
         u16::try_from(height).unwrap_or(3)
     }
 
@@ -1670,8 +1746,9 @@ impl TuiApp {
 
     fn submit_prompt(&mut self) -> Option<Action> {
         let text = self.input.text().trim().to_owned();
-        self.input.remember(&text);
+        self.remember_prompt(&text);
         self.input.clear();
+        self.save_draft_for_selected();
         self.mode = Mode::Normal;
         if text.is_empty() {
             self.last_error = Some("an empty prompt is not sent".to_owned());
@@ -1738,8 +1815,9 @@ impl TuiApp {
 
     fn submit_steer(&mut self) -> Option<Action> {
         let text = self.input.text().trim().to_owned();
-        self.input.remember(&text);
+        self.remember_prompt(&text);
         self.input.clear();
+        self.save_draft_for_selected();
         self.mode = Mode::Normal;
         if text.is_empty() {
             self.last_error = Some("an empty steering message is not sent".to_owned());
@@ -1777,7 +1855,8 @@ impl TuiApp {
                     return None;
                 }
                 self.mode = Mode::Normal;
-                self.input.clear();
+                self.input.exit_history();
+                self.save_draft_for_selected();
                 None
             }
             KeyCode::Tab if menu_open => {
@@ -2186,7 +2265,7 @@ impl TuiApp {
                     return None;
                 }
                 self.mode = Mode::Input;
-                self.input.clear();
+                self.input.exit_history();
                 self.autocomplete_cursor = 0;
                 self.autocomplete_hidden = false;
                 None
@@ -3094,13 +3173,18 @@ impl TuiApp {
                 let (rows, cursor_row) = wrapped_input_display(&self.input.text(), self.input.cursor, wrap_width);
                 let menu_matches = self.visible_slash_matches();
                 let menu_rows =
-                    menu_matches.len().min(SLASH_MENU_MAX_ROWS).min(usize::from(area.height).saturating_sub(2));
-                let visible = usize::from(area.height).saturating_sub(1).saturating_sub(menu_rows).max(1);
+                    menu_matches.len().min(SLASH_MENU_MAX_ROWS).min(usize::from(area.height).saturating_sub(3));
+                let visible = usize::from(area.height).saturating_sub(2).saturating_sub(menu_rows).max(1);
                 let visible = visible.min(rows.len()).max(1);
                 let start =
                     if cursor_row >= visible { cursor_row.saturating_add(1).saturating_sub(visible) } else { 0 };
                 let start = start.min(rows.len().saturating_sub(visible));
-                let mut lines = Vec::with_capacity(visible.saturating_add(menu_rows).saturating_add(1));
+                let target = self.input_target_label();
+                let mut lines = Vec::with_capacity(visible.saturating_add(menu_rows).saturating_add(2));
+                lines.push(Line::styled(
+                    format!("to {target}"),
+                    Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD),
+                ));
                 for (offset, row) in rows.iter().skip(start).take(visible).enumerate() {
                     let index = start.saturating_add(offset);
                     let prefix = if index == 0 { "> " } else { "  " };
@@ -3142,11 +3226,11 @@ impl TuiApp {
                 let hint = if menu_rows > 0 {
                     "Tab complete · Enter run · ↑/↓ choose · Esc close"
                 } else if bash_mode {
-                    "terminal command · Enter runs it in the stream workdir · output stays local, never sent to the agent · Esc cancel"
+                    "terminal command · Enter runs it in the stream workdir · output stays local, never sent to the agent · Esc leaves draft"
                 } else if busy {
-                    "stream busy · Enter queues prompt · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steers now · Esc cancel"
+                    "stream busy · Enter queues prompt · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steers now · Esc leaves draft"
                 } else {
-                    "Enter send · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steer · Esc cancel"
+                    "Enter send · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steer · Esc leaves draft"
                 };
                 let hint_style = if bash_mode || menu_rows > 0 {
                     Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD)
@@ -5332,6 +5416,7 @@ mod tests {
         assert!(app.visible_slash_matches().is_empty());
         let _ = press(&mut app, KeyCode::Esc);
         assert_eq!(app.mode, Mode::Normal);
+        app.input.clear();
         let _ = press(&mut app, KeyCode::Char('i'));
         app.input.insert_text("/help");
         assert!(press(&mut app, KeyCode::Enter).is_none());
@@ -6518,6 +6603,122 @@ mod tests {
             .err()
             .ok_or("no path reports an error")?;
         assert!(error.contains("clipboard helper"), "the failure explains what is missing: {error}");
+        Ok(())
+    }
+    fn type_chars(app: &mut TuiApp, text: &str) {
+        for ch in text.chars() {
+            let _ = press(app, KeyCode::Char(ch));
+        }
+    }
+
+    #[test]
+    fn input_drafts_history_and_target_are_per_stream() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        app.streams = vec![tui_stream_view("dev")?, tui_stream_view("qa")?, tui_stream_view("chief")?];
+
+        let _ = press(&mut app, KeyCode::Char('i'));
+        type_chars(&mut app, "draft dev");
+        for _ in 0..3 {
+            let _ = press(&mut app, KeyCode::Left);
+        }
+        assert_eq!(app.input.cursor, 6);
+        let dev_input = snapshot(&app, 120, 24)?;
+        assert!(dev_input.contains("to dev"), "input names the target stream: {dev_input}");
+        let _ = press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.input.text(), "draft dev", "leaving the prompt keeps the draft for its stream");
+
+        let _ = press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.selected_key().map(|key| key.as_str().to_owned()), Some("qa".to_owned()));
+        assert!(app.input.is_empty(), "another stream does not inherit the previous draft");
+        let _ = press(&mut app, KeyCode::Char('i'));
+        let qa_input = snapshot(&app, 120, 24)?;
+        assert!(qa_input.contains("to qa"), "input names the new target: {qa_input}");
+        type_chars(&mut app, "!echo qa");
+        let _ = press(&mut app, KeyCode::Esc);
+
+        let _ = press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.selected_key().map(|key| key.as_str().to_owned()), Some("dev".to_owned()));
+        let _ = press(&mut app, KeyCode::Char('i'));
+        assert_eq!(app.input.text(), "draft dev", "returning restores the stream draft");
+        assert_eq!(app.input.cursor, 6, "the draft cursor position is restored too");
+        app.input.set_text("!echo dev");
+        let _ = press(&mut app, KeyCode::Esc);
+        let _ = press(&mut app, KeyCode::Char('j'));
+        let _ = press(&mut app, KeyCode::Char('i'));
+        assert_eq!(app.input.text(), "!echo qa", "the ! command belongs to qa");
+        let _ = press(&mut app, KeyCode::Esc);
+        let _ = press(&mut app, KeyCode::Char('k'));
+        let _ = press(&mut app, KeyCode::Char('i'));
+        let action = press(&mut app, KeyCode::Enter).ok_or("! runs in its own stream")?;
+        match action {
+            Action::Request { tag: RequestTag::RunCommand(stream), command } => {
+                assert_eq!(stream.as_str(), "dev");
+                assert_eq!(command.get("stream").and_then(Json::as_str), Some("dev"));
+                assert_eq!(command.get("text").and_then(Json::as_str), Some("echo dev"));
+            }
+            other => return Err(format!("expected a run_command for dev, got {other:?}").into()),
+        }
+
+        let _ = press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.selected_key().map(|key| key.as_str().to_owned()), Some("chief".to_owned()));
+        let _ = press(&mut app, KeyCode::Char('i'));
+        let chief_input = snapshot(&app, 120, 24)?;
+        let chief_target = chief_input.lines().find(|line| line.contains("to 🤖")).unwrap_or("");
+        assert!(chief_target.contains("chief"), "the input target shows the chief robot icon: {chief_input}");
+        let _ = press(&mut app, KeyCode::Esc);
+
+        // Drafts survive a reconnect when the stream remains selected.
+        let _ = press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.selected_key().map(|key| key.as_str().to_owned()), Some("dev".to_owned()));
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.set_text("half written");
+        let _ = press(&mut app, KeyCode::Esc);
+        app.mark_disconnected("socket gone");
+        let streams = Json::array(app.streams.iter().map(orch_supervisor::protocol::stream_view_to_json).collect());
+        app.apply_response(RequestTag::ListStreams, Ok(Json::object(vec![("streams", streams)])));
+        app.mark_connected();
+        assert_eq!(app.input.text(), "half written", "reconnect keeps the active stream draft");
+
+        let remaining =
+            Json::array(app.streams.iter().skip(1).map(orch_supervisor::protocol::stream_view_to_json).collect());
+        app.apply_response(RequestTag::ListStreams, Ok(Json::object(vec![("streams", remaining)])));
+        assert_eq!(app.selected_key().map(|key| key.as_str().to_owned()), Some("qa".to_owned()));
+        assert_eq!(app.input.text(), "!echo qa", "the fallback stream gets its own restored draft");
+        let restored = Json::array(vec![
+            orch_supervisor::protocol::stream_view_to_json(&tui_stream_view("dev")?),
+            orch_supervisor::protocol::stream_view_to_json(&tui_stream_view("qa")?),
+        ]);
+        app.apply_response(RequestTag::ListStreams, Ok(Json::object(vec![("streams", restored)])));
+        let _ = press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.selected_key().map(|key| key.as_str().to_owned()), Some("dev".to_owned()));
+        assert_eq!(app.input.text(), "half written", "a temporarily missing stream keeps its draft");
+
+        // History is per stream with a global fallback.
+        let mut history = TuiApp::new();
+        history.streams = vec![tui_stream_view("dev")?, tui_stream_view("qa")?];
+        let _ = press(&mut history, KeyCode::Char('i'));
+        history.input.set_text("dev prompt");
+        let _ = press(&mut history, KeyCode::Enter);
+        let _ = press(&mut history, KeyCode::Char('i'));
+        history.input.set_text("dev second");
+        let _ = press(&mut history, KeyCode::Enter);
+        let _ = press(&mut history, KeyCode::Char('j'));
+        let _ = press(&mut history, KeyCode::Char('i'));
+        let _ = press(&mut history, KeyCode::Up);
+        assert_eq!(history.input.text(), "dev second", "qa falls back to the global prompt history");
+        let _ = press(&mut history, KeyCode::Enter);
+        let _ = press(&mut history, KeyCode::Char('i'));
+        history.input.set_text("qa own");
+        let _ = press(&mut history, KeyCode::Enter);
+        let _ = press(&mut history, KeyCode::Char('k'));
+        let _ = press(&mut history, KeyCode::Char('i'));
+        let _ = press(&mut history, KeyCode::Up);
+        assert_eq!(history.input.text(), "dev second", "dev history comes first for dev");
+        let _ = press(&mut history, KeyCode::Up);
+        assert_eq!(history.input.text(), "dev prompt");
+        let _ = press(&mut history, KeyCode::Up);
+        assert_eq!(history.input.text(), "qa own", "global entries fill in behind the stream history");
         Ok(())
     }
 }

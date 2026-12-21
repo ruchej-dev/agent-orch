@@ -290,8 +290,12 @@ field.
 - `Space` — toggle between the chief stream and the last other stream selected before jumping
   to the chief, loading the selected transcript
 - `i` or `Enter` — prompt input: the box wraps and grows with multi-line text and has a real
-  cursor. `Enter` sends, `Shift+Enter` / `Alt+Enter` / `Ctrl+J` (or a trailing `\` before `Enter`)
-  inserts a newline, `Ctrl+S` steers, `Esc` cancels. Edit with arrows/`Home`/`End` (or
+  cursor, and its prompt line names the target stream (`to dev`, or `to 🤖 chief` for the chief).
+  Each stream keeps its own draft, cursor and prompt history with a merged global history
+  fallback; switching streams restores that stream's draft and a reconnect keeps it too. `Enter`
+  sends, `Shift+Enter` / `Alt+Enter` / `Ctrl+J` (or a trailing `\` before `Enter`)
+  inserts a newline, `Ctrl+S` steers, `Esc` leaves the input and keeps the draft for that stream.
+  Edit with arrows/`Home`/`End` (or
   `Ctrl+A`/`Ctrl+E`/`Ctrl+B`/`Ctrl+F`), `Backspace`/`Delete`, `Ctrl+W` / `Alt+D` for words,
   `Ctrl+U`/`Ctrl+K` for lines and `Ctrl+Y` to yank; `Up`/`Down` move lines and browse prompt
   history, `Ctrl+C` clears then quits, `Ctrl+D` exits an empty editor. When the selected stream is
@@ -301,10 +305,11 @@ field.
   through its agent backend and streams the output into the transcript as a distinct block framed
   by green rules, with the command's ANSI colors rendered in the terminal palette; the command and
   its output are never sent to the agent's context (`!!command` is accepted as an alias). Leading
-  `!` switches the input hint into bash mode
+  `!` switches the input hint into bash mode; the command is scoped to the input target stream and
+  follows that stream's draft
 - `/` in the prompt input opens the command menu: type to filter, `Tab` completes the selected
   command with a space, `Up`/`Down` choose, `Enter` runs it, `Esc` closes the menu before leaving
-  the input. Built-in commands: `/model [provider/model]` (open the picker or switch the selected
+  the input (the draft stays for that stream). Built-in commands: `/model [provider/model]` (open the picker or switch the selected
   stream), `/thinking [level]` (open the level picker or set the selected stream's level),
   `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/refresh`, `/help`, `/quit`; unknown `/text`
   is sent to the agent as a prompt

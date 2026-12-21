@@ -560,20 +560,25 @@ events), wrapping around the board and loading its transcript; Russian
 press the same keys.
 .TP
 .B i / Enter
-Open the prompt input: it wraps and grows with multi-line text and has a cursor.  Enter sends a
-prompt, Shift+Enter, Alt+Enter, Ctrl+J or a trailing backslash before Enter inserts a newline,
-Ctrl+S sends a steer, Esc cancels.  Arrows, Home/End (Ctrl+A/Ctrl+E/Ctrl+B/Ctrl+F) move the
-cursor; Backspace/Delete, Ctrl+W/Alt+D, Ctrl+U/Ctrl+K and Ctrl+Y edit words and lines; Up/Down
-move between lines and browse prompt history; Ctrl+C clears then quits and Ctrl+D exits an empty
-editor.  A prompt sent while the stream is busy is queued until the running turn ends and the
-banner says so; steer with Ctrl+S or abort with x to affect the current turn.
+Open the prompt input: it wraps and grows with multi-line text and has a cursor, and its prompt
+line names the target stream (to dev, or to the chief robot icon and chief).  Each stream keeps
+its own draft, cursor and prompt history with a merged global history fallback; switching streams
+restores the stream's draft and reconnecting keeps it.  Enter sends a prompt, Shift+Enter,
+Alt+Enter, Ctrl+J or a trailing backslash before Enter inserts a newline, Ctrl+S sends a steer,
+and Esc leaves the input while keeping the draft for that stream.  Arrows, Home/End
+(Ctrl+A/Ctrl+E/Ctrl+B/Ctrl+F) move the cursor; Backspace/Delete, Ctrl+W/Alt+D, Ctrl+U/Ctrl+K and
+Ctrl+Y edit words and lines; Up/Down move between lines and browse prompt history; Ctrl+C clears
+then quits and Ctrl+D exits an empty editor.  A prompt sent while the stream is busy is queued
+until the running turn ends and the banner says so; steer with Ctrl+S or abort with x to affect
+the current turn.
 .TP
 .B !command / !!command
 In the prompt input, a leading ! runs command in the selected stream's workdir through its
 agent backend and streams its output into the transcript as a block framed above and below by
 green rules, with terminal ANSI colors preserved; the command and its output are never sent to
 the agent's context (!!command is accepted as an alias).  The input hint switches to bash mode
-while the text starts with !.
+while the text starts with !; the command is scoped to the input target stream and follows that
+stream's draft.
 .TP
 .B /command
 In the prompt input, a leading / opens a filtered command menu: Tab completes the selected
