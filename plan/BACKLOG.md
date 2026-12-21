@@ -23,7 +23,9 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **B15** Give the chief stream a robot icon in the console
+
+## Done
+- `[x]` **B15** Give the chief stream a robot icon in the console
   Why: The chief stream is distinguished only by its pinned row and key, and the owner asked
    for an icon such as a robot to make it visually recognizable.
   Shape: Show a robot icon next to the chief stream in the terminal console stream row/card and
@@ -32,9 +34,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: The chief stream shows a robot icon in its stream row and transcript title without
    shifting other streams, tests cover that only the chief gets it, and docs/CHANGELOG mention
    it.
-  `files: app/src/tui.rs,README.md,CHANGELOG.md`
+  `files: app/src/tui.rs,README.md,CHANGELOG.md` — `fb8b861`
 
-## Done
 - `[x]` **X19** The chief stream asks the owner for its own routine tools instead of almost full freedom
   Why: The chief stream runs in its own workdir whose pi permission config only allows
    mcp.orch, so every bash/read/edit/external_directory action asks the owner (41 requests in
