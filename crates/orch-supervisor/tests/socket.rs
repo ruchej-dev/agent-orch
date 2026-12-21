@@ -435,3 +435,27 @@ fn the_socket_lists_models_and_refuses_an_unavailable_switch_with_the_backend_re
     assert_eq!(supervisor.stream(&dev)?.model, model("m1"));
     Ok(())
 }
+
+#[test]
+fn shutdown_command_answers_then_stops_the_server_and_releases_the_socket() -> TestResult {
+    let temp = TempSocket::new("shutdown")?;
+    let supervisor = Arc::new(Supervisor::new()?);
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let shutdown = server.shutdown_handle();
+    assert!(!shutdown.load(Ordering::Relaxed));
+    let mut client = SocketClient::connect(server.path())?;
+    let reply = client.request(Json::object(vec![("command", Json::string("shutdown"))]))?;
+    assert_eq!(reply.get("shutdown").and_then(Json::as_bool), Some(true), "shutdown acknowledges first");
+    for _ in 0..100 {
+        if shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(shutdown.load(Ordering::Relaxed), "shutdown sets the serve loop flag");
+    drop(server);
+    assert!(!temp.path().exists(), "dropping the server releases the socket file");
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    assert!(SocketClient::connect(server.path()).is_ok(), "a new server can bind the released path");
+    Ok(())
+}
