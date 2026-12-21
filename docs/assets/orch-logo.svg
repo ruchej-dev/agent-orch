@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-label="Orch">
+  <defs>
+    <linearGradient id="bg" x1="80" y1="24" x2="1120" y2="336" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1a2029"/>
+      <stop offset="1" stop-color="#0a0d12"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="132" y1="142" x2="356" y2="406" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#bcc7d6"/>
+    </linearGradient>
+    <linearGradient id="baton" x1="332" y1="180" x2="412" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffe08a"/>
+      <stop offset="1" stop-color="#ffc83d"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="1168" height="328" rx="72" fill="url(#bg)"/>
+  <rect x="17" y="17" width="1166" height="326" rx="71" fill="none" stroke="#2b3441" stroke-width="2"/>
+  <g transform="translate(58 42) scale(0.54)">
+    <circle cx="238" cy="274" r="132" fill="none" stroke="url(#ring)" stroke-width="34"/>
+    <path d="M174 228 H292" fill="none" stroke="#6fe38a" stroke-width="24" stroke-linecap="round"/>
+    <rect x="302" y="216" width="26" height="24" rx="6" fill="#ffd75f"/>
+    <path d="M160 274 H336" fill="none" stroke="#5fd7e5" stroke-width="24" stroke-linecap="round"/>
+    <path d="M180 320 H300" fill="none" stroke="#7d8797" stroke-width="24" stroke-linecap="round"/>
+    <path d="M331 181 L414 98" fill="none" stroke="#11161d" stroke-width="44" stroke-linecap="round"/>
+    <path d="M331 181 L414 98" fill="none" stroke="url(#baton)" stroke-width="24" stroke-linecap="round"/>
+  </g>
+  <text x="382" y="226" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="158" font-weight="700" letter-spacing="-4" fill="#edf2f8">orch</text>
+  <rect x="776" y="112" width="34" height="116" rx="7" fill="#ffd75f"/>
+  <text x="384" y="292" font-family="Inter, ui-sans-serif, system-ui, 'DejaVu Sans', sans-serif" font-size="31" fill="#8d99ab">parallel coding agents, one console</text>
+</svg>

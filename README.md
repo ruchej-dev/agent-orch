@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/orch-logo.svg" alt="Orch" width="520">
+</p>
+
 # Orch — an agent orchestrator
 
 A local console over several coding agents working in parallel, each in its own working directory
