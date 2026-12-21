@@ -23,19 +23,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **B26** Show the chief effective access policy in the console
-  Why: Chief access settings exist only in orch.json and the pi permission config, so the owner
-   cannot see from the TUI which policy is active, which built-in permissions the chief has or
-   which overrides and deny-wins shadows apply.
-  Shape: Add a supervisor query returning the chief policy, rules, overrides and the backend
-   built-in chief permission summary as effective rules with sources; add a /access overlay in
-   the TUI showing the mode and one-line consequence, grouped paths and commands allow/deny
-   rules with built-in or orch.json source badges, shadowed allows and the config file path;
-   keep it read-only first with tests covering protocol, fake backend and rendered overlay.
-  Done: The supervisor reports the chief access state through the socket, /access renders
-   policy mode, effective allow/deny paths and commands with sources, shadowed allows and the
-   config source path, no write path is introduced yet, and tests/docs/CHANGELOG cover it.
-  `files: crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 - `[ ]` **B27** Edit the chief access policy from the console
   Why: After seeing the chief effective access in /access, changing the mode or a path or
    command override still means hand-editing orch.json and guessing the schema and validation
@@ -75,6 +62,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B26** Show the chief effective access policy in the console
+  Why: Chief access settings exist only in orch.json and the pi permission config, so the owner
+   cannot see from the TUI which policy is active, which built-in permissions the chief has or
+   which overrides and deny-wins shadows apply.
+  Shape: Add a supervisor query returning the chief policy, rules, overrides and the backend
+   built-in chief permission summary as effective rules with sources; add a /access overlay in
+   the TUI showing the mode and one-line consequence, grouped paths and commands allow/deny
+   rules with built-in or orch.json source badges, shadowed allows and the config file path;
+   keep it read-only first with tests covering protocol, fake backend and rendered overlay.
+  Done: The supervisor reports the chief access state through the socket, /access renders
+   policy mode, effective allow/deny paths and commands with sources, shadowed allows and the
+   config source path, no write path is introduced yet, and tests/docs/CHANGELOG cover it.
+  `files: crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `af41af4`
+
 - `[x]` **B24** Show live model reasoning so a working stream visibly thinks
   Why: While a model reasons before its next message the console shows only the working
    spinner; long reasoning turns look like a hung stream and the owner cannot quickly inspect
