@@ -31,10 +31,9 @@ impl ResourceSampler {
         let pid = pid?;
         let (ticks, memory_bytes) = sample_tree(Path::new(PROC_ROOT), pid)?;
         if self.pid != Some(pid) {
-            let previous = self.pid;
-            *self = Self { pid: previous, ..Self::default() };
-            self.pid = Some(pid);
+            *self = Self { pid: Some(pid), ..Self::default() };
         }
+        let mut refresh_baseline = true;
         let cpu_tenths = match (self.last_ticks, self.last_at, self.last) {
             (Some(previous_ticks), Some(previous_at), Some(previous)) if ticks >= previous_ticks => {
                 let elapsed = now.saturating_duration_since(previous_at).as_secs_f64();
@@ -43,14 +42,17 @@ impl ResourceSampler {
                     let percent = cpu_seconds / elapsed * 100.0;
                     Some((percent * 10.0).round().clamp(0.0, f64::from(u32::MAX)) as u32)
                 } else {
+                    refresh_baseline = false;
                     previous.cpu_tenths
                 }
             }
             _ => self.last.and_then(|previous| previous.cpu_tenths),
         };
         let usage = ResourceUsage { memory_bytes, cpu_tenths };
-        self.last_ticks = Some(ticks);
-        self.last_at = Some(now);
+        if refresh_baseline {
+            self.last_ticks = Some(ticks);
+            self.last_at = Some(now);
+        }
         self.last = Some(usage);
         Some(usage)
     }
@@ -149,6 +151,12 @@ mod tests {
         let second = sampler.sample(Some(pid), start + Duration::from_secs(1)).expect("second sample");
         assert!(second.memory_bytes > 0);
         assert!(second.cpu_tenths.is_some(), "the second sample reports a CPU percentage");
+        let mut sampler = ResourceSampler::default();
+        assert_eq!(sampler.sample(Some(pid), start).and_then(|usage| usage.cpu_tenths), None);
+        let early = sampler.sample(Some(pid), start + Duration::from_millis(20)).expect("early sample");
+        assert_eq!(early.cpu_tenths, None, "a sample below the minimum interval keeps the baseline");
+        let later = sampler.sample(Some(pid), start + Duration::from_millis(60)).expect("later sample");
+        assert!(later.cpu_tenths.is_some(), "a later sample after the minimum interval reports CPU");
         assert_eq!(sampler.sample(None, start), None, "no pid means no resource sample");
         assert_eq!(sampler.sample(Some(u32::MAX), start), None, "a missing process has no sample");
     }
