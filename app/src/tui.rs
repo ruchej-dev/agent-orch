@@ -332,6 +332,14 @@ impl Focus {
         }
     }
 
+    fn previous(self) -> Self {
+        match self {
+            Self::Streams => Self::Inbox,
+            Self::Inbox => Self::Log,
+            Self::Log => Self::Streams,
+        }
+    }
+
     fn word(self) -> &'static str {
         match self {
             Self::Streams => "streams",
@@ -345,6 +353,7 @@ impl Focus {
 enum Mode {
     Normal,
     Input,
+    Search,
     ModelPicker,
     ThinkingPicker,
 }
@@ -819,6 +828,14 @@ pub struct TuiApp {
     input: InputEditor,
     autocomplete_cursor: usize,
     autocomplete_hidden: bool,
+    message_cursor: Option<usize>,
+    pending_count: Option<usize>,
+    pending_g: bool,
+    search_query: String,
+    last_search: Option<String>,
+    transcript_width: Cell<usize>,
+    transcript_height: Cell<usize>,
+    transcript_max_scroll: Cell<usize>,
     picker: Option<PickerState>,
     thinking_picker: Option<ThinkingPickerState>,
     reconnect: bool,
@@ -854,6 +871,14 @@ impl TuiApp {
             input: InputEditor::default(),
             autocomplete_cursor: 0,
             autocomplete_hidden: false,
+            message_cursor: None,
+            pending_count: None,
+            pending_g: false,
+            search_query: String::new(),
+            last_search: None,
+            transcript_width: Cell::new(80),
+            transcript_height: Cell::new(20),
+            transcript_max_scroll: Cell::new(0),
             picker: None,
             thinking_picker: None,
             reconnect: false,
@@ -992,6 +1017,9 @@ impl TuiApp {
         }
         self.selected = index;
         self.scroll = 0;
+        self.message_cursor = None;
+        self.pending_count = None;
+        self.pending_g = false;
         if let Some(key) = self.selected_key() {
             self.mark_seen(&key);
         }
@@ -1092,15 +1120,25 @@ impl TuiApp {
                 if new_permission && self.notify {
                     self.pending_notification = true;
                 }
+                let mut dropped = 0usize;
                 {
                     let log = self.logs.entry(key.clone()).or_default();
                     log.push(logged);
                     if log.len() > 1000 {
-                        log.drain(..log.len().saturating_sub(1000));
+                        dropped = log.len().saturating_sub(1000);
+                        log.drain(..dropped);
                     }
                 }
-                if self.selected_key().as_ref() == Some(&key) && self.scroll == 0 {
-                    self.mark_seen(&key);
+                if self.selected_key().as_ref() == Some(&key) {
+                    if dropped > 0 {
+                        self.message_cursor = self
+                            .message_cursor
+                            .and_then(|cursor| cursor.checked_sub(dropped))
+                            .map(|cursor| cursor.min(self.logs.get(&key).map_or(0, Vec::len).saturating_sub(1)));
+                    }
+                    if self.scroll == 0 {
+                        self.mark_seen(&key);
+                    }
                 }
             }
             "model" => {
@@ -1123,6 +1161,9 @@ impl TuiApp {
             "session_reset" => {
                 self.logs.insert(key.clone(), Vec::new());
                 self.last_seen.remove(&key);
+                if self.selected_key().as_ref() == Some(&key) {
+                    self.message_cursor = None;
+                }
                 self.permissions.retain(|open| open.stream != key);
                 self.last_activity.insert(key.clone(), "new session".to_owned());
                 if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
@@ -1245,6 +1286,10 @@ impl TuiApp {
                 self.logs.insert(key.clone(), events);
                 if self.selected_key().as_ref() == Some(&key) {
                     self.scroll = 0;
+                    if let Some(cursor) = self.message_cursor {
+                        let len = self.logs.get(&key).map_or(0, Vec::len);
+                        self.message_cursor = if len == 0 { None } else { Some(cursor.min(len - 1)) };
+                    }
                     self.mark_seen(&key);
                 }
                 self.last_error = None;
@@ -1350,6 +1395,7 @@ impl TuiApp {
         }
         match self.mode {
             Mode::Input => self.handle_input_key(key),
+            Mode::Search => self.handle_search_key(key),
             Mode::ModelPicker => self.handle_picker_key(normalize_shortcut_key(key)),
             Mode::ThinkingPicker => self.handle_thinking_picker_key(normalize_shortcut_key(key)),
             Mode::Normal => self.handle_normal_key(normalize_shortcut_key(key)),
@@ -1586,6 +1632,18 @@ impl TuiApp {
                     picker.query.pop();
                     picker.cursor = 0;
                 }
+                None
+            }
+            KeyCode::Char('n') if ctrl => {
+                self.move_thinking_picker_cursor(true, 1);
+                None
+            }
+            KeyCode::Char('p') if ctrl => {
+                self.move_thinking_picker_cursor(false, 1);
+                None
+            }
+            KeyCode::Char('d') if ctrl => {
+                self.move_thinking_picker_cursor(true, 10);
                 None
             }
             KeyCode::Char('u') if ctrl => {
@@ -1958,6 +2016,18 @@ impl TuiApp {
                 }
                 None
             }
+            KeyCode::Char('n') if ctrl => {
+                self.move_picker_cursor(true, 1);
+                None
+            }
+            KeyCode::Char('p') if ctrl => {
+                self.move_picker_cursor(false, 1);
+                None
+            }
+            KeyCode::Char('d') if ctrl => {
+                self.move_picker_cursor(true, 10);
+                None
+            }
             KeyCode::Char('u') if ctrl => {
                 if let Some(picker) = self.picker.as_mut() {
                     picker.query.clear();
@@ -1979,12 +2049,72 @@ impl TuiApp {
     }
 
     fn handle_normal_key(&mut self, mut key: KeyEvent) -> Option<Action> {
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::Char('c') && ctrl {
             return Some(Action::Quit);
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code != KeyCode::Char('c') {
+        if ctrl {
+            match key.code {
+                KeyCode::Char('d') => {
+                    let count = self.take_count().unwrap_or(10);
+                    self.half_page(true, count);
+                    return None;
+                }
+                KeyCode::Char('u') => {
+                    let count = self.take_count().unwrap_or(10);
+                    self.half_page(false, count);
+                    return None;
+                }
+                KeyCode::Char('n') => {
+                    self.pending_count = None;
+                    self.pending_g = false;
+                    self.search_next(true);
+                    return None;
+                }
+                KeyCode::Char('p') => {
+                    self.pending_count = None;
+                    self.pending_g = false;
+                    self.search_next(false);
+                    return None;
+                }
+                _ => {}
+            }
             key.modifiers = KeyModifiers::NONE;
         }
+        if let KeyCode::Char(ch) = key.code
+            && ch.is_ascii_digit()
+            && !key.modifiers.contains(KeyModifiers::ALT)
+            && self.permissions.is_empty()
+        {
+            if ch == '0' && self.pending_count.is_none() {
+                return None;
+            }
+            if let Some(digit) = ch.to_digit(10) {
+                let count = self.pending_count.unwrap_or(0).saturating_mul(10).saturating_add(digit as usize).min(9999);
+                self.pending_count = Some(count);
+            }
+            return None;
+        }
+        if self.pending_g {
+            self.pending_g = false;
+            if key.code == KeyCode::Char('g') {
+                self.pending_count = None;
+                self.motion_to_edge(true, None);
+                return None;
+            }
+        }
+        if key.code == KeyCode::Char('g') {
+            self.pending_g = true;
+            return None;
+        }
+        if key.code == KeyCode::Char('G') {
+            let count = self.take_count();
+            self.pending_g = false;
+            self.motion_to_edge(false, count);
+            return None;
+        }
+        let count_opt = self.take_count();
+        let count = count_opt.unwrap_or(1).max(1);
         match key.code {
             KeyCode::Char('q') => Some(Action::Quit),
             KeyCode::Esc => {
@@ -1993,15 +2123,40 @@ impl TuiApp {
                 None
             }
             KeyCode::Tab => {
-                self.focus = self.focus.next();
+                let next = self.focus.next();
+                self.set_focus(next);
+                None
+            }
+            KeyCode::Char('h') => {
+                let previous = self.focus.previous();
+                self.set_focus(previous);
+                None
+            }
+            KeyCode::Char('l') => {
+                let next = self.focus.next();
+                self.set_focus(next);
                 None
             }
             KeyCode::Char('j') | KeyCode::Down => {
-                self.move_down();
+                self.move_focus_by(true, count);
                 None
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                self.move_up();
+                self.move_focus_by(false, count);
+                None
+            }
+            KeyCode::Char('J') => {
+                self.move_message_cursor(true, count);
+                None
+            }
+            KeyCode::Char('K') => {
+                self.move_message_cursor(false, count);
+                None
+            }
+            KeyCode::Char('/') => {
+                self.mode = Mode::Search;
+                self.search_query.clear();
+                self.last_error = None;
                 None
             }
             KeyCode::Char(' ') => self.toggle_chief(),
@@ -2009,7 +2164,7 @@ impl TuiApp {
             KeyCode::Char('[') => self.jump_attention(false),
             KeyCode::PageDown => {
                 if self.permissions.is_empty() {
-                    self.scroll = self.scroll.saturating_sub(10);
+                    self.scroll_log_by(true, 10);
                 } else {
                     self.scroll_permission_text(true, 10);
                 }
@@ -2017,7 +2172,7 @@ impl TuiApp {
             }
             KeyCode::PageUp => {
                 if self.permissions.is_empty() {
-                    self.scroll = self.scroll.saturating_add(10);
+                    self.scroll_log_by(false, 10);
                 } else {
                     self.scroll_permission_text(false, 10);
                 }
@@ -2059,6 +2214,302 @@ impl TuiApp {
                 None
             }
             _ => None,
+        }
+    }
+
+    fn take_count(&mut self) -> Option<usize> {
+        self.pending_count.take()
+    }
+
+    fn set_focus(&mut self, focus: Focus) {
+        self.focus = focus;
+        self.pending_count = None;
+        self.pending_g = false;
+        if focus == Focus::Log {
+            self.ensure_message_cursor();
+        }
+    }
+
+    fn ensure_message_cursor(&mut self) {
+        let len = self.selected_key().and_then(|key| self.logs.get(&key)).map(Vec::len).unwrap_or(0);
+        if len == 0 {
+            self.message_cursor = None;
+            return;
+        }
+        let cursor = self.message_cursor.unwrap_or(len.saturating_sub(1));
+        self.message_cursor = Some(cursor.min(len.saturating_sub(1)));
+    }
+
+    fn scroll_log_by(&mut self, down: bool, lines: usize) {
+        if down {
+            self.scroll = self.scroll.saturating_sub(lines);
+        } else {
+            self.scroll = self.scroll.saturating_add(lines);
+        }
+    }
+
+    fn half_page(&mut self, down: bool, lines: usize) {
+        match self.focus {
+            Focus::Streams => self.move_focus_by(down, lines),
+            Focus::Inbox => self.move_focus_by(down, lines),
+            Focus::Log => self.scroll_log_by(down, lines),
+        }
+    }
+
+    fn move_focus_by(&mut self, forward: bool, count: usize) {
+        let count = count.max(1);
+        match self.focus {
+            Focus::Streams => {
+                let order = self.display_order();
+                let Some(position) = order.iter().position(|index| *index == self.selected) else {
+                    return;
+                };
+                let next_pos = if forward {
+                    position.saturating_add(count).min(order.len().saturating_sub(1))
+                } else {
+                    position.saturating_sub(count)
+                };
+                if let Some(index) = order.get(next_pos).copied()
+                    && index != self.selected
+                {
+                    self.select_stream(index);
+                }
+            }
+            Focus::Inbox => {
+                if self.permissions.is_empty() {
+                    return;
+                }
+                let last = self.permissions.len().saturating_sub(1);
+                let next = if forward {
+                    self.permission_cursor.saturating_add(count).min(last)
+                } else {
+                    self.permission_cursor.saturating_sub(count)
+                };
+                if next != self.permission_cursor {
+                    self.permission_cursor = next;
+                    self.reset_permission_scroll();
+                }
+            }
+            Focus::Log => {
+                self.scroll_log_by(forward, count);
+            }
+        }
+    }
+
+    fn motion_to_edge(&mut self, top: bool, count: Option<usize>) {
+        match self.focus {
+            Focus::Streams => {
+                let order = self.display_order();
+                if order.is_empty() {
+                    return;
+                }
+                let position = match count {
+                    Some(number) => number.saturating_sub(1).min(order.len().saturating_sub(1)),
+                    None => {
+                        if top {
+                            0
+                        } else {
+                            order.len().saturating_sub(1)
+                        }
+                    }
+                };
+                if let Some(index) = order.get(position).copied() {
+                    self.select_stream(index);
+                }
+            }
+            Focus::Inbox => {
+                if self.permissions.is_empty() {
+                    return;
+                }
+                let last = self.permissions.len().saturating_sub(1);
+                self.permission_cursor = match count {
+                    Some(number) => number.saturating_sub(1).min(last),
+                    None => {
+                        if top {
+                            0
+                        } else {
+                            last
+                        }
+                    }
+                };
+                self.reset_permission_scroll();
+            }
+            Focus::Log => {
+                let len = self.selected_key().and_then(|key| self.logs.get(&key)).map(Vec::len).unwrap_or(0);
+                if len == 0 {
+                    self.message_cursor = None;
+                    self.scroll = 0;
+                    return;
+                }
+                let target = match count {
+                    Some(number) => number.saturating_sub(1).min(len.saturating_sub(1)),
+                    None => {
+                        if top {
+                            0
+                        } else {
+                            len.saturating_sub(1)
+                        }
+                    }
+                };
+                self.reveal_event(target);
+            }
+        }
+    }
+
+    fn move_message_cursor(&mut self, forward: bool, count: usize) {
+        self.focus = Focus::Log;
+        let len = self.selected_key().and_then(|key| self.logs.get(&key)).map(Vec::len).unwrap_or(0);
+        if len == 0 {
+            self.message_cursor = None;
+            self.notice = Some("this stream has no messages to move through".to_owned());
+            return;
+        }
+        let count = count.max(1);
+        let current = self.message_cursor.unwrap_or(if forward { 0 } else { len.saturating_sub(1) });
+        let next = if forward {
+            current.saturating_add(count).min(len.saturating_sub(1))
+        } else {
+            current.saturating_sub(count)
+        };
+        self.reveal_event(next);
+    }
+
+    fn reveal_event(&mut self, index: usize) {
+        let Some(key) = self.selected_key() else {
+            return;
+        };
+        let len = self.logs.get(&key).map(Vec::len).unwrap_or(0);
+        if len == 0 {
+            self.message_cursor = None;
+            return;
+        }
+        let index = index.min(len.saturating_sub(1));
+        self.message_cursor = Some(index);
+        let width = self.transcript_width.get().max(1);
+        let visible = self.transcript_height.get().max(1);
+        let entries = self.transcript_entries(&key, width);
+        let total = entries.len();
+        let max_scroll = total.saturating_sub(visible);
+        self.transcript_max_scroll.set(max_scroll);
+        let mut range: Option<(usize, usize)> = None;
+        for (row, (_, _, tag)) in entries.iter().enumerate() {
+            if *tag == Some(index) {
+                range = Some(match range {
+                    Some((first, _)) => (first, row),
+                    None => (row, row),
+                });
+            }
+        }
+        let Some((first, last)) = range else {
+            return;
+        };
+        let end = total.saturating_sub(self.scroll.min(total));
+        let start = end.saturating_sub(visible);
+        if first >= start && last < end {
+            return;
+        }
+        let mut desired_end = last.saturating_add(1).min(total).max(visible.min(total));
+        let mut new_scroll = total.saturating_sub(desired_end).min(max_scroll);
+        let new_end = total.saturating_sub(new_scroll);
+        let new_start = new_end.saturating_sub(visible);
+        if first < new_start {
+            desired_end = first.saturating_add(visible).min(total);
+            new_scroll = total.saturating_sub(desired_end).min(max_scroll);
+        }
+        self.scroll = new_scroll;
+    }
+
+    fn handle_search_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => {
+                self.mode = Mode::Normal;
+                self.search_query.clear();
+                None
+            }
+            KeyCode::Enter => {
+                let query = self.search_query.trim().to_owned();
+                if query.is_empty() {
+                    self.mode = Mode::Normal;
+                    self.search_query.clear();
+                    return None;
+                }
+                self.last_search = Some(query);
+                self.mode = Mode::Normal;
+                self.focus = Focus::Log;
+                self.search_next(true);
+                None
+            }
+            KeyCode::Backspace => {
+                self.search_query.pop();
+                None
+            }
+            KeyCode::Char(ch) if ctrl && ch.eq_ignore_ascii_case(&'u') => {
+                self.search_query.clear();
+                None
+            }
+            KeyCode::Char(ch) if !ctrl && !ch.is_control() => {
+                if self.search_query.chars().count() < 128 {
+                    self.search_query.push(ch);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn event_search_text(&self, event: &AgentEvent) -> String {
+        self.palette
+            .event_lines(event)
+            .iter()
+            .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn search_next(&mut self, forward: bool) {
+        let Some(query) = self.last_search.clone().filter(|query| !query.is_empty()) else {
+            self.notice = Some("no active transcript search — press / to search".to_owned());
+            return;
+        };
+        let Some(key) = self.selected_key() else {
+            self.notice = Some("no stream is selected to search".to_owned());
+            return;
+        };
+        let needle = query.to_lowercase();
+        let matches: Vec<bool> = self
+            .logs
+            .get(&key)
+            .map(|events| {
+                events
+                    .iter()
+                    .map(|logged| self.event_search_text(&logged.event).to_lowercase().contains(&needle))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let len = matches.len();
+        if len == 0 || !matches.iter().any(|found| *found) {
+            self.notice = Some(format!("no transcript match for `{query}` in stream `{key}`"));
+            return;
+        }
+        let start = match (self.message_cursor, forward) {
+            (Some(cursor), true) => cursor.saturating_add(1) % len,
+            (Some(cursor), false) => cursor.saturating_add(len).saturating_sub(1) % len,
+            (None, true) => 0,
+            (None, false) => len.saturating_sub(1),
+        };
+        for step in 0..len {
+            let index = if forward {
+                start.saturating_add(step) % len
+            } else {
+                start.saturating_add(len).saturating_sub(step % len) % len
+            };
+            if matches.get(index).copied().unwrap_or(false) {
+                self.focus = Focus::Log;
+                self.reveal_event(index);
+                self.notice = Some(format!("match for `{query}`: message {} of {len}", index.saturating_add(1)));
+                return;
+            }
         }
     }
 
@@ -2140,51 +2591,6 @@ impl TuiApp {
             && !is_chief_stream(&key)
         {
             self.return_stream = Some(key);
-        }
-    }
-
-    fn move_down(&mut self) {
-        match self.focus {
-            Focus::Streams => {
-                let order = self.display_order();
-                if let Some(position) = order.iter().position(|index| *index == self.selected)
-                    && let Some(next) = order.get(position.saturating_add(1)).copied()
-                {
-                    self.select_stream(next);
-                }
-            }
-            Focus::Inbox => {
-                if self.permission_cursor.saturating_add(1) < self.permissions.len() {
-                    self.permission_cursor = self.permission_cursor.saturating_add(1);
-                    self.reset_permission_scroll();
-                }
-            }
-            Focus::Log => {
-                self.scroll = self.scroll.saturating_sub(1);
-            }
-        }
-    }
-
-    fn move_up(&mut self) {
-        match self.focus {
-            Focus::Streams => {
-                let order = self.display_order();
-                if let Some(position) = order.iter().position(|index| *index == self.selected)
-                    && position > 0
-                    && let Some(previous) = order.get(position - 1).copied()
-                {
-                    self.select_stream(previous);
-                }
-            }
-            Focus::Inbox => {
-                if self.permission_cursor > 0 {
-                    self.permission_cursor = self.permission_cursor.saturating_sub(1);
-                    self.reset_permission_scroll();
-                }
-            }
-            Focus::Log => {
-                self.scroll = self.scroll.saturating_add(1);
-            }
         }
     }
 
@@ -2503,15 +2909,20 @@ impl TuiApp {
             return;
         };
         let inner_width = area.width.saturating_sub(2);
-        let lines = self.transcript_lines(&view.key, usize::from(inner_width).max(1));
+        let width = usize::from(inner_width).max(1);
+        let lines = self.transcript_entries(&view.key, width);
         let visible = usize::from(area.height).saturating_sub(3).max(1);
-        let end = lines.len().saturating_sub(self.scroll.min(lines.len()));
+        let total = lines.len();
+        self.transcript_width.set(width);
+        self.transcript_height.set(visible);
+        self.transcript_max_scroll.set(total.saturating_sub(visible));
+        let end = total.saturating_sub(self.scroll.min(total));
         let start = end.saturating_sub(visible);
-        let entries = lines.get(start..end).map(<[(Line, Option<String>)]>::to_vec).unwrap_or_default();
+        let entries = lines.get(start..end).map(<[(Line, Option<String>, Option<usize>)]>::to_vec).unwrap_or_default();
         let inner_x = area.x.saturating_add(1);
         let inner_y = area.y.saturating_add(1);
         let bottom = area.y.saturating_add(area.height).saturating_sub(1);
-        for (row, (_, image)) in entries.iter().enumerate() {
+        for (row, (_, image, _)) in entries.iter().enumerate() {
             if let (Some(path), Ok(offset)) = (image, u16::try_from(row))
                 && let Some(y) = inner_y.checked_add(offset)
                 && y < bottom
@@ -2519,11 +2930,29 @@ impl TuiApp {
                 self.image_hits.borrow_mut().push((Rect::new(inner_x, y, inner_width, 1), path.clone()));
             }
         }
-        let shown: Vec<Line> = entries.into_iter().map(|(line, _)| line).collect();
+        let cursor = self.message_cursor;
+        let shown: Vec<Line> = entries
+            .into_iter()
+            .map(|(mut line, _, tag)| {
+                if cursor.is_some() && tag == cursor {
+                    for span in &mut line.spans {
+                        span.style = span.style.bg(self.palette.selected_bg).add_modifier(Modifier::BOLD);
+                    }
+                }
+                line
+            })
+            .collect();
         let icon = if is_chief_stream(&view.key) { format!("{CHIEF_ICON} ") } else { String::new() };
+        let search_suffix = match &self.last_search {
+            Some(query) if !query.is_empty() => format!(" · /{query}"),
+            _ => String::new(),
+        };
+        let follow_suffix = if self.scroll > 0 { " · scrolled (G tail)" } else { "" };
         let title = match &view.label {
-            Some(label) => format!("{icon}Stream `{}` ({label}) — transcript", view.key),
-            None => format!("{icon}Stream `{}` — transcript", view.key),
+            Some(label) => {
+                format!("{icon}Stream `{}` ({label}) — transcript{search_suffix}{follow_suffix}", view.key)
+            }
+            None => format!("{icon}Stream `{}` — transcript{search_suffix}{follow_suffix}", view.key),
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -2649,6 +3078,23 @@ impl TuiApp {
                 lines.push(Line::styled(hint, hint_style));
                 lines
             }
+            Mode::Search => {
+                vec![
+                    Line::from(vec![
+                        Span::styled(
+                            "/".to_owned(),
+                            Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(self.search_query.clone(), Style::default().fg(self.palette.text)),
+                        Span::styled("_".to_owned(), Style::default().fg(self.palette.text)),
+                    ]),
+                    Line::styled(
+                        "Enter search transcript · Backspace edit · Ctrl+U clear · Esc cancel",
+                        Style::default().fg(self.palette.cyan),
+                    ),
+                    Line::styled("", Style::default()),
+                ]
+            }
             Mode::ModelPicker => {
                 vec![
                     Line::styled(
@@ -2671,7 +3117,7 @@ impl TuiApp {
                 let hint = if self.select_mode {
                     "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
                 } else {
-                    "Tab focus · j/k move/scroll · [ / ] stream attention · Space chief toggle · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
+                    "Tab/h/l focus · j/k move/scroll · gg/G top/tail · Ctrl+U/D page · J/K message · / search · Ctrl+N/P next/prev · [ / ] attention · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
                 };
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
@@ -2970,7 +3416,7 @@ impl TuiApp {
         frame.render_widget(List::new(items), list_area);
     }
 
-    fn transcript_lines(&self, key: &StreamKey, width: usize) -> Vec<(Line<'static>, Option<String>)> {
+    fn transcript_entries(&self, key: &StreamKey, width: usize) -> Vec<(Line<'static>, Option<String>, Option<usize>)> {
         let mut lines = Vec::new();
         let Some(events) = self.logs.get(key) else {
             return lines;
@@ -2978,6 +3424,7 @@ impl TuiApp {
         let mut index = 0usize;
         while let Some(logged) = events.get(index) {
             if matches!(logged.event, AgentEvent::CommandOutput { .. }) {
+                let block_index = index;
                 let mut text = String::new();
                 while let Some(output) = events.get(index) {
                     match &output.event {
@@ -2991,13 +3438,13 @@ impl TuiApp {
                 if !text.is_empty() {
                     let rule =
                         Line::from(Span::styled("─".repeat(width.max(1)), Style::default().fg(self.palette.green)));
-                    lines.push((rule.clone(), None));
+                    lines.push((rule.clone(), None, Some(block_index)));
                     for line in self.palette.command_output_lines(&text) {
                         for wrapped in wrap_styled_line(&line, width) {
-                            lines.push((wrapped, None));
+                            lines.push((wrapped, None, Some(block_index)));
                         }
                     }
-                    lines.push((rule, None));
+                    lines.push((rule, None, Some(block_index)));
                 }
                 continue;
             }
@@ -3007,12 +3454,17 @@ impl TuiApp {
             };
             for line in self.palette.event_lines(&logged.event) {
                 for wrapped in wrap_styled_line(&line, width) {
-                    lines.push((wrapped, image_path.clone()));
+                    lines.push((wrapped, image_path.clone(), Some(index)));
                 }
             }
             index = index.saturating_add(1);
         }
         lines
+    }
+
+    #[cfg(test)]
+    fn transcript_lines(&self, key: &StreamKey, width: usize) -> Vec<(Line<'static>, Option<String>)> {
+        self.transcript_entries(key, width).into_iter().map(|(line, image, _)| (line, image)).collect()
     }
 
     /// Returns the image path under a terminal cell when that cell is an image line.
@@ -3174,7 +3626,9 @@ fn normalize_shortcut_key(mut key: KeyEvent) -> KeyEvent {
         return key;
     }
     if let KeyCode::Char(ch) = key.code {
-        key.code = KeyCode::Char(latin_shortcut(ch));
+        let mapped = latin_shortcut(ch);
+        let mapped = if ch.is_uppercase() { mapped.to_uppercase().next().unwrap_or(mapped) } else { mapped };
+        key.code = KeyCode::Char(mapped);
     }
     key
 }
@@ -5443,6 +5897,225 @@ mod tests {
         let action = press(&mut app, KeyCode::Char(']'));
         assert!(action.is_none());
         assert_eq!(app.notice.as_deref(), Some("no stream needs attention"), "no attention stream is named");
+        Ok(())
+    }
+    fn tui_stream_view(name: &str) -> Result<StreamView, Box<dyn std::error::Error>> {
+        Ok(StreamView {
+            key: StreamKey::new(name)?,
+            workdir: PathBuf::from(format!("/tmp/{name}")),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+            thinking_level: None,
+            resources: None,
+        })
+    }
+
+    #[test]
+    fn vim_motions_work_in_lists_inbox_log_and_pickers() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        for index in 0..6 {
+            app.streams.push(tui_stream_view(&format!("s{index}"))?);
+        }
+        let _ = press(&mut app, KeyCode::Char('2'));
+        assert_eq!(app.pending_count, Some(2));
+        let _ = press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.selected, 2, "a count before j moves that many streams");
+        let _ = press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.selected, 5, "G selects the last stream");
+        let _ = press(&mut app, KeyCode::Char('g'));
+        let _ = press(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.selected, 0, "gg selects the first stream");
+        let _ = press(&mut app, KeyCode::Char('3'));
+        let _ = press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.selected, 2, "a count before G jumps to that item");
+        let _ = press(&mut app, KeyCode::Char('П'));
+        assert_eq!(app.selected, 5, "Russian uppercase П acts as G");
+        let _ = press(&mut app, KeyCode::Char('п'));
+        let _ = press(&mut app, KeyCode::Char('п'));
+        assert_eq!(app.selected, 0, "gg accepts Russian layout too");
+
+        let _ = press(&mut app, KeyCode::Char('h'));
+        assert_eq!(app.focus, Focus::Inbox, "h moves focus to the previous pane");
+        let _ = press(&mut app, KeyCode::Char('l'));
+        assert_eq!(app.focus, Focus::Streams, "l moves focus to the next pane");
+        let _ = press(&mut app, KeyCode::Char('l'));
+        assert_eq!(app.focus, Focus::Log);
+
+        let _ = press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.scroll, 1, "k still scrolls the transcript");
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(app.scroll, 11, "Ctrl+U scrolls half a page up");
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert_eq!(app.scroll, 1, "Ctrl+D scrolls half a page down");
+        let _ = press(&mut app, KeyCode::Char('g'));
+        let _ = press(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.scroll, 0, "gg returns the transcript to the top");
+
+        app.permissions = (0..5)
+            .map(|index| OpenPermission {
+                stream: key("s0").expect("valid key"),
+                request: PermissionRequest {
+                    id: format!("r{index}"),
+                    title: "ask".to_owned(),
+                    detail: String::new(),
+                    options: vec!["Allow once".to_owned()],
+                },
+            })
+            .collect();
+        app.focus = Focus::Inbox;
+        let _ = press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.permission_cursor, 1, "j moves in the permission inbox");
+        let _ = press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.permission_cursor, 4);
+        let _ = press(&mut app, KeyCode::Char('g'));
+        let _ = press(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.permission_cursor, 0);
+        app.permissions.clear();
+
+        app.picker = Some(PickerState {
+            key: key("s0")?,
+            providers: vec!["p".to_owned()],
+            models: (0..30)
+                .map(|index| ModelChoice { provider: Some("p".to_owned()), model: format!("m{index:02}") })
+                .collect(),
+            query: String::new(),
+            cursor: 0,
+        });
+        app.mode = Mode::ModelPicker;
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert_eq!(app.picker.as_ref().map(|picker| picker.cursor), Some(10), "Ctrl+D pages the picker");
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.picker.as_ref().map(|picker| picker.cursor), Some(9), "Ctrl+P moves up the picker");
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.picker.as_ref().map(|picker| picker.cursor), Some(10), "Ctrl+N moves down the picker");
+        let _ = press(&mut app, KeyCode::Char('G'));
+        assert_eq!(
+            app.picker.as_ref().map(|picker| picker.query.as_str()),
+            Some("G"),
+            "G still types into picker search"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn transcript_message_cursor_search_and_highlight_work() -> Result<(), Box<dyn std::error::Error>> {
+        let dev = key("dev")?;
+        let mut app = TuiApp::new();
+        app.streams.push(tui_stream_view("dev")?);
+        app.logs.insert(
+            dev.clone(),
+            vec![
+                LoggedEvent {
+                    seq: 1,
+                    event: AgentEvent::Prompt { sent_by: "person".to_owned(), text: "alpha first".to_owned() },
+                },
+                LoggedEvent { seq: 2, event: AgentEvent::Message { text: "beta needle".to_owned() } },
+                LoggedEvent { seq: 3, event: AgentEvent::Message { text: "gamma needle".to_owned() } },
+                LoggedEvent { seq: 4, event: AgentEvent::TurnEnded },
+            ],
+        );
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Log);
+        assert_eq!(app.message_cursor, Some(3), "entering the log starts on the last message");
+        let _ = press(&mut app, KeyCode::Char('K'));
+        let _ = press(&mut app, KeyCode::Char('K'));
+        assert_eq!(app.message_cursor, Some(1), "K moves the message cursor up between events");
+        let _ = press(&mut app, KeyCode::Char('J'));
+        assert_eq!(app.message_cursor, Some(2), "J moves it down again");
+        let _ = press(&mut app, KeyCode::Char('K'));
+
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).expect("test terminal starts");
+        terminal.draw(|frame| app.render(frame)).expect("test frame draws");
+        let buffer = terminal.backend().buffer();
+        let mut highlighted = false;
+        for y in 0..buffer.area.height {
+            let row: String = (0..buffer.area.width)
+                .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol().to_owned()))
+                .collect();
+            if row.contains("beta needle") {
+                highlighted = (0..buffer.area.width)
+                    .any(|x| buffer.cell((x, y)).is_some_and(|cell| cell.bg == app.palette.selected_bg));
+            }
+        }
+        assert!(highlighted, "the selected message row is highlighted");
+
+        let _ = press(&mut app, KeyCode::Char('/'));
+        assert_eq!(app.mode, Mode::Search);
+        for ch in "needle".chars() {
+            let _ = press(&mut app, KeyCode::Char(ch));
+        }
+        assert_eq!(app.search_query, "needle");
+        let _ = press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.message_cursor, Some(2), "search selects the next match after the cursor");
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.message_cursor, Some(1), "Ctrl+N wraps to the next match");
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.message_cursor, Some(2), "Ctrl+P goes to the previous match");
+        let _ = press(&mut app, KeyCode::Char('/'));
+        for ch in "alpha".chars() {
+            let _ = press(&mut app, KeyCode::Char(ch));
+        }
+        let _ = press(&mut app, KeyCode::Enter);
+        assert_eq!(app.message_cursor, Some(0), "search wraps across the transcript");
+        let _ = press(&mut app, KeyCode::Char('/'));
+        for ch in "zzz".chars() {
+            let _ = press(&mut app, KeyCode::Char(ch));
+        }
+        let _ = press(&mut app, KeyCode::Enter);
+        assert_eq!(app.message_cursor, Some(0), "a missing search does not move the cursor");
+        assert!(
+            app.notice.as_deref().is_some_and(|notice| notice.contains("no transcript match")),
+            "a missing match is named"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn follow_tail_only_while_at_the_bottom() -> Result<(), Box<dyn std::error::Error>> {
+        let dev = key("dev")?;
+        let mut app = TuiApp::new();
+        app.streams.push(tui_stream_view("dev")?);
+        let record = |seq: u64, text: &str| {
+            let seq = i64::try_from(seq).unwrap_or(i64::MAX);
+            Json::object(vec![
+                ("kind", Json::string("agent")),
+                ("stream", Json::string("dev")),
+                ("seq", Json::integer(seq)),
+                (
+                    "event",
+                    orch_supervisor::protocol::agent_event_to_json(&AgentEvent::Message { text: text.to_owned() }),
+                ),
+            ])
+        };
+        for index in 0..30u64 {
+            app.apply_event(&record(index.saturating_add(1), &format!("message {index}")));
+        }
+        app.logs.get_mut(&dev).map(|events| events.last().map(|logged| logged.seq));
+        let _ = snapshot(&app, 100, 20)?;
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Log);
+        assert_eq!(app.scroll, 0, "a fresh transcript follows the tail");
+        let _ = press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.scroll, 1);
+        app.apply_event(&record(31, "message 30"));
+        assert_eq!(app.scroll, 1, "new events do not pull a scrolled-up view back to the tail");
+        let _ = press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.scroll, 0, "G returns to the tail and follows again");
+        app.apply_event(&record(32, "message 31"));
+        assert_eq!(app.unread_count(&dev), 0, "the tail marks new events seen");
+        let _ = press(&mut app, KeyCode::Char('k'));
+        assert!(app.scroll > 0);
+        app.apply_event(&record(33, "message 32"));
+        assert_eq!(app.scroll, 1, "the scrolled view stays away from the tail");
+        assert_eq!(app.unread_count(&dev), 1, "scrolled-away events stay unread while not following");
         Ok(())
     }
 }

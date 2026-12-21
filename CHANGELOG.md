@@ -7,6 +7,10 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- `orch tui` supports vim-like motions (`gg`/`G`, count prefixes, `Ctrl+U`/`Ctrl+D`, `h`/`l` pane
+  switching, picker `Ctrl+N`/`Ctrl+P`/`Ctrl+D`), a highlighted transcript message cursor (`J`/`K`),
+  transcript search (`/`, `Ctrl+N`/`Ctrl+P`), and follow-tail only while at the bottom, with
+  Russian layout keys working for the motions too (B18).
 - Stream cards in `orch tui` show unread and attention badges (`● N`, `! N perm`, `! crashed`), the
   header summarizes working/waiting/crashed/unread and the chief's state, `[` and `]` jump to the
   previous/next stream needing the owner, and `--notify` rings the terminal bell when a stream

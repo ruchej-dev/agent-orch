@@ -267,9 +267,18 @@ field.
 - `orch tui` uses an explicit truecolor RGB palette by default; pass `--system-colors` to follow the
   terminal theme's own ANSI colors instead. Pass `--notify` to ring the terminal bell when a stream
   starts waiting for permission or crashes.
-- `Tab` — cycle focus: streams / log / permissions; the focused pane has a bright yellow bold
-  border and a `* ` title marker (`* Streams`, `* Stream ... — transcript`, `* Permissions (N)`)
-- `j` / `k` — move in the focused list, or scroll the log
+- `Tab` — cycle focus: streams / log / permissions; `h` / `l` move to the previous / next pane.
+  The focused pane has a bright yellow bold border and a `* ` title marker (`* Streams`,
+  `* Stream ... — transcript`, `* Permissions (N)`)
+- `j` / `k` — move in the focused list, or scroll the log by a line; a count prefix repeats the
+  motion (`5j`, `3k`) while no permission request is waiting (digits answer options when one is
+  open). `gg` / `G` jump to the first/last stream, permission or transcript edge; `N G` jumps to
+  the N-th item or event. `Ctrl+U` / `Ctrl+D` move half a page. In the transcript, `J` / `K` move
+  a highlighted message cursor between logged events and `G` returns to the tail; the transcript
+  only follows new events while at the bottom
+- `/` in normal mode opens transcript search (outside the prompt input): type the query, `Enter`
+  finds the next matching message from the cursor and wraps around, `Ctrl+N` / `Ctrl+P` repeat
+  next / previous match, `Esc` cancels and a missing match is named
 - `[` / `]` — jump to the previous / next stream that needs the owner (a waiting permission, a
   crash or unread events), wrapping around the board and loading its transcript; Russian `х`/`ъ`
   work too
@@ -299,9 +308,9 @@ field.
   stream's process (the chief stream always runs and cannot be stopped; a busy stream must be
   aborted first)
 - `m` — open model picker with live search: type to filter `provider/model` by tokens,
-  `Backspace` edits the query and `Ctrl+U` clears it; `↑`/`↓`, `PgUp`/`PgDn` and
-  `Home`/`End` move over the filtered list (the title shows the query and cursor position),
-  `Enter` switches, `Esc` cancels
+  `Backspace` edits the query and `Ctrl+U` clears it; `↑`/`↓`/`Ctrl+N`/`Ctrl+P`, `PgUp`/`PgDn`,
+  `Ctrl+D` and `Home`/`End` move over the filtered list (the title shows the query and cursor
+  position), `Enter` switches, `Esc` cancels
 - `t` — open the thinking-level picker beside the model picker with the same search and
   navigation keys; it lists `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (plus an
   unknown current level if the backend reported one), marks the current level, and `Enter` sends
@@ -315,9 +324,10 @@ field.
 - `s` — toggle select/copy mode: releases terminal mouse capture so dragging over the log selects
   text and your terminal's copy shortcut works; press `s` again to restore image-path clicks
 - `r` — refresh, `q` — quit
-- Letter shortcuts (`j`/`k`, `i`, `m`, `t`, `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers
-  and the picker/confirmation keys) accept both Latin and Russian ЙЦУКЕН keys on the same physical keys;
-  the prompt editor still inserts Cyrillic text as typed
+- Letter shortcuts (`j`/`k`, `h`/`l`, `gg`/`G`, `J`/`K`, `/`, `Ctrl+N`/`Ctrl+P`, `i`, `m`, `t`,
+  `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers and the picker/confirmation keys) accept
+  both Latin and Russian ЙЦУКЕН keys on the same physical keys; the prompt editor still inserts
+  Cyrillic text as typed
 
 The transcript wraps long agent messages, tool results, prompts and command output to the pane
 width, so nothing is cut off at the right edge; scrolling counts the wrapped rows. Prompts and

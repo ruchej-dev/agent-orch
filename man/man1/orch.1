@@ -524,13 +524,23 @@ An error from
 leaves the old level in place.
 .SH TUI KEYS
 .TP
-.B Tab
-Cycle focus between streams, log and permissions.
+.B Tab / h / l
+Cycle focus between streams, log and permissions; h and l move to the previous or next pane.
 .TP
 .B j / k
-Move in the focused list; when the log is focused, scroll it.  The chief stream row stays pinned
-at the bottom of the stream pane while the other streams scroll above it to keep the selected
-card in view.
+Move in the focused list; when the log is focused, scroll it by a line.  A count prefix repeats
+the motion (for example 5j or 3k) while no permission request is waiting, because digits answer
+open permission options.  gg and G jump to the first or last stream, permission or transcript
+edge, and N G jumps to the N-th item or event.  Ctrl+U and Ctrl+D move half a page.  In the
+transcript J and K move a highlighted message cursor between logged events; G returns to the
+tail, and the transcript follows new events only while at the bottom.  The chief stream row stays
+pinned at the bottom of the stream pane while the other streams scroll above it to keep the
+selected card in view.
+.TP
+.B /
+In normal mode, open transcript search outside the prompt input.  Type the query and press
+Enter to select the next matching message from the message cursor, wrapping around; Ctrl+N and
+Ctrl+P move to the next or previous match, Esc cancels, and a missing match is named.
 .TP
 .B Space
 Jump to the chief stream, or when the chief is already selected, return to the last other stream
@@ -576,8 +586,8 @@ first.
 .B m
 Open the model picker from the backend catalog with a live search input: typing filters
 provider/model by case-insensitive tokens, Backspace edits the query and Ctrl+U clears it.
-Up/Down, PgUp/PgDn and Home/End move over the filtered list and Enter switches the stream's
-model; Esc cancels.
+Up/Down (Ctrl+N/Ctrl+P), PgUp/PgDn, Ctrl+D and Home/End move over the filtered list and Enter
+switches the stream's model; Esc cancels.
 .TP
 .B t
 Open the thinking-level picker beside the model picker with the same live search and navigation
