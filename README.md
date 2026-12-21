@@ -125,13 +125,16 @@ Current limits to know:
   fatal reader error ends the session and marks the stream crashed instead of leaving it working.
 - `orch init` discovers git worktrees of only one repository; for several projects enumerate
   `--workdir key=path` rows (a small shell script can collect `git worktree list` per repo).
-- There is no project tree/grouping beyond stream keys and labels, and no live add/remove stream
-  command: edit `orch.json` and restart `orch serve`.
-- Existing keys are restored from their snapshot in `.orch/streams/<key>.json`, which wins over a
-  changed `workdir`/`label`/`backend` row in `orch.json`; removing a row from the config does not
-  delete its snapshot. To change or remove such a stream, stop `serve`, delete
-  `.orch/streams/<key>.json` (keep `.orch/logs/<key>.jsonl` if you want the transcript), then
-  restart.
+- There is no project tree/grouping beyond stream keys and labels, but the supervisor picks up
+  `orch.json` changes live: edit the file or run `orch reload` (the file is also polled). New
+  streams are added, removed streams are stopped and dropped from the board and their snapshot is
+  deleted, and changed models, labels, workdirs, chief instructions/rules, permission policy and
+  `idle_sleep_seconds` apply without restarting the supervisor or interrupting unchanged streams.
+  Changing a stream's workdir/backend or removing it is refused with a sentence while that stream
+  is working or waiting for permission; changing chief settings is refused while the chief is busy.
+- Existing keys are restored on `orch serve` from their snapshot in `.orch/streams/<key>.json`,
+  which wins over an edited `workdir`/`label`/`backend` row until the next live reload; a reload
+  updates the runtime and snapshot, and a removed row deletes its snapshot (the event log is kept).
 - The chief runs in `.orch/chief`; reading other project directories may hit the pi permission
   system and land in the shared inbox — approve it or configure its rules.
 
@@ -156,14 +159,17 @@ The chief stream always runs. Every other stream starts **sleeping** (`status: s
 agent process is launched until the first prompt or terminal command, a manual wake, or a chief
 start command; sleeping streams render in a dim gray in the TUI. A sleeping stream's next prompt
 or command starts its process and resumes its saved session when the backend supports it; an
-idle non-chief stream stops its process after 30 minutes (configurable in
-`SupervisorConfig::stream_idle_sleep`) and falls back to sleeping with its resume token kept.
+idle non-chief stream stops its process after 30 minutes (configurable through
+`"idle_sleep_seconds"` in `orch.json`, or `SupervisorConfig::stream_idle_sleep`; `0` disables it)
+and falls back to sleeping with its resume token kept.
 
 Terminal 2 (from the same directory):
 
 ```sh
 orch status
 orch tui
+# after editing orch.json:
+orch reload
 ```
 
 Closing `orch tui` never stops agents; closing `orch serve` shuts the sessions down and a later

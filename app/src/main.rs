@@ -43,6 +43,7 @@ commands:
   serve [--config <path>] [--socket <path>]   run the supervisor that owns the agent streams
   status [--socket <path>]                    print each stream's status and model
   prompt [--socket <path>] <stream> <text>    send a prompt and print its events
+  reload [--socket <path>]                    reload the config file into the running supervisor
   permissions [--socket <path>]               list every open permission request across streams
   answer [--socket <path>] <stream> <id> <choice>   answer one open permission request
   new-session [--socket <path>] <stream>      start a fresh agent session in one stream (resets context)
@@ -67,6 +68,7 @@ fn main() {
         Some("serve") => finish(run_serve(&args[1..])),
         Some("status") => finish(run_status(&args[1..])),
         Some("prompt") => finish(run_prompt(&args[1..])),
+        Some("reload") => finish(run_reload(&args[1..])),
         Some("permissions") => finish(run_permissions(&args[1..])),
         Some("answer") => finish(run_answer(&args[1..])),
         Some("new-session") => finish(run_new_session(&args[1..])),
@@ -119,6 +121,7 @@ fn run_serve(args: &[String]) -> Result<(), String> {
         }
     }
     let config_path = config_path.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG));
+    let config_abs = std::path::absolute(&config_path).unwrap_or_else(|_| config_path.clone());
     let root = config_path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let socket_path = socket_path.unwrap_or_else(|| root.join(DEFAULT_SOCKET));
     let abs_socket = std::path::absolute(&socket_path).unwrap_or_else(|_| socket_path.clone());
@@ -142,12 +145,18 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             workspace.chief_permission_policy.word().to_owned(),
         ],
     };
+    let stream_idle_sleep = workspace
+        .idle_sleep_seconds
+        .map(std::time::Duration::from_secs)
+        .unwrap_or_else(|| SupervisorConfig::default().stream_idle_sleep);
     let config = SupervisorConfig {
         journal: Some(state_dir.join("journal.jsonl")),
         state_dir: Some(state_dir),
         chief: Some(chief_key),
         tool_server: Some(tool_server),
         chief_instructions: Some(chief_instructions),
+        stream_idle_sleep,
+        config_path: Some(config_abs),
         ..SupervisorConfig::default()
     };
     let supervisor = Arc::new(Supervisor::with_config(config).map_err(|error| error.0)?);
@@ -287,6 +296,24 @@ fn run_prompt(args: &[String]) -> Result<(), String> {
             _ => {}
         }
     }
+}
+
+fn run_reload(args: &[String]) -> Result<(), String> {
+    let socket_path = parse_socket_only(args, "reload")?.unwrap_or_else(default_socket);
+    let mut client = SocketClient::connect(&socket_path).map_err(|error| error.0)?;
+    let result = client.request(Json::object(vec![("command", Json::string("reload"))])).map_err(|error| error.0)?;
+    let count = |field: &str| -> usize { result.get(field).and_then(Json::as_array).map(<[Json]>::len).unwrap_or(0) };
+    println!("reloaded config: {} added, {} updated, {} removed", count("added"), count("updated"), count("removed"));
+    for field in ["added", "updated", "removed"] {
+        if let Some(items) = result.get(field).and_then(Json::as_array) {
+            for item in items {
+                if let Some(key) = item.as_str() {
+                    println!("  {field}: {key}");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn run_permissions(args: &[String]) -> Result<(), String> {
@@ -592,6 +619,8 @@ fn utc_clock() -> String {
 fn format_lifecycle_event(event: &SupervisorEvent) -> Option<String> {
     match event {
         SupervisorEvent::StreamAdded { key } => Some(format!("stream `{key}` added")),
+        SupervisorEvent::StreamUpdated { key } => Some(format!("stream `{key}` updated")),
+        SupervisorEvent::StreamRemoved { key } => Some(format!("stream `{key}` removed")),
         SupervisorEvent::StatusChanged { key, status } => match status {
             Status::Working => Some(format!("stream `{key}` working")),
             Status::Idle => Some(format!("stream `{key}` idle")),

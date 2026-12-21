@@ -1001,7 +1001,7 @@ impl TuiApp {
                 let request_id = record.get("request_id").and_then(Json::as_str).unwrap_or_default().to_owned();
                 self.remove_permission(&key, &request_id);
             }
-            "stream_added" | "restarted" => {
+            "stream_added" | "stream_updated" | "stream_removed" | "restarted" => {
                 self.refresh_needed = true;
             }
             "session_reset" => {

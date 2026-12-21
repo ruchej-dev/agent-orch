@@ -7,16 +7,17 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec, ModelCatalog, ToolServer};
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, ResourceUsage, Status, StreamKey};
 
-use crate::config::{StreamSpec, WorkspaceConfig};
+use crate::chief::{chief_system_prompt, ensure_chief};
+use crate::config::{ChiefPermissionPolicy, StreamSpec, WorkspaceConfig};
 use crate::journal::Journal;
 use crate::runtime::{LoggedEvent, StreamRuntime, StreamView};
 use crate::state::{LoadedStream, StateStore, StreamRecord};
@@ -59,6 +60,8 @@ pub struct SupervisorConfig {
     pub resource_sample_interval: Duration,
     /// How long an idle non-chief stream keeps its agent process before it sleeps.
     pub stream_idle_sleep: Duration,
+    /// The workspace config file watched and read by live reload, when configured.
+    pub config_path: Option<PathBuf>,
 }
 
 impl Default for SupervisorConfig {
@@ -72,8 +75,20 @@ impl Default for SupervisorConfig {
             chief_instructions: None,
             resource_sample_interval: Duration::from_secs(1),
             stream_idle_sleep: Duration::from_secs(30 * 60),
+            config_path: None,
         }
     }
+}
+
+/// What one live config reload changed, by stream key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReloadSummary {
+    /// Streams added by the reloaded config.
+    pub added: Vec<StreamKey>,
+    /// Streams whose settings or model changed.
+    pub updated: Vec<StreamKey>,
+    /// Streams removed from the supervisor and its state directory.
+    pub removed: Vec<StreamKey>,
 }
 
 /// One open permission request in the supervisor's single inbox.
@@ -117,6 +132,16 @@ pub enum SupervisorEvent {
     /// A new stream was added.
     StreamAdded {
         /// The new stream's key.
+        key: StreamKey,
+    },
+    /// An existing stream's settings changed on a live config reload.
+    StreamUpdated {
+        /// The updated stream's key.
+        key: StreamKey,
+    },
+    /// A stream removed from the reloaded config was stopped and dropped from the board.
+    StreamRemoved {
+        /// The removed stream's key.
         key: StreamKey,
     },
     /// A stream's status changed.
@@ -190,6 +215,7 @@ enum Command {
     StopStream { key: StreamKey, by: String },
     Shell { key: StreamKey, command: String, exclude_from_context: bool },
     Notify { from: String, message: String },
+    Reload,
     ListStreams,
     ListPermissions,
     Stream(StreamKey),
@@ -207,11 +233,12 @@ enum Response {
     Models(ModelCatalog),
     Events(Vec<LoggedEvent>),
     Subscription(Receiver<SupervisorEvent>),
+    Reloaded(ReloadSummary),
 }
 
 enum Message {
     Command { command: Command, reply: mpsc::SyncSender<Result<Response, SupervisorError>> },
-    BackendEvent { key: StreamKey, event: AgentEvent },
+    BackendEvent { key: StreamKey, generation: u64, event: AgentEvent },
     Shutdown,
 }
 
@@ -461,6 +488,14 @@ impl Supervisor {
         expect_unit(response, "notify")
     }
 
+    /// Reloads the workspace config file, applying new streams, settings and removals live.
+    pub fn reload(&self) -> Result<ReloadSummary, SupervisorError> {
+        match self.request(Command::Reload)? {
+            Response::Reloaded(summary) => Ok(summary),
+            other => Err(wrong_reply("reload", &other)),
+        }
+    }
+
     /// Subscribes to status changes, agent events and other supervisor reports.
     pub fn subscribe(&self) -> Result<Receiver<SupervisorEvent>, SupervisorError> {
         match self.request(Command::Subscribe)? {
@@ -504,6 +539,7 @@ fn wrong_reply(command: &str, response: &Response) -> SupervisorError {
         Response::Models(_) => "a model catalog",
         Response::Events(_) => "events",
         Response::Subscription(_) => "a subscription",
+        Response::Reloaded(_) => "a reload summary",
     };
     SupervisorError::new(format!("the supervisor answered `{command}` with {kind} instead of its own reply"))
 }
@@ -518,6 +554,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         chief_instructions,
         resource_sample_interval,
         stream_idle_sleep,
+        config_path,
     } = config;
     let mut streams = HashMap::new();
     let mut order = Vec::new();
@@ -537,6 +574,8 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         order.push(key.clone());
         streams.insert(key, runtime);
     }
+    let config_modified =
+        config_path.as_ref().and_then(|path| std::fs::metadata(path).ok()).and_then(|meta| meta.modified().ok());
     let mut state = LoopState {
         event_ring,
         journal: Journal::new(journal),
@@ -546,6 +585,9 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         tool_server,
         chief_instructions,
         stream_idle_sleep,
+        config_path,
+        config_modified,
+        next_generation: 0,
         tx,
         backends: HashMap::new(),
         streams,
@@ -560,7 +602,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
                 let result = state.handle_command(command);
                 let _ = reply.send(result);
             }
-            Ok(Message::BackendEvent { key, event }) => state.handle_backend_event(&key, event),
+            Ok(Message::BackendEvent { key, generation, event }) => state.handle_backend_event(&key, generation, event),
             Ok(Message::Shutdown) => break,
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
@@ -582,6 +624,9 @@ struct LoopState {
     tool_server: Option<ToolServer>,
     chief_instructions: Option<String>,
     stream_idle_sleep: Duration,
+    config_path: Option<PathBuf>,
+    config_modified: Option<SystemTime>,
+    next_generation: u64,
     tx: Sender<Message>,
     backends: HashMap<String, Box<dyn AgentBackend>>,
     streams: HashMap<StreamKey, StreamRuntime>,
@@ -644,6 +689,7 @@ impl LoopState {
                 broadcast(&mut self.subscribers, SupervisorEvent::Notice { from, message });
                 Ok(Response::Unit)
             }
+            Command::Reload => self.reload_config().map(Response::Reloaded),
             Command::ListStreams => {
                 let views =
                     self.order.iter().filter_map(|key| self.streams.get(key)).map(StreamRuntime::view).collect();
@@ -714,7 +760,9 @@ impl LoopState {
         } else {
             let tool_server = self.tool_server_for(&spec.key);
             let instructions = self.instructions_for(&spec.key);
-            match launch_session(&self.backends, &self.tx, &spec, None, tool_server, instructions) {
+            let generation = self.next_generation();
+            runtime.generation = generation;
+            match launch_session(&self.backends, &self.tx, &spec, None, tool_server, instructions, generation) {
                 Ok(session) => {
                     let token = session.session_token();
                     runtime.session = Some(session);
@@ -766,10 +814,16 @@ impl LoopState {
         self.chief.as_ref() == Some(key)
     }
 
+    fn next_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.saturating_add(1);
+        self.next_generation
+    }
+
     /// Launches the agent process of a sleeping stream, keeping its resume token when supported.
     fn launch_runtime_session(&mut self, key: &StreamKey) -> Result<(), SupervisorError> {
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
+        let generation = self.next_generation();
         let mut out = Vec::new();
         let mut logged_for_disk = Vec::new();
         let result = (|| -> Result<(), SupervisorError> {
@@ -780,7 +834,8 @@ impl LoopState {
             let spec = runtime.spec.clone();
             let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
             let resume = if supports_resume { runtime.resume_token() } else { None };
-            match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions) {
+            runtime.generation = generation;
+            match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions, generation) {
                 Ok(session) => {
                     let token = session.session_token();
                     runtime.session = Some(session);
@@ -900,9 +955,305 @@ impl LoopState {
         Ok(view)
     }
 
+    fn poll_config_file(&mut self) {
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        let modified = std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok());
+        if modified == self.config_modified {
+            return;
+        }
+        self.config_modified = modified;
+        if let Err(error) = self.reload_config() {
+            broadcast(
+                &mut self.subscribers,
+                SupervisorEvent::Notice {
+                    from: "supervisor".to_owned(),
+                    message: format!("config reload failed: {}", error.0),
+                },
+            );
+        }
+    }
+
+    fn reload_config(&mut self) -> Result<ReloadSummary, SupervisorError> {
+        let Some(path) = self.config_path.clone() else {
+            return Err(SupervisorError::new(
+                "this supervisor has no config file to reload; start `orch serve --config <path>`",
+            ));
+        };
+        let root = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let root_abs = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+        let mut workspace = WorkspaceConfig::load(&path)
+            .map_err(|error| SupervisorError::new(format!("cannot reload config `{}`: {}", path.display(), error.0)))?;
+        let new_chief = ensure_chief(&mut workspace, &root_abs).map_err(|error| {
+            SupervisorError::new(format!("cannot prepare the chief stream from `{}`: {error}", path.display()))
+        })?;
+        if let Some(old) = &self.chief
+            && old != &new_chief
+        {
+            return Err(SupervisorError::new(format!(
+                "changing `chief.stream` from `{old}` to `{new_chief}` requires a supervisor restart"
+            )));
+        }
+        let new_instructions = Some(chief_system_prompt(&workspace));
+        let new_policy = workspace.chief_permission_policy;
+        let new_idle_sleep = workspace
+            .idle_sleep_seconds
+            .map(Duration::from_secs)
+            .unwrap_or_else(|| SupervisorConfig::default().stream_idle_sleep);
+        let chief_changed = new_instructions != self.chief_instructions;
+        if chief_changed
+            && let Some(runtime) = self.streams.get(&new_chief)
+            && is_busy_status(runtime.status)
+        {
+            return Err(SupervisorError::new(format!(
+                "cannot apply changed chief settings while stream `{new_chief}` is {}; finish or abort its turn first",
+                runtime.status.word()
+            )));
+        }
+        let new_by_key: HashMap<StreamKey, &StreamSpec> =
+            workspace.streams.iter().map(|spec| (spec.key.clone(), spec)).collect();
+        let removed: Vec<StreamKey> = self.order.iter().filter(|key| !new_by_key.contains_key(*key)).cloned().collect();
+        for key in &removed {
+            if let Some(runtime) = self.streams.get(key)
+                && is_busy_status(runtime.status)
+            {
+                return Err(SupervisorError::new(format!(
+                    "cannot remove stream `{key}` while it is {}; finish or abort its turn first",
+                    runtime.status.word()
+                )));
+            }
+        }
+        for spec in &workspace.streams {
+            let existing = self.streams.get(&spec.key);
+            let spec_relaunch = existing
+                .is_some_and(|runtime| runtime.spec.workdir != spec.workdir || runtime.spec.backend != spec.backend);
+            if spec_relaunch
+                && let Some(runtime) = existing
+                && is_busy_status(runtime.status)
+            {
+                return Err(SupervisorError::new(format!(
+                    "cannot change workdir or backend of stream `{}` while it is {}; finish or abort its turn first",
+                    spec.key,
+                    runtime.status.word()
+                )));
+            }
+            let needs_check = match existing {
+                None => true,
+                Some(runtime) => spec_relaunch || runtime.spec.model != spec.model,
+            };
+            if needs_check {
+                let backend = self.backends.get(&spec.backend).ok_or_else(|| {
+                    SupervisorError::new(format!("unknown backend `{}` for stream `{}`", spec.backend, spec.key))
+                })?;
+                let catalog = backend.available_models(&spec.workdir).map_err(|error| {
+                    SupervisorError::new(format!(
+                        "could not list models for stream `{}` from backend `{}`: {error}",
+                        spec.key, spec.backend
+                    ))
+                })?;
+                if let Err(reason) = catalog.check(&spec.model) {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{}` has an invalid model profile: {reason}",
+                        spec.key
+                    )));
+                }
+            }
+        }
+        if self.chief.is_none() {
+            self.chief = Some(new_chief.clone());
+        }
+        let mut summary = ReloadSummary::default();
+        if chief_changed {
+            self.chief_instructions = new_instructions;
+            update_tool_server_policy(&mut self.tool_server, new_policy);
+        }
+        self.stream_idle_sleep = new_idle_sleep;
+        for key in removed {
+            let mut runtime = self.streams.remove(&key).ok_or_else(|| unknown_stream(&key))?;
+            if let Some(mut session) = runtime.session.take() {
+                let _ = session.shutdown();
+            }
+            if let Some(store) = &self.state {
+                store.remove_record(&key)?;
+            }
+            broadcast(&mut self.subscribers, SupervisorEvent::StreamRemoved { key: key.clone() });
+            summary.removed.push(key);
+        }
+        let specs = workspace.streams.clone();
+        let mut chief_relaunched = false;
+        for spec in &specs {
+            let generation = self.next_generation();
+            let tool_server = self.tool_server_for(&spec.key);
+            let instructions = self.instructions_for(&spec.key);
+            let mut out_events = Vec::new();
+            let mut logged_failed = None;
+            {
+                let Some(runtime) = self.streams.get_mut(&spec.key) else {
+                    continue;
+                };
+                let old_spec = runtime.spec.clone();
+                let relaunch = old_spec.workdir != spec.workdir || old_spec.backend != spec.backend;
+                let model_changed = old_spec.model != spec.model;
+                let label_changed = old_spec.label != spec.label;
+                if !relaunch && !model_changed && !label_changed {
+                    continue;
+                }
+                let mut updated = false;
+                if model_changed && !relaunch {
+                    if let Some(session) = runtime.session.as_mut() {
+                        session.set_model(spec.model.clone()).map_err(|error| {
+                            SupervisorError::new(format!(
+                                "stream `{}` refused model `{}`: {error}",
+                                spec.key, spec.model.model
+                            ))
+                        })?;
+                    }
+                    runtime.spec.model = spec.model.clone();
+                    out_events.push(SupervisorEvent::ModelChanged { key: spec.key.clone(), model: spec.model.clone() });
+                    updated = true;
+                }
+                if label_changed {
+                    runtime.spec.label = spec.label.clone();
+                    updated = true;
+                }
+                if relaunch {
+                    if old_spec.backend != spec.backend {
+                        runtime.set_resume_token(None);
+                    }
+                    runtime.spec = spec.clone();
+                    updated = true;
+                    if model_changed {
+                        out_events
+                            .push(SupervisorEvent::ModelChanged { key: spec.key.clone(), model: spec.model.clone() });
+                    }
+                    if runtime.status == Status::Idle && runtime.session.is_some() {
+                        if let Some(mut old_session) = runtime.session.take() {
+                            let _ = old_session.shutdown();
+                        }
+                        let supports_resume =
+                            self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
+                        let resume = if supports_resume { runtime.resume_token() } else { None };
+                        runtime.generation = generation;
+                        match launch_session(
+                            &self.backends,
+                            &self.tx,
+                            spec,
+                            resume,
+                            tool_server,
+                            instructions,
+                            generation,
+                        ) {
+                            Ok(session) => {
+                                let token = session.session_token();
+                                runtime.session = Some(session);
+                                if token.is_some() {
+                                    runtime.set_resume_token(token);
+                                }
+                            }
+                            Err(error) => {
+                                runtime.set_status(Status::Crashed);
+                                let failed = runtime.record(AgentEvent::Failed { message: error.0 });
+                                out_events.push(SupervisorEvent::Agent {
+                                    key: spec.key.clone(),
+                                    seq: failed.seq,
+                                    event: failed.event.clone(),
+                                });
+                                out_events.push(SupervisorEvent::StatusChanged {
+                                    key: spec.key.clone(),
+                                    status: Status::Crashed,
+                                });
+                                logged_failed = Some(failed);
+                            }
+                        }
+                    }
+                    if spec.key == new_chief && chief_changed {
+                        chief_relaunched = true;
+                    }
+                }
+                if updated {
+                    summary.updated.push(spec.key.clone());
+                    out_events.push(SupervisorEvent::StreamUpdated { key: spec.key.clone() });
+                }
+            }
+            if let Some(logged) = logged_failed {
+                self.persist_event(&spec.key, &logged);
+            }
+            self.persist_record(&spec.key);
+            for event in out_events {
+                broadcast(&mut self.subscribers, event);
+            }
+        }
+        for spec in &specs {
+            if !self.streams.contains_key(&spec.key) {
+                self.add_stream(spec.clone())?;
+                summary.added.push(spec.key.clone());
+            }
+        }
+        if chief_changed && !chief_relaunched {
+            let key = new_chief.clone();
+            let generation = self.next_generation();
+            let tool_server = self.tool_server_for(&key);
+            let instructions = self.instructions_for(&key);
+            let mut out_events = Vec::new();
+            let mut logged_failed = None;
+            if let Some(runtime) = self.streams.get_mut(&key)
+                && runtime.status == Status::Idle
+                && runtime.session.is_some()
+            {
+                if let Some(mut old_session) = runtime.session.take() {
+                    let _ = old_session.shutdown();
+                }
+                let supports_resume =
+                    self.backends.get(&runtime.spec.backend).is_some_and(|backend| backend.supports_resume());
+                let resume = if supports_resume { runtime.resume_token() } else { None };
+                let spec = runtime.spec.clone();
+                runtime.generation = generation;
+                match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions, generation) {
+                    Ok(session) => {
+                        let token = session.session_token();
+                        runtime.session = Some(session);
+                        if token.is_some() {
+                            runtime.set_resume_token(token);
+                        }
+                    }
+                    Err(error) => {
+                        runtime.set_status(Status::Crashed);
+                        let failed = runtime.record(AgentEvent::Failed { message: error.0 });
+                        out_events.push(SupervisorEvent::Agent {
+                            key: key.clone(),
+                            seq: failed.seq,
+                            event: failed.event.clone(),
+                        });
+                        out_events.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
+                        logged_failed = Some(failed);
+                    }
+                }
+            }
+            if let Some(logged) = logged_failed {
+                self.persist_event(&key, &logged);
+            }
+            if chief_changed && !summary.updated.contains(&key) {
+                summary.updated.push(key.clone());
+            }
+            self.persist_record(&key);
+            for event in out_events {
+                broadcast(&mut self.subscribers, event);
+            }
+        }
+        self.order = specs.iter().map(|spec| spec.key.clone()).filter(|key| self.streams.contains_key(key)).collect();
+        let modified = std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok());
+        self.config_modified = modified;
+        for key in &self.order {
+            self.persist_record(key);
+        }
+        Ok(summary)
+    }
+
     fn tick(&mut self) {
         let now = Instant::now();
         self.sample_resources(now);
+        self.poll_config_file();
         let Some(chief) = self.chief.clone() else {
             return;
         };
@@ -1084,6 +1435,7 @@ impl LoopState {
         let mut logged_for_disk = Vec::new();
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
+        let generation = self.next_generation();
         {
             let Some(runtime) = self.streams.get_mut(key) else {
                 return;
@@ -1105,7 +1457,8 @@ impl LoopState {
                 logged_for_disk.push(failed);
             } else {
                 let resume = if supports_resume { runtime.resume_token() } else { None };
-                match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions) {
+                runtime.generation = generation;
+                match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions, generation) {
                     Ok(session) => {
                         let token = session.session_token();
                         runtime.session = Some(session);
@@ -1383,6 +1736,7 @@ impl LoopState {
         let mut out = Vec::new();
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
+        let generation = self.next_generation();
         let view = {
             let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
             if runtime.status != Status::Crashed {
@@ -1394,7 +1748,9 @@ impl LoopState {
             let spec = runtime.spec.clone();
             let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
             let resume = if supports_resume { runtime.resume_token() } else { None };
-            let session = launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions)?;
+            runtime.generation = generation;
+            let session =
+                launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions, generation)?;
             let token = session.session_token();
             runtime.session = Some(session);
             if token.is_some() {
@@ -1416,7 +1772,7 @@ impl LoopState {
         Ok(view)
     }
 
-    fn handle_backend_event(&mut self, key: &StreamKey, event: AgentEvent) {
+    fn handle_backend_event(&mut self, key: &StreamKey, generation: u64, event: AgentEvent) {
         let mut out = Vec::new();
         let mut wake: Option<String> = None;
         let logged_for_disk;
@@ -1425,6 +1781,9 @@ impl LoopState {
             let Some(runtime) = self.streams.get_mut(key) else {
                 return;
             };
+            if runtime.generation != generation {
+                return;
+            }
             if runtime.status == Status::Sleeping && runtime.session.is_none() {
                 return;
             }
@@ -1602,18 +1961,40 @@ impl LoopState {
     }
 }
 
+fn is_busy_status(status: Status) -> bool {
+    matches!(status, Status::Working | Status::WaitingForPermission | Status::Resuming)
+}
+
+fn update_tool_server_policy(tool_server: &mut Option<ToolServer>, policy: ChiefPermissionPolicy) {
+    let Some(server) = tool_server.as_mut() else {
+        return;
+    };
+    let word = policy.word().to_owned();
+    if let Some(index) = server.args.iter().position(|arg| arg == "--permission-policy") {
+        if let Some(next) = server.args.get_mut(index.saturating_add(1)) {
+            *next = word;
+        } else {
+            server.args.push(word);
+        }
+    } else {
+        server.args.push("--permission-policy".to_owned());
+        server.args.push(word);
+    }
+}
+
 /// How many prompts may wait behind one running turn before the supervisor refuses another.
 const MAX_QUEUED_PROMPTS: usize = 64;
 
 struct SupervisorSink {
     key: StreamKey,
+    generation: u64,
     tx: Mutex<Sender<Message>>,
 }
 
 impl EventSink for SupervisorSink {
     fn emit(&self, event: AgentEvent) {
         let sender = self.tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = sender.send(Message::BackendEvent { key: self.key.clone(), event });
+        let _ = sender.send(Message::BackendEvent { key: self.key.clone(), generation: self.generation, event });
     }
 }
 
@@ -1624,6 +2005,7 @@ fn launch_session(
     resume: Option<String>,
     tool_server: Option<ToolServer>,
     instructions: Option<String>,
+    generation: u64,
 ) -> Result<Box<dyn AgentSession>, SupervisorError> {
     let backend = backends
         .get(&spec.backend)
@@ -1636,7 +2018,7 @@ fn launch_session(
         tool_server,
         instructions,
     };
-    let sink = Arc::new(SupervisorSink { key: spec.key.clone(), tx: Mutex::new(tx.clone()) });
+    let sink = Arc::new(SupervisorSink { key: spec.key.clone(), generation, tx: Mutex::new(tx.clone()) });
     backend.launch(launch_spec, sink).map_err(|error| {
         SupervisorError::new(format!("could not start backend `{}` for stream `{}`: {error}", spec.backend, spec.key))
     })

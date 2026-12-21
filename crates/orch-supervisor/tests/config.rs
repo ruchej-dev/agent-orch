@@ -179,3 +179,21 @@ fn chief_object_settings_store_instructions_policy_and_rules() -> Result<(), Box
     assert!(error.contains("ask") && error.contains("auto"), "policy error names allowed values: {error}");
     Ok(())
 }
+
+#[test]
+fn idle_sleep_seconds_round_trips_and_refuses_bad_values() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"{ "streams": [ { "key": "dev", "workdir": "/tmp/dev", "backend": "fake", "model": { "model": "m" } } ], "idle_sleep_seconds": 45 }"#;
+    let config = WorkspaceConfig::parse(text)?;
+    assert_eq!(config.idle_sleep_seconds, Some(45));
+    let reparsed = WorkspaceConfig::parse(&config.to_json_string())?;
+    assert_eq!(reparsed, config);
+    for (bad, needle) in [
+        (r#"{ "streams": [], "idle_sleep_seconds": -1 }"#, "non-negative integer"),
+        (r#"{ "streams": [], "idle_sleep_seconds": "soon" }"#, "non-negative integer"),
+        (r#"{ "streams": [], "idle_sleep_seconds": 1.5 }"#, "non-negative integer"),
+    ] {
+        let error = WorkspaceConfig::parse(bad).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains(needle), "expected `{needle}` in `{error}` for {bad}");
+    }
+    Ok(())
+}

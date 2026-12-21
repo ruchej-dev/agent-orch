@@ -20,6 +20,7 @@
     clippy::unreachable
 )]
 
+mod chief;
 mod client;
 mod config;
 mod journal;
@@ -30,6 +31,7 @@ pub mod server;
 mod state;
 mod supervisor;
 
+pub use chief::{chief_system_prompt, ensure_chief};
 pub use client::{ClientError, SocketClient};
 pub use config::{ChiefPermissionPolicy, ConfigError, StreamSpec, WorkspaceConfig};
 pub use orch_backend::{
@@ -38,5 +40,6 @@ pub use orch_backend::{
 pub use runtime::{LoggedEvent, StreamView};
 pub use server::{ServerError, SocketServer};
 pub use supervisor::{
-    OpenPermission, SendCommand, SendOutcome, Supervisor, SupervisorConfig, SupervisorError, SupervisorEvent,
+    OpenPermission, ReloadSummary, SendCommand, SendOutcome, Supervisor, SupervisorConfig, SupervisorError,
+    SupervisorEvent,
 };

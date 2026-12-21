@@ -101,6 +101,9 @@ pub struct WorkspaceConfig {
     pub chief_permission_policy: ChiefPermissionPolicy,
     /// Project-supplied guidance lines for the chief's permission decisions.
     pub chief_permission_rules: Vec<String>,
+    /// Seconds an idle non-chief stream keeps its process before sleeping; `None` means the default
+    /// 30 minutes and `Some(0)` disables idle sleeping.
+    pub idle_sleep_seconds: Option<u64>,
 }
 
 impl WorkspaceConfig {
@@ -122,13 +125,30 @@ impl WorkspaceConfig {
         };
         let mut streams_value = None;
         let mut chief_value = None;
+        let mut idle_sleep_value = None;
         for (name, value) in root {
             match name.as_str() {
                 "streams" => streams_value = Some(value),
                 "chief" => chief_value = Some(value),
+                "idle_sleep_seconds" => match value {
+                    Json::Null => idle_sleep_value = Some(None),
+                    Json::Number(_) => {
+                        let seconds = value
+                            .as_i64()
+                            .and_then(|raw| u64::try_from(raw).ok())
+                            .ok_or_else(|| ConfigError::new("`idle_sleep_seconds` must be a non-negative integer"))?;
+                        idle_sleep_value = Some(Some(seconds));
+                    }
+                    other => {
+                        return Err(ConfigError::new(format!(
+                            "`idle_sleep_seconds` must be a non-negative integer or null, found {}",
+                            other.kind()
+                        )));
+                    }
+                },
                 other => {
                     return Err(ConfigError::new(format!(
-                        "unknown field `{other}` in the config (allowed: chief, streams)"
+                        "unknown field `{other}` in the config (allowed: chief, idle_sleep_seconds, streams)"
                     )));
                 }
             }
@@ -258,13 +278,24 @@ impl WorkspaceConfig {
                 "config `chief` names stream `{key}`, which is not in the `streams` list"
             )));
         }
-        Ok(Self { streams, chief, chief_instructions, chief_permission_policy, chief_permission_rules })
+        Ok(Self {
+            streams,
+            chief,
+            chief_instructions,
+            chief_permission_policy,
+            chief_permission_rules,
+            idle_sleep_seconds: idle_sleep_value.flatten(),
+        })
     }
 
     /// The workspace config as a JSON text that [`WorkspaceConfig::parse`] reads back unchanged.
     pub fn to_json_string(&self) -> String {
         let streams = self.streams.iter().map(stream_spec_to_json).collect();
         let mut fields = vec![("streams", Json::array(streams))];
+        if let Some(seconds) = self.idle_sleep_seconds {
+            let raw = i64::try_from(seconds).unwrap_or(i64::MAX);
+            fields.push(("idle_sleep_seconds", Json::integer(raw)));
+        }
         if self.chief.is_some()
             || self.chief_instructions.is_some()
             || self.chief_permission_policy != ChiefPermissionPolicy::Ask

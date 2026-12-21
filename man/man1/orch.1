@@ -115,8 +115,22 @@ The chief stream always runs.  Every other stream starts sleeping (status
 without an agent process and renders dim gray in the TUI; its first prompt or terminal command, a
 manual wake or a chief start starts the process and resumes the saved session when supported.
 An idle non-chief stream stops its process after 30 minutes (configurable through
-.IR SupervisorConfig::stream_idle_sleep )
-and keeps its resume token.
+.I idle_sleep_seconds
+in the config or
+.IR SupervisorConfig::stream_idle_sleep ;
+.I 0
+disables it) and keeps its resume token.
+.PP
+The config file is watched and can be reloaded explicitly with
+.BR "orch reload" :
+new streams are added, removed streams are stopped and dropped with their snapshot deleted, and
+changed models, workdirs, labels, chief instructions/rules, permission policy and
+.I idle_sleep_seconds
+apply live.  Unchanged streams keep their runtimes, resume tokens, usage and journal, and turns are
+never interrupted.  Changing or removing a stream that is working or waiting for permission, or
+changing chief settings while the chief is busy, is refused with a sentence.  Changing
+.I chief.stream
+needs a restart.
 .PP
 While serving,
 .B orch serve
@@ -124,6 +138,14 @@ prints one concise timestamped lifecycle line per significant stream event to st
 stream added, agent started, working/idle/sleeping/crashed/resuming, permission asked/answered, failure,
 command start/finish, model switch, restart, new session and notice; ordinary messages, tool
 calls, usage and resource samples are not logged.
+.TP
+.B reload
+.RB [ \-\-socket
+.IR path ]
+Reload the config file that
+.B serve
+was started with into the running supervisor.  Prints how many streams were added, updated and
+removed, and lists their keys; conflicting changes to busy streams are refused with a sentence.
 .TP
 .B status
 .RB [ \-\-socket
@@ -354,7 +376,10 @@ and ordinary streams are untouched. The
 and
 .I model.provider
 fields are optional; an absent optional provider is valid. A stream's unknown provider or model is
-a config error naming the stream.
+a config error naming the stream.  The optional root field
+.I idle_sleep_seconds
+sets how long an idle non-chief stream keeps its agent process before sleeping
+(default 30 minutes; 0 disables it).
 Letter shortcuts in the TUI accept both Latin and Russian ЙЦУКЕН keys on the same physical keys
 (in the prompt editor Cyrillic text is still typed unchanged).
 .SH MULTI-PROJECT WORKSPACES
@@ -400,11 +425,9 @@ and restart
 .BR serve ).
 An existing key is restored from
 .I .orch/streams/<key>.json
-which overrides a changed workdir/label/backend row and survives deleting the row from the config
-\(em stop
-.BR serve ,
-delete that snapshot (keep the log if wanted) and restart to change or remove it.  The chief runs
-in
+which overrides a changed workdir/label/backend row until the next live reload; a reload updates
+the snapshot and applies changed rows to idle streams, while removing the row stops the stream and
+deletes its snapshot (the event log is kept).  The chief runs in
 .I .orch/chief
 so reading other project folders may ask for pi external-path permission.
 .SH STREAM STATES

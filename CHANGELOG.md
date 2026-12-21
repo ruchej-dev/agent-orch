@@ -5,6 +5,14 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ## Unreleased
 
+### Added
+
+- The running supervisor reloads `orch.json` live (automatically when the file changes and on
+  `orch reload`): it adds new streams, stops and removes dropped streams, and applies changed
+  models, workdirs, labels, chief instructions/rules, permission policy and `idle_sleep_seconds`
+  without restarting or interrupting unchanged live streams; conflicting changes to busy streams
+  are refused with a readable sentence (A5).
+
 ### Fixed
 
 - A pi RPC record over 4 MiB (for example a large tool result) no longer kills the stream and

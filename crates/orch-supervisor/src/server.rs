@@ -261,6 +261,15 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             let view = supervisor.stream(&key).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(stream_view_to_json(&view)))
         }
+        "reload" => {
+            let summary = supervisor.reload().map_err(|error| error.0)?;
+            let keys = |items: &[StreamKey]| Json::array(items.iter().map(|key| Json::string(key.as_str())).collect());
+            Ok(Dispatch::Reply(Json::object(vec![
+                ("added", keys(&summary.added)),
+                ("updated", keys(&summary.updated)),
+                ("removed", keys(&summary.removed)),
+            ])))
+        }
         "notify" => {
             let message = request_text(request)?;
             let from = match request.get("from") {

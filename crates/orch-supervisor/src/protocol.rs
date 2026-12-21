@@ -579,6 +579,16 @@ pub fn supervisor_event_to_json(event: &SupervisorEvent) -> Json {
             ("kind", Json::string("stream_added")),
             ("stream", Json::string(key.as_str())),
         ]),
+        SupervisorEvent::StreamUpdated { key } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("stream_updated")),
+            ("stream", Json::string(key.as_str())),
+        ]),
+        SupervisorEvent::StreamRemoved { key } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("stream_removed")),
+            ("stream", Json::string(key.as_str())),
+        ]),
         SupervisorEvent::StatusChanged { key, status } => Json::object(vec![
             ("type", Json::string("event")),
             ("kind", Json::string("status")),
