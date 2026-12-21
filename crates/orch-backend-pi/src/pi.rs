@@ -20,7 +20,9 @@ use orch_backend::{
     AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog, TOOL_SERVER_NAME, ToolServer,
 };
 use orch_core::json::Json;
-use orch_core::{AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest};
+use orch_core::{
+    AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, REASONING_EVENT_CHAR_LIMIT, tail_chars,
+};
 
 use orch_core::jsonl::{JsonlReader, LineError};
 
@@ -178,6 +180,7 @@ struct PiThreadState {
     context_window: Arc<Mutex<Option<u64>>>,
     auto_compact: Arc<Mutex<Option<bool>>>,
     thinking_level: Arc<Mutex<Option<String>>>,
+    reasoning_streamed: Arc<Mutex<bool>>,
     tool_paths: Arc<Mutex<HashMap<String, String>>>,
     bash_updates: Arc<Mutex<HashSet<String>>>,
     workdir: PathBuf,
@@ -218,6 +221,7 @@ impl PiSession {
             context_window: Arc::new(Mutex::new(None)),
             auto_compact: Arc::new(Mutex::new(None)),
             thinking_level: Arc::new(Mutex::new(None)),
+            reasoning_streamed: Arc::new(Mutex::new(false)),
             tool_paths: Arc::new(Mutex::new(HashMap::new())),
             bash_updates: Arc::new(Mutex::new(HashSet::new())),
             workdir,
@@ -912,8 +916,13 @@ fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs, state: &PiThrea
         "message_end" => {
             let context = *lock(&state.context_window);
             let auto = *lock(&state.auto_compact);
-            handle_message_end(&record, context, auto)
+            handle_message_end(&record, context, auto, &state.reasoning_streamed)
         }
+        "message_start" => {
+            *lock(&state.reasoning_streamed) = false;
+            Vec::new()
+        }
+        "message_update" => handle_message_update(&record, &state.reasoning_streamed),
         "tool_execution_start" => {
             let name = record.get("toolName").and_then(Json::as_str).unwrap_or("tool");
             let summary = tool_call_summary(record.get("args"));
@@ -958,8 +967,6 @@ fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs, state: &PiThrea
         | "agent_end"
         | "turn_start"
         | "turn_end"
-        | "message_start"
-        | "message_update"
         | "queue_update"
         | "entry_appended"
         | "session_info_changed"
@@ -1001,7 +1008,26 @@ fn handle_bash_response(record: &Json, state: &PiThreadState) -> Vec<AgentEvent>
     events
 }
 
-fn handle_message_end(record: &Json, context_window: Option<u64>, auto_compact: Option<bool>) -> Vec<AgentEvent> {
+fn handle_message_update(record: &Json, reasoning_streamed: &Arc<Mutex<bool>>) -> Vec<AgentEvent> {
+    let Some(event) = record.get("assistantMessageEvent") else {
+        return Vec::new();
+    };
+    if event.get("type").and_then(Json::as_str) != Some("thinking_delta") {
+        return Vec::new();
+    }
+    let Some(delta) = event.get("delta").and_then(Json::as_str).filter(|delta| !delta.is_empty()) else {
+        return Vec::new();
+    };
+    *lock(reasoning_streamed) = true;
+    vec![AgentEvent::Reasoning { text: tail_chars(delta, REASONING_EVENT_CHAR_LIMIT) }]
+}
+
+fn handle_message_end(
+    record: &Json,
+    context_window: Option<u64>,
+    auto_compact: Option<bool>,
+    reasoning_streamed: &Arc<Mutex<bool>>,
+) -> Vec<AgentEvent> {
     let Some(message) = record.get("message") else {
         return Vec::new();
     };
@@ -1014,17 +1040,32 @@ fn handle_message_end(record: &Json, context_window: Option<u64>, auto_compact: 
             events.push(AgentEvent::Message { text: text.clone() });
         }
         Some(Json::Array(items)) => {
+            let streamed = *lock(reasoning_streamed);
             for item in items {
-                if item.get("type").and_then(Json::as_str) == Some("text")
-                    && let Some(text) = item.get("text").and_then(Json::as_str)
-                    && !text.is_empty()
-                {
-                    events.push(AgentEvent::Message { text: text.to_owned() });
+                match item.get("type").and_then(Json::as_str) {
+                    Some("text") => {
+                        if let Some(text) = item.get("text").and_then(Json::as_str)
+                            && !text.is_empty()
+                        {
+                            events.push(AgentEvent::Message { text: text.to_owned() });
+                        }
+                    }
+                    Some("thinking") => {
+                        if !streamed
+                            && let Some(text) = item.get("thinking").or_else(|| item.get("text"))
+                            && let Some(text) = text.as_str()
+                            && !text.is_empty()
+                        {
+                            events.push(AgentEvent::Reasoning { text: tail_chars(text, REASONING_EVENT_CHAR_LIMIT) });
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
         _ => {}
     }
+    *lock(reasoning_streamed) = false;
     if message.get("stopReason").and_then(Json::as_str) == Some("error") {
         let text = message.get("errorMessage").and_then(Json::as_str).unwrap_or("pi reported an error").to_owned();
         events.push(AgentEvent::Failed { message: text });
@@ -2003,6 +2044,43 @@ mod tests {
         );
         assert_eq!(harness.session.session_token().as_deref(), Some("sess-new"));
         assert_eq!(harness.next_event(), AgentEvent::ThinkingLevelChanged { level: "low".to_owned() });
+    }
+
+    #[test]
+    fn reasoning_thinking_deltas_and_final_thinking_blocks_become_bounded_events() {
+        let harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        harness.feed(
+            "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"delta\":\"step one \"}}\n",
+        );
+        assert_eq!(harness.next_event(), AgentEvent::Reasoning { text: "step one ".to_owned() });
+        harness.feed(
+            "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"delta\":\"step two\"}}\n",
+        );
+        assert_eq!(harness.next_event(), AgentEvent::Reasoning { text: "step two".to_owned() });
+        // The final thinking block does not duplicate text already streamed as deltas.
+        harness.feed(
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"step one step two\"},{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\"}}\n",
+        );
+        assert_eq!(harness.next_event(), AgentEvent::Message { text: "answer".to_owned() });
+
+        // A thinking block with no streamed deltas still surfaces as a reasoning event.
+        harness.feed(
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"text\":\"final thought\"}],\"stopReason\":\"stop\"}}\n",
+        );
+        assert_eq!(harness.next_event(), AgentEvent::Reasoning { text: "final thought".to_owned() });
+
+        // Oversized reasoning text is capped by the event limit.
+        let huge = "x".repeat(REASONING_EVENT_CHAR_LIMIT + 500);
+        harness.feed(&format!(
+            "{{\"type\":\"message_update\",\"assistantMessageEvent\":{{\"type\":\"thinking_delta\",\"delta\":\"{huge}\"}}}}\n"
+        ));
+        match harness.next_event() {
+            AgentEvent::Reasoning { text } => {
+                assert_eq!(text.chars().count(), REASONING_EVENT_CHAR_LIMIT, "event text is bounded");
+            }
+            other => panic!("expected Reasoning, got {other:?}"),
+        }
     }
 
     #[test]

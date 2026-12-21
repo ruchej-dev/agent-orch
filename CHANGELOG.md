@@ -7,6 +7,10 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- Working streams in `orch tui` show a compact `thinking: <last line>` indicator from live
+  model reasoning, and `v` / `/reasoning` opens a scrollable live reasoning overlay for the
+  selected stream; the bounded buffer is ephemeral (not journaled or snapshotted), finishes at
+  turn end and clears on a new session (B24).
 - `orch tui` keeps open permission requests non-modal until the permissions pane has focus
   (visible as `! N perm` badges in the header, banner and stream cards), gates `a`/`f`/`d` and
   `1..9` answers to that focus, asks `y`/`Enter` to confirm deny or remember-for-session choices,

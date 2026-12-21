@@ -674,6 +674,7 @@ fn format_lifecycle_event(event: &SupervisorEvent) -> Option<String> {
         SupervisorEvent::SessionReset { key } => Some(format!("stream `{key}` new session")),
         SupervisorEvent::Notice { from, message } => Some(format!("notice from {from}: {message}")),
         SupervisorEvent::ResourcesChanged { .. } => None,
+        SupervisorEvent::Reasoning { .. } => None,
     }
 }
 
@@ -702,6 +703,7 @@ fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
             (usage.cost_micros % 1_000_000) / 1000
         ),
         AgentEvent::ThinkingLevelChanged { level } => println!("{key}: thinking level changed to {level}"),
+        AgentEvent::Reasoning { text } => println!("{key}: reasoning: {text}"),
         AgentEvent::Image { path } => println!("{key}: image: {path}"),
         AgentEvent::Command { command, .. } => println!("{key}: command: {command}"),
         AgentEvent::CommandOutput { text } => println!("{key}: command output:\n{text}"),

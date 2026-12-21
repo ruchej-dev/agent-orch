@@ -2,7 +2,10 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use orch_core::json::Json;
-use orch_core::{AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
+use orch_core::{
+    AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, REASONING_BUFFER_CHAR_LIMIT, Status,
+    StreamKey,
+};
 use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
 use orch_supervisor::{
     ModelCatalog, SendCommand, SendOutcome, StreamSpec, StreamView, Supervisor, SupervisorConfig, SupervisorError,
@@ -154,6 +157,8 @@ fn two_streams_move_independently_through_idle_working_waiting_and_idle() -> Tes
         usage: _,
         thinking_level: _,
         resources: _,
+        reasoning: _,
+        reasoning_finished: _,
     } = dev_view.clone();
     assert_eq!(dev_view.label.as_deref(), Some("development"));
     assert_eq!(dev_view.model, ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() });
@@ -945,5 +950,88 @@ fn idle_non_chief_streams_sleep_after_the_timeout_while_the_chief_stays() -> Tes
     assert_eq!(supervisor.stream(&chief)?.status, Status::Idle, "the chief stays awake");
     assert_eq!(supervisor.send(&dev, SendCommand::Prompt("wake".to_owned()))?, SendOutcome::Started);
     assert_eq!(supervisor.stream(&dev)?.status, Status::Working, "a prompt wakes a sleeping stream");
+    Ok(())
+}
+
+#[test]
+fn reasoning_is_bounded_ephemeral_and_marked_finished_at_turn_end() -> TestResult {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos())
+        .unwrap_or(0);
+    let state_dir = std::env::temp_dir().join(format!("orch-supervisor-reasoning-{}-{unique}", std::process::id()));
+    let config = SupervisorConfig { state_dir: Some(state_dir.clone()), ..SupervisorConfig::default() };
+    let (supervisor, control) = setup(config)?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("think".to_owned()))?, SendOutcome::Started);
+
+    assert!(control.emit(&dev, AgentEvent::Reasoning { text: "first step\n".to_owned() }));
+    assert!(control.emit(&dev, AgentEvent::Reasoning { text: "second step".to_owned() }));
+    let mut saw_reasoning = false;
+    for _ in 0..40 {
+        if let Ok(SupervisorEvent::Reasoning { key, reasoning, finished }) =
+            events.recv_timeout(Duration::from_millis(50))
+            && key == dev
+            && reasoning.as_deref() == Some("first step\nsecond step")
+        {
+            assert!(!finished, "live reasoning is not finished yet");
+            saw_reasoning = true;
+            break;
+        }
+    }
+    assert!(saw_reasoning, "the supervisor pushes the accumulated reasoning buffer");
+    let view = supervisor.stream(&dev)?;
+    assert_eq!(view.reasoning.as_deref(), Some("first step\nsecond step"));
+    assert!(!view.reasoning_finished);
+
+    let huge = "z".repeat(REASONING_BUFFER_CHAR_LIMIT + 1000);
+    assert!(control.emit(&dev, AgentEvent::Reasoning { text: huge }));
+    let bounded = supervisor.stream(&dev)?.reasoning.unwrap_or_default();
+    assert_eq!(bounded.chars().count(), REASONING_BUFFER_CHAR_LIMIT, "the reasoning buffer is bounded");
+    assert!(bounded.ends_with("zzz"), "the buffer keeps the newest reasoning");
+
+    // Ephemeral: reasoning is not in the logged event ring, snapshot or event log.
+    let recent = supervisor.recent_events(&dev, None)?;
+    assert!(
+        !recent.iter().any(|logged| matches!(logged.event, AgentEvent::Reasoning { .. })),
+        "reasoning stays out of the log ring"
+    );
+    let snapshot = std::fs::read_to_string(state_dir.join("streams/dev.json")).unwrap_or_default();
+    let log = std::fs::read_to_string(state_dir.join("logs/dev.jsonl")).unwrap_or_default();
+    assert!(
+        !snapshot.contains("zzz") && !snapshot.contains("reasoning"),
+        "reasoning is not in the snapshot: {snapshot}"
+    );
+    assert!(!log.contains("zzz") && !log.contains("reasoning"), "reasoning is not in the durable event log: {log}");
+
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    let mut finished = false;
+    let mut status_idle = false;
+    for _ in 0..40 {
+        match events.recv_timeout(Duration::from_millis(50)) {
+            Ok(SupervisorEvent::Reasoning { key, reasoning, finished: done }) if key == dev && done => {
+                assert!(reasoning.is_some());
+                finished = true;
+            }
+            Ok(SupervisorEvent::StatusChanged { key, status: Status::Idle }) if key == dev => status_idle = true,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        if finished && status_idle {
+            break;
+        }
+    }
+    assert!(finished, "turn end marks the reasoning finished");
+    let ended = supervisor.stream(&dev)?;
+    assert!(ended.reasoning_finished && ended.status == Status::Idle);
+
+    supervisor.new_session(&dev)?;
+    let reset = supervisor.stream(&dev)?;
+    assert_eq!(reset.reasoning, None, "a new session clears reasoning");
+    assert!(!reset.reasoning_finished);
+    let _ = std::fs::remove_dir_all(&state_dir);
     Ok(())
 }

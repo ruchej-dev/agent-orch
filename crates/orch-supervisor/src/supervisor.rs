@@ -203,6 +203,15 @@ pub enum SupervisorEvent {
         /// The latest sample, or `None` when the process has no readable statistics.
         resources: Option<ResourceUsage>,
     },
+    /// A stream's ephemeral latest-reasoning buffer changed or was marked finished/cleared.
+    Reasoning {
+        /// The stream whose reasoning changed.
+        key: StreamKey,
+        /// The bounded latest reasoning text, or `None` when cleared.
+        reasoning: Option<String>,
+        /// Whether the latest reasoning block finished (for example at turn end).
+        finished: bool,
+    },
 }
 
 enum Command {
@@ -962,6 +971,7 @@ impl LoopState {
             runtime.clear_waiting("the stream was stopped");
             runtime.clear_pending_prompts();
             runtime.clear_resources();
+            runtime.clear_reasoning();
             runtime.exit_code = None;
             runtime.set_status(Status::Sleeping);
             session
@@ -975,6 +985,10 @@ impl LoopState {
         self.persist_record(key);
         broadcast(&mut self.subscribers, SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Sleeping });
         broadcast(&mut self.subscribers, SupervisorEvent::ResourcesChanged { key: key.clone(), resources: None });
+        broadcast(
+            &mut self.subscribers,
+            SupervisorEvent::Reasoning { key: key.clone(), reasoning: None, finished: false },
+        );
         let view = self.streams.get(key).ok_or_else(|| unknown_stream(key))?.view();
         Ok(view)
     }
@@ -1352,6 +1366,10 @@ impl LoopState {
         }
         self.persist_record(key);
         broadcast(&mut self.subscribers, SupervisorEvent::SessionReset { key: key.clone() });
+        broadcast(
+            &mut self.subscribers,
+            SupervisorEvent::Reasoning { key: key.clone(), reasoning: None, finished: false },
+        );
         self.flush_pending_wakes();
         Ok(())
     }
@@ -1833,112 +1851,145 @@ impl LoopState {
                 return;
             }
             runtime.touch(Instant::now());
-            let name = describe_stream(key, runtime.spec.label.as_deref());
-            let logged = runtime.record(event);
-            logged_for_disk = logged.clone();
-            out.push(SupervisorEvent::Agent { key: key.clone(), seq: logged.seq, event: logged.event.clone() });
-            if runtime.status == Status::Resuming
-                && !matches!(logged.event, AgentEvent::Exited { .. })
-                && runtime.set_status(Status::Idle)
-            {
-                out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
-            }
-            match logged.event {
-                AgentEvent::Permission(request) => {
-                    if runtime.status != Status::Crashed {
-                        let request_id = request.id.clone();
-                        let title = request.title.clone();
-                        runtime.push_permission(request);
-                        if runtime.set_status(Status::WaitingForPermission) {
-                            out.push(SupervisorEvent::StatusChanged {
+            if let AgentEvent::Reasoning { text } = &event {
+                runtime.note_reasoning(text);
+                out.push(SupervisorEvent::Reasoning {
+                    key: key.clone(),
+                    reasoning: runtime.reasoning.clone(),
+                    finished: runtime.reasoning_finished,
+                });
+                logged_for_disk = None;
+            } else {
+                let name = describe_stream(key, runtime.spec.label.as_deref());
+                let logged = runtime.record(event);
+                logged_for_disk = Some(logged.clone());
+                out.push(SupervisorEvent::Agent { key: key.clone(), seq: logged.seq, event: logged.event.clone() });
+                if runtime.status == Status::Resuming
+                    && !matches!(logged.event, AgentEvent::Exited { .. })
+                    && runtime.set_status(Status::Idle)
+                {
+                    out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
+                }
+                match logged.event {
+                    AgentEvent::Permission(request) => {
+                        if runtime.status != Status::Crashed {
+                            let request_id = request.id.clone();
+                            let title = request.title.clone();
+                            runtime.push_permission(request);
+                            if runtime.set_status(Status::WaitingForPermission) {
+                                out.push(SupervisorEvent::StatusChanged {
+                                    key: key.clone(),
+                                    status: Status::WaitingForPermission,
+                                });
+                            }
+                            if !is_chief {
+                                wake = Some(format!(
+                                    "{name} is waiting for a permission request `{request_id}`: {title}."
+                                ));
+                            }
+                        }
+                    }
+                    AgentEvent::Exited { code } => {
+                        runtime.session = None;
+                        runtime.exit_code = code;
+                        let reason = match code {
+                            Some(code) => format!("the agent process exited with code {code}"),
+                            None => "the agent process exited".to_owned(),
+                        };
+                        runtime.clear_waiting(&reason);
+                        runtime.clear_pending_prompts();
+                        if runtime.finish_reasoning() {
+                            out.push(SupervisorEvent::Reasoning {
                                 key: key.clone(),
-                                status: Status::WaitingForPermission,
+                                reasoning: runtime.reasoning.clone(),
+                                finished: true,
                             });
                         }
+                        if runtime.set_status(Status::Crashed) {
+                            out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
+                        }
                         if !is_chief {
-                            wake = Some(format!("{name} is waiting for a permission request `{request_id}`: {title}."));
+                            wake = Some(format!("{name} crashed: {reason}."));
                         }
                     }
-                }
-                AgentEvent::Exited { code } => {
-                    runtime.session = None;
-                    runtime.exit_code = code;
-                    let reason = match code {
-                        Some(code) => format!("the agent process exited with code {code}"),
-                        None => "the agent process exited".to_owned(),
-                    };
-                    runtime.clear_waiting(&reason);
-                    runtime.clear_pending_prompts();
-                    if runtime.set_status(Status::Crashed) {
-                        out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
-                    }
-                    if !is_chief {
-                        wake = Some(format!("{name} crashed: {reason}."));
-                    }
-                }
-                AgentEvent::TurnEnded => {
-                    if runtime.status != Status::Crashed {
-                        if !runtime.open_permissions().is_empty() {
-                            runtime.clear_waiting("the turn ended without an answer");
-                        }
-                        if runtime.set_status(Status::Idle) {
-                            out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
-                        }
-                        if let Some(text) = runtime.pop_pending_prompt() {
-                            let prompt_result = match runtime.session.as_mut() {
-                                Some(session) => session.prompt(text).map_err(|error| error.0),
-                                None => Err(format!("stream `{key}` has no running session")),
-                            };
-                            match prompt_result {
-                                Ok(()) => {
-                                    if runtime.set_status(Status::Working) {
-                                        out.push(SupervisorEvent::StatusChanged {
+                    AgentEvent::TurnEnded => {
+                        if runtime.status != Status::Crashed {
+                            if runtime.finish_reasoning() {
+                                out.push(SupervisorEvent::Reasoning {
+                                    key: key.clone(),
+                                    reasoning: runtime.reasoning.clone(),
+                                    finished: true,
+                                });
+                            }
+                            if !runtime.open_permissions().is_empty() {
+                                runtime.clear_waiting("the turn ended without an answer");
+                            }
+                            if runtime.set_status(Status::Idle) {
+                                out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
+                            }
+                            if let Some(text) = runtime.pop_pending_prompt() {
+                                let prompt_result = match runtime.session.as_mut() {
+                                    Some(session) => session.prompt(text).map_err(|error| error.0),
+                                    None => Err(format!("stream `{key}` has no running session")),
+                                };
+                                match prompt_result {
+                                    Ok(()) => {
+                                        if runtime.set_status(Status::Working) {
+                                            out.push(SupervisorEvent::StatusChanged {
+                                                key: key.clone(),
+                                                status: Status::Working,
+                                            });
+                                        }
+                                    }
+                                    Err(message) => {
+                                        let failed = runtime.record(AgentEvent::Failed {
+                                            message: format!(
+                                                "could not send the queued prompt on stream `{key}`: {message}"
+                                            ),
+                                        });
+                                        out.push(SupervisorEvent::Agent {
                                             key: key.clone(),
-                                            status: Status::Working,
+                                            seq: failed.seq,
+                                            event: failed.event,
                                         });
                                     }
                                 }
-                                Err(message) => {
-                                    let failed = runtime.record(AgentEvent::Failed {
-                                        message: format!(
-                                            "could not send the queued prompt on stream `{key}`: {message}"
-                                        ),
-                                    });
-                                    out.push(SupervisorEvent::Agent {
-                                        key: key.clone(),
-                                        seq: failed.seq,
-                                        event: failed.event,
-                                    });
-                                }
+                            }
+                            if !is_chief && runtime.status == Status::Idle {
+                                wake = Some(format!("{name} finished its turn and is idle."));
                             }
                         }
-                        if !is_chief && runtime.status == Status::Idle {
-                            wake = Some(format!("{name} finished its turn and is idle."));
-                        }
                     }
+                    AgentEvent::Usage(usage) => {
+                        runtime.usage.apply(&usage);
+                    }
+                    AgentEvent::ThinkingLevelChanged { level } => {
+                        runtime.thinking_level = Some(level);
+                    }
+                    AgentEvent::Started { .. }
+                    | AgentEvent::Message { .. }
+                    | AgentEvent::Prompt { .. }
+                    | AgentEvent::Reasoning { .. }
+                    | AgentEvent::ToolCall { .. }
+                    | AgentEvent::ToolResult { .. }
+                    | AgentEvent::Image { .. }
+                    | AgentEvent::Command { .. }
+                    | AgentEvent::CommandOutput { .. }
+                    | AgentEvent::CommandFinished { .. }
+                    | AgentEvent::Failed { .. } => {}
                 }
-                AgentEvent::Usage(usage) => {
-                    runtime.usage.apply(&usage);
-                }
-                AgentEvent::ThinkingLevelChanged { level } => {
-                    runtime.thinking_level = Some(level);
-                }
-                AgentEvent::Started { .. }
-                | AgentEvent::Message { .. }
-                | AgentEvent::Prompt { .. }
-                | AgentEvent::ToolCall { .. }
-                | AgentEvent::ToolResult { .. }
-                | AgentEvent::Image { .. }
-                | AgentEvent::Command { .. }
-                | AgentEvent::CommandOutput { .. }
-                | AgentEvent::CommandFinished { .. }
-                | AgentEvent::Failed { .. } => {}
             }
         }
-        self.persist_event(key, &logged_for_disk);
-        self.persist_record(key);
+        if let Some(logged) = &logged_for_disk {
+            self.persist_event(key, logged);
+            self.persist_record(key);
+        }
+        let reasoning_only = logged_for_disk.is_none();
         for event in out {
             broadcast(&mut self.subscribers, event);
+        }
+        if reasoning_only {
+            return;
         }
         if let Some(text) = wake {
             self.wake_chief(text);

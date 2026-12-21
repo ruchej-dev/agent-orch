@@ -273,6 +273,8 @@ pub fn stream_view_to_json(view: &StreamView) -> Json {
         ("usage", usage_summary_to_json(&view.usage)),
         ("thinking_level", view.thinking_level.as_deref().map(Json::string).unwrap_or(Json::Null)),
         ("resources", view.resources.map(|usage| resource_usage_to_json(&usage)).unwrap_or(Json::Null)),
+        ("reasoning", view.reasoning.as_deref().map(Json::string).unwrap_or(Json::Null)),
+        ("reasoning_finished", Json::Bool(view.reasoning_finished)),
     ])
 }
 
@@ -347,6 +349,14 @@ pub fn stream_view_from_json(json: &Json) -> Result<StreamView, ProtocolError> {
         None | Some(Json::Null) => None,
         Some(value) => Some(resource_usage_from_json(value)?),
     };
+    let reasoning = optional_str(json, "reasoning")?;
+    let reasoning_finished = match json.get("reasoning_finished") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(value)) => *value,
+        Some(other) => {
+            return Err(ProtocolError::new(format!("`reasoning_finished` must be a boolean, found {}", other.kind())));
+        }
+    };
     Ok(StreamView {
         key,
         workdir,
@@ -360,6 +370,8 @@ pub fn stream_view_from_json(json: &Json) -> Result<StreamView, ProtocolError> {
         usage,
         thinking_level,
         resources,
+        reasoning,
+        reasoning_finished,
     })
 }
 
@@ -489,6 +501,9 @@ pub fn agent_event_to_json(event: &AgentEvent) -> Json {
             ("exit_code", exit_code.map(|code| Json::integer(i64::from(code))).unwrap_or(Json::Null)),
             ("cancelled", Json::Bool(*cancelled)),
         ]),
+        AgentEvent::Reasoning { text } => {
+            Json::object(vec![("type", Json::string("reasoning")), ("text", Json::string(text.clone()))])
+        }
         AgentEvent::Failed { message } => {
             Json::object(vec![("type", Json::string("failed")), ("message", Json::string(message.clone()))])
         }
@@ -522,6 +537,7 @@ pub fn agent_event_from_json(json: &Json) -> Result<AgentEvent, ProtocolError> {
             summary: required_str(json, "summary")?.to_owned(),
         }),
         "permission" => Ok(AgentEvent::Permission(permission_request_from_json(json)?)),
+        "reasoning" => Ok(AgentEvent::Reasoning { text: required_str(json, "text")?.to_owned() }),
         "turn_ended" => Ok(AgentEvent::TurnEnded),
         "usage" => Ok(AgentEvent::Usage(agent_usage_from_json(json)?)),
         "thinking_level_changed" => {
@@ -638,6 +654,13 @@ pub fn supervisor_event_to_json(event: &SupervisorEvent) -> Json {
             ("stream", Json::string(key.as_str())),
             ("resources", resources.as_ref().map(resource_usage_to_json).unwrap_or(Json::Null)),
         ]),
+        SupervisorEvent::Reasoning { key, reasoning, finished } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("reasoning")),
+            ("stream", Json::string(key.as_str())),
+            ("reasoning", reasoning.as_deref().map(Json::string).unwrap_or(Json::Null)),
+            ("finished", Json::Bool(*finished)),
+        ]),
     }
 }
 
@@ -707,6 +730,7 @@ mod tests {
             AgentEvent::CommandOutput { text: "a b".to_owned() },
             AgentEvent::CommandFinished { exit_code: Some(2), cancelled: false },
             AgentEvent::ThinkingLevelChanged { level: "high".to_owned() },
+            AgentEvent::Reasoning { text: "step one".to_owned() },
             AgentEvent::Failed { message: "boom".to_owned() },
             AgentEvent::Exited { code: Some(7) },
             AgentEvent::Exited { code: None },
@@ -750,6 +774,8 @@ mod tests {
             },
             thinking_level: Some("high".to_owned()),
             resources: Some(ResourceUsage { memory_bytes: 128 * 1024 * 1024, cpu_tenths: Some(125) }),
+            reasoning: Some("checking the diff".to_owned()),
+            reasoning_finished: true,
         };
         let json = stream_view_to_json(&view);
         let text = json.to_json_string();

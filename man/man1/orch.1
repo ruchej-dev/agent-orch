@@ -501,7 +501,8 @@ supports it, and sleeping keeps the resume token.
   tokens/cost/context metrics . CPU 12.5% . RAM 128M
 .fi
 .PP
-Stream cards show each stream's thinking level when its backend reports one.  The chief stream
+Stream cards show each stream's thinking level when its backend reports one, and while a stream
+is working with live model reasoning they show a compact last-line thinking indicator.  The chief stream
 shows a robot icon to the left of its name in its row and at the left of its transcript title, and
 working streams animate a braille spinner before
 .B working
@@ -610,8 +611,16 @@ In the prompt input, a leading / opens a filtered command menu: Tab completes th
 command with a space, Up/Down choose, Enter runs it and Esc closes the menu before leaving the
 input.  Built-in commands are /model [provider/model], /thinking [level] (open the level picker
 or set the selected stream's level), /new, /abort, /wake, /sleep, /select, /zoom, /refresh,
-/help (opens the keyboard help overlay) and /quit; unknown /text is sent to the agent as a
-prompt.
+/reasoning (opens the live reasoning overlay), /help (opens the keyboard help overlay) and /quit;
+unknown /text is sent to the agent as a prompt.
+.TP
+.B v
+Open a scrollable live reasoning overlay for the selected stream: j/k, PgUp/PgDn and g/G scroll
+and Esc, v or q closes it.  While a stream is working its card shows a compact
+.I "thinking: <last line>"
+indicator.  The backend maps thinking deltas and final thinking blocks into a bounded ephemeral
+buffer that is not written to the journal or snapshots, is marked finished at turn end and is
+cleared by a new session.
 .TP
 .B x
 Abort the selected stream's turn.

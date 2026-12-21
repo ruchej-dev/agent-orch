@@ -89,6 +89,11 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
         args: "[level]",
         description: "Choose or set the selected stream's thinking level",
     },
+    SlashCommand {
+        name: "reasoning",
+        args: "",
+        description: "Open the live model reasoning overlay for the selected stream",
+    },
     SlashCommand { name: "new", args: "", description: "Start a fresh session for the selected stream" },
     SlashCommand { name: "abort", args: "", description: "Abort the selected stream's running turn" },
     SlashCommand { name: "wake", args: "", description: "Start the selected sleeping stream's agent process" },
@@ -307,6 +312,9 @@ impl Palette {
                         }
                     }
                 }
+            }
+            AgentEvent::Reasoning { text } => {
+                vec![prefixed("thinking: ".to_owned(), self.muted, text.clone(), self.dim)]
             }
             AgentEvent::Failed { message } => {
                 vec![prefixed("failed: ".to_owned(), self.failed, message.clone(), self.text)]
@@ -892,6 +900,9 @@ pub struct TuiApp {
     confirm_permission_answer: Option<PendingPermissionAnswer>,
     last_permission_answer: Option<LastPermissionAnswer>,
     answered_permission_ids: HashSet<(StreamKey, String)>,
+    reasoning_overlay: bool,
+    reasoning_scroll: usize,
+    reasoning_scroll_limit: Cell<usize>,
 }
 
 impl TuiApp {
@@ -951,6 +962,9 @@ impl TuiApp {
             confirm_permission_answer: None,
             last_permission_answer: None,
             answered_permission_ids: HashSet::new(),
+            reasoning_overlay: false,
+            reasoning_scroll: 0,
+            reasoning_scroll_limit: Cell::new(0),
         }
     }
 
@@ -1188,6 +1202,17 @@ impl TuiApp {
                     view.resources = resources;
                 }
             }
+            "reasoning" => {
+                let reasoning = record.get("reasoning").and_then(Json::as_str).map(str::to_owned);
+                let finished = record.get("finished").and_then(Json::as_bool).unwrap_or(false);
+                if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
+                    view.reasoning = reasoning;
+                    view.reasoning_finished = finished;
+                }
+                if finished {
+                    self.last_activity.insert(key, "reasoning finished".to_owned());
+                }
+            }
             "agent" => {
                 let Ok(logged) = logged_event_from_json(record) else {
                     return;
@@ -1300,6 +1325,8 @@ impl TuiApp {
                 if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
                     view.usage = UsageSummary::default();
                     view.open_permissions.clear();
+                    view.reasoning = None;
+                    view.reasoning_finished = false;
                     if view.status != Status::Sleeping {
                         view.status = Status::Idle;
                     }
@@ -1577,6 +1604,9 @@ impl TuiApp {
         if self.help_overlay {
             return self.handle_help_key(normalize_shortcut_key(key));
         }
+        if self.reasoning_overlay {
+            return self.handle_reasoning_key(normalize_shortcut_key(key));
+        }
         if self.confirm_permission_answer.is_some() {
             return self.handle_permission_confirm(normalize_shortcut_key(key));
         }
@@ -1623,6 +1653,39 @@ impl TuiApp {
             }
             KeyCode::Char('g') => self.help_scroll = 0,
             KeyCode::Char('G') => self.help_scroll = limit,
+            _ => {}
+        }
+        None
+    }
+
+    fn handle_reasoning_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let limit = self.reasoning_scroll_limit.get();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('v') | KeyCode::Char('q') | KeyCode::Char('Q') => {
+                self.reasoning_overlay = false;
+                self.reasoning_scroll = 0;
+            }
+            KeyCode::PageDown => {
+                self.reasoning_scroll = self.reasoning_scroll.saturating_add(10).min(limit);
+            }
+            KeyCode::PageUp => {
+                self.reasoning_scroll = self.reasoning_scroll.saturating_sub(10);
+            }
+            KeyCode::Char('d') if ctrl => {
+                self.reasoning_scroll = self.reasoning_scroll.saturating_add(10).min(limit);
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.reasoning_scroll = self.reasoning_scroll.saturating_sub(10);
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.reasoning_scroll = self.reasoning_scroll.saturating_add(1).min(limit);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.reasoning_scroll = self.reasoning_scroll.saturating_sub(1);
+            }
+            KeyCode::Char('g') => self.reasoning_scroll = 0,
+            KeyCode::Char('G') => self.reasoning_scroll = limit,
             _ => {}
         }
         None
@@ -1930,6 +1993,11 @@ impl TuiApp {
             match command.name {
                 "model" => return self.slash_model(args),
                 "thinking" => return self.slash_thinking(args),
+                "reasoning" => {
+                    self.reasoning_overlay = true;
+                    self.reasoning_scroll = 0;
+                    return None;
+                }
                 "new" => {
                     let _ = self.new_session_action();
                     return None;
@@ -2466,6 +2534,11 @@ impl TuiApp {
             KeyCode::Char('y') => self.yank_action(false),
             KeyCode::Char('Y') => self.yank_action(true),
             KeyCode::Char('x') => self.abort_action(),
+            KeyCode::Char('v') => {
+                self.reasoning_overlay = true;
+                self.reasoning_scroll = 0;
+                None
+            }
             KeyCode::Char('w') => self.start_stream_action(),
             KeyCode::Char('z') => self.stop_stream_action(),
             KeyCode::Char('m') => self.model_list_action(),
@@ -3277,6 +3350,9 @@ impl TuiApp {
         if self.confirm_restart_supervisor {
             self.render_restart_supervisor_popup(frame, area);
         }
+        if self.reasoning_overlay {
+            self.render_reasoning_overlay(frame, area);
+        }
         if self.help_overlay {
             self.render_help_overlay(frame, area);
         }
@@ -3364,13 +3440,29 @@ impl TuiApp {
         }
         let head = Line::from(head_spans);
         let mut detail_spans = vec![Span::styled("   ".to_owned(), base.fg(status_style))];
+        let mut detail_has_content = false;
         if let Some(level) = &view.thinking_level {
             detail_spans.push(Span::styled(format!("thinking {level}"), base.fg(self.palette.model)));
-            if !activity.is_empty() {
+            detail_has_content = true;
+        }
+        if !activity.is_empty() {
+            if detail_has_content {
                 detail_spans.push(Span::styled(" · ".to_owned(), base.fg(status_style)));
             }
+            detail_spans.push(Span::styled(activity, base.fg(status_style)));
+            detail_has_content = true;
         }
-        detail_spans.push(Span::styled(activity, base.fg(status_style)));
+        if view.status == Status::Working
+            && let Some(line) = view.reasoning.as_deref().and_then(last_reasoning_line)
+        {
+            if detail_has_content {
+                detail_spans.push(Span::styled(" · ".to_owned(), base.fg(status_style)));
+            }
+            detail_spans.push(Span::styled(
+                format!("thinking: {}", truncate(line, 80)),
+                base.fg(self.palette.model).add_modifier(Modifier::ITALIC),
+            ));
+        }
         let detail = Line::from(detail_spans);
         vec![head, detail]
     }
@@ -3943,6 +4035,60 @@ impl TuiApp {
         frame.render_widget(Paragraph::new(Text::from(visible_options)), options_area);
     }
 
+    fn render_reasoning_overlay(&self, frame: &mut Frame, area: Rect) {
+        frame.render_widget(Clear, area);
+        let selected = self.streams.get(self.selected);
+        let key = selected.map(|view| view.key.to_string()).unwrap_or_else(|| "none".to_owned());
+        let state = match selected {
+            Some(view) if view.reasoning.is_some() => {
+                if view.reasoning_finished {
+                    "finished"
+                } else if view.status == Status::Working {
+                    "live"
+                } else {
+                    "last turn"
+                }
+            }
+            _ => "none",
+        };
+        let title = format!(" Live reasoning — stream `{key}` · {state} · j/k/PgUp/PgDn scroll · Esc/v closes ");
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.palette.model).add_modifier(Modifier::BOLD))
+            .title(Line::styled(title, Style::default().fg(self.palette.model).add_modifier(Modifier::BOLD)));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let width = usize::from(inner.width).max(1);
+        let mut raw: Vec<Line<'static>> = Vec::new();
+        match selected.and_then(|view| view.reasoning.as_deref()) {
+            Some(text) if !text.trim().is_empty() => {
+                for part in text.lines() {
+                    let line = Line::styled(part.to_owned(), Style::default().fg(self.palette.text));
+                    raw.extend(wrap_styled_line(&line, width));
+                }
+            }
+            _ => {
+                raw.push(Line::styled(
+                    format!("no model reasoning captured for stream `{key}` yet"),
+                    Style::default().fg(self.palette.dim),
+                ));
+                raw.push(Line::styled(
+                    "Reasoning appears here while a working stream thinks; a is allow once etc. stay in Permissions.",
+                    Style::default().fg(self.palette.muted),
+                ));
+            }
+        }
+        let visible = usize::from(inner.height).max(1);
+        let max_scroll = raw.len().saturating_sub(visible);
+        self.reasoning_scroll_limit.set(max_scroll);
+        let scroll = self.reasoning_scroll.min(max_scroll);
+        let shown: Vec<Line<'static>> = raw.into_iter().skip(scroll).take(visible).collect();
+        frame.render_widget(Paragraph::new(Text::from(shown)), inner);
+    }
+
     fn help_lines(&self) -> Vec<Line<'static>> {
         let heading = |text: &str| {
             Line::styled(text.to_owned(), Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD))
@@ -3969,6 +4115,7 @@ impl TuiApp {
             entry("[ / ]", "jump to the previous / next stream needing attention"),
             entry("i / Enter", "open the prompt input for the selected stream"),
             entry("m / t", "model picker / thinking-level picker"),
+            entry("v", "open the scrollable live reasoning overlay for the selected stream"),
             entry("n / x", "new session (confirm) / abort the running turn"),
             entry("w / z", "wake (start) / sleep (stop) a stream process"),
             entry("s", "toggle terminal select/copy mode"),
@@ -4008,6 +4155,7 @@ impl TuiApp {
             heading("Slash commands in the prompt input"),
             entry("/model [provider/model]", "open the model picker or switch the stream model"),
             entry("/thinking [level]", "open the thinking-level picker or set the level"),
+            entry("/reasoning", "open the live model reasoning overlay like v"),
             entry("/zoom", "toggle zoom like Z"),
             entry("/new, /abort, /wake, /sleep", "new session, abort turn, start or stop stream"),
             entry("/select, /refresh, /supervisor", "select/copy mode, refresh, Supervisor panel"),
@@ -4951,6 +5099,7 @@ fn event_summary(event: &AgentEvent) -> String {
         AgentEvent::TurnEnded => "turn ended".to_owned(),
         AgentEvent::Usage(_) => "usage updated".to_owned(),
         AgentEvent::ThinkingLevelChanged { level } => format!("thinking level: {level}"),
+        AgentEvent::Reasoning { text } => format!("reasoning: {text}"),
         AgentEvent::Image { path } => format!("image: {path}"),
         AgentEvent::Command { command, .. } => format!("$ {command}"),
         AgentEvent::CommandOutput { text } => format!("command output: {text}"),
@@ -4971,6 +5120,10 @@ fn event_summary(event: &AgentEvent) -> String {
         },
     };
     truncate(&raw, 80)
+}
+
+fn last_reasoning_line(text: &str) -> Option<&str> {
+    text.lines().rev().map(str::trim).find(|line| !line.is_empty())
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {
@@ -5066,6 +5219,7 @@ fn event_clipboard_label(event: &AgentEvent) -> &'static str {
         AgentEvent::TurnEnded => "turn marker",
         AgentEvent::Usage(_) => "usage report",
         AgentEvent::ThinkingLevelChanged { .. } => "thinking level change",
+        AgentEvent::Reasoning { .. } => "reasoning text",
         AgentEvent::Image { .. } => "image path",
         AgentEvent::Command { .. } => "terminal command",
         AgentEvent::CommandOutput { .. } => "command output",
@@ -5084,6 +5238,7 @@ fn event_clipboard_text(event: &AgentEvent) -> Option<ClipboardText> {
         AgentEvent::ToolResult { summary, .. } => summary.as_str(),
         AgentEvent::Permission(request) => request.title.as_str(),
         AgentEvent::ThinkingLevelChanged { level } => level.as_str(),
+        AgentEvent::Reasoning { text } => text.as_str(),
         AgentEvent::Image { path } => path.as_str(),
         AgentEvent::Command { command, .. } => command.as_str(),
         AgentEvent::CommandOutput { text } => text.as_str(),
@@ -6171,6 +6326,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         };
         let mut app = TuiApp::new();
         app.streams = vec![view("dev"), view("chief")];
@@ -6204,6 +6361,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         };
         let mut app = TuiApp::new();
         app.streams = vec![view("dev", Status::Working), view("quiet", Status::Idle)];
@@ -6249,6 +6408,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         };
         let mut app = TuiApp::new();
         let mut streams: Vec<StreamView> = (0..12).map(|index| view(&format!("s{index:02}"))).collect();
@@ -6340,6 +6501,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         }];
         let _ = press(&mut app, KeyCode::Char('i'));
         app.input.insert_text("!ls -la");
@@ -6395,6 +6558,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         }];
         let _ = press(&mut app, KeyCode::Char('i'));
         let _ = press(&mut app, KeyCode::Char('/'));
@@ -6506,6 +6671,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         }];
         assert!(press(&mut app, KeyCode::Char('i')).is_none());
         let _ = app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
@@ -6556,6 +6723,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         }];
         let _ = press(&mut app, KeyCode::Char('i'));
         app.input.insert_text("one two");
@@ -6738,6 +6907,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         }];
         assert!(press(&mut app, KeyCode::Char('i')).is_none());
         let busy = snapshot(&app, 100, 20)?;
@@ -7055,6 +7226,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         }];
         let long = format!("begin {}finish-marker", "word ".repeat(30));
         app.logs.insert(
@@ -7098,6 +7271,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         };
         assert_eq!(latin_shortcut('о'), 'j');
         assert_eq!(latin_shortcut('л'), 'k');
@@ -7177,6 +7352,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: Some(ResourceUsage { memory_bytes: 128 * 1024 * 1024, cpu_tenths: Some(125) }),
+            reasoning: None,
+            reasoning_finished: false,
         }];
         let snap = snapshot(&app, 110, 20)?;
         assert!(snap.contains("CPU 12.5% · RAM 128M"), "metrics line shows CPU and RAM: {snap}");
@@ -7224,6 +7401,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         }];
         assert_eq!(app.palette.status_color(Status::Sleeping), COLOR_SLEEPING);
         assert_ne!(COLOR_SLEEPING, COLOR_IDLE, "sleeping is gray, not the idle green");
@@ -7294,6 +7473,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         }];
         assert!(press(&mut app, KeyCode::Char('n')).is_none(), "n only opens the confirmation");
         let popup = snapshot(&app, 100, 24)?;
@@ -7331,6 +7512,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         };
         let agent_record = |key: &StreamKey, seq: u64, event: &AgentEvent| {
             let seq = i64::try_from(seq).unwrap_or(i64::MAX);
@@ -7448,6 +7631,8 @@ mod tests {
             usage: UsageSummary::default(),
             thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
         })
     }
 
@@ -8123,6 +8308,86 @@ mod tests {
         }
         assert!(press(&mut app, KeyCode::Enter).is_none());
         assert!(app.zoom, "/zoom toggles zoom like Z");
+        Ok(())
+    }
+
+    #[test]
+    fn working_card_shows_reasoning_and_overlay_scrolls_and_clears_at_turn_end()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let mut view = tui_stream_view("dev")?;
+        view.status = Status::Working;
+        view.reasoning = Some("first line\nsecond line".to_owned());
+        app.streams = vec![view];
+
+        let card = snapshot(&app, 100, 24)?;
+        assert!(card.contains("second line"), "the working card shows the latest reasoning line: {card}");
+        assert!(card.contains("thinking: second line"), "the card labels the indicator: {card}");
+
+        assert!(press(&mut app, KeyCode::Char('v')).is_none());
+        assert!(app.reasoning_overlay, "v opens the reasoning overlay");
+        let overlay = snapshot(&app, 100, 24)?;
+        assert!(
+            overlay.contains("Live reasoning") && overlay.contains("live") && overlay.contains("first line"),
+            "the overlay shows live reasoning: {overlay}"
+        );
+        assert!(overlay.contains("second line"), "the full reasoning buffer is visible: {overlay}");
+
+        // Long reasoning wraps and scrolls inside the overlay.
+        let long = (1..=40).map(|line| format!("thought line {line:02}")).collect::<Vec<_>>().join("\n");
+        app.apply_event(&Json::object(vec![
+            ("kind", Json::string("reasoning")),
+            ("stream", Json::string("dev")),
+            ("reasoning", Json::string(long)),
+            ("finished", Json::Bool(false)),
+        ]));
+        let top = snapshot(&app, 100, 16)?;
+        assert!(
+            top.contains("thought line 01") && !top.contains("thought line 40"),
+            "long reasoning starts at top: {top}"
+        );
+        for _ in 0..20 {
+            let _ = press(&mut app, KeyCode::PageDown);
+        }
+        let bottom = snapshot(&app, 100, 16)?;
+        assert!(
+            bottom.contains("thought line 40") && !bottom.contains("thought line 01"),
+            "PgDn scrolls reasoning: {bottom}"
+        );
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(!app.reasoning_overlay, "Esc closes the reasoning overlay");
+
+        // Turn end marks it finished and new session clears it.
+        app.apply_event(&Json::object(vec![
+            ("kind", Json::string("reasoning")),
+            ("stream", Json::string("dev")),
+            ("reasoning", Json::string("last thought")),
+            ("finished", Json::Bool(true)),
+        ]));
+        assert!(app.streams.first().is_some_and(|view| view.reasoning_finished));
+        let _ = press(&mut app, KeyCode::Char('v'));
+        let finished = snapshot(&app, 100, 24)?;
+        assert!(
+            finished.contains("finished") && finished.contains("last thought"),
+            "finished state is shown: {finished}"
+        );
+        let _ = press(&mut app, KeyCode::Char('q'));
+        assert!(!app.reasoning_overlay, "q closes the overlay without quitting");
+
+        // The slash command opens the same overlay; session reset clears reasoning.
+        app.input.clear();
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/reasoning");
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert!(app.reasoning_overlay, "/reasoning opens the overlay");
+        let _ = press(&mut app, KeyCode::Esc);
+        app.apply_event(&Json::object(vec![("kind", Json::string("session_reset")), ("stream", Json::string("dev"))]));
+        let reset = app.streams.first().ok_or("stream remains")?;
+        assert_eq!(reset.reasoning, None);
+        assert!(!reset.reasoning_finished);
+        let _ = press(&mut app, KeyCode::Char('v'));
+        let empty = snapshot(&app, 100, 24)?;
+        assert!(empty.contains("no model reasoning captured"), "empty overlay is explicit: {empty}");
         Ok(())
     }
 

@@ -327,8 +327,14 @@ full body.
   command with a space, `Up`/`Down` choose, `Enter` runs it, `Esc` closes the menu before leaving
   the input (the draft stays for that stream). Built-in commands: `/model [provider/model]` (open the picker or switch the selected
   stream), `/thinking [level]` (open the level picker or set the selected stream's level),
-  `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/zoom`, `/refresh`, `/help` (opens the keyboard
-  help overlay), `/quit`; unknown `/text` is sent to the agent as a prompt
+  `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/zoom`, `/refresh`, `/reasoning` (opens the live
+  reasoning overlay), `/help` (opens the keyboard help overlay), `/quit`; unknown `/text` is sent
+  to the agent as a prompt
+- `v` — open a scrollable live reasoning overlay for the selected stream (`j`/`k`, `PgUp`/`PgDn`,
+  `g`/`G` scroll; `Esc`/`v`/`q` closes). While a stream is working its card shows a compact
+  `thinking: <last line>` indicator. The bounded latest-reasoning buffer comes from the backend's
+  thinking deltas and final thinking blocks, is never written to the journal or snapshots, is
+  marked finished at turn end and cleared by a new session
 - `x` — abort the selected stream's turn
 - `w` — wake/start the selected sleeping stream's agent process; `z` — stop an idle selected
   stream's process (the chief stream always runs and cannot be stopped; a busy stream must be
@@ -377,7 +383,8 @@ prompts from the chief or the supervisor carry that sender's name. Thinking-leve
 by the backend or made from the console are logged in the transcript as
 `— thinking level: <level> —`.
 
-Stream cards on the left show key, label, status, thinking level (when the backend reports one),
+Stream cards on the left show key, label, status, a compact `thinking: <last line>` indicator while
+working when the backend streams reasoning, thinking level (when the backend reports one),
 unread and attention badges and last activity without repeating the provider/model: a stream waiting
 for permission or crashed shows `! N perm` or `! crashed`, and events that arrived on another stream
 since it was last viewed show `● N`. The header summarizes the board (`2 working · 1 waiting ·

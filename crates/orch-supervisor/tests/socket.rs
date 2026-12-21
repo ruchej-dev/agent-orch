@@ -100,6 +100,7 @@ fn next_agent_event(client: &mut SocketClient, want_kind: &str) -> Result<(Strin
             AgentEvent::CommandFinished { .. } => "command_finished",
             AgentEvent::Failed { .. } => "failed",
             AgentEvent::Exited { .. } => "exited",
+            AgentEvent::Reasoning { .. } => "reasoning",
         };
         if want_kind.is_empty() || current == want_kind {
             return Ok((stream, seq, event));
