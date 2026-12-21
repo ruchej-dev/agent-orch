@@ -519,7 +519,10 @@ the other streams scroll above it, and Space jumps to the chief or back to the l
 selected before it.  Long transcript lines wrap, the
 prompt input wraps and grows with a cursor and history, and the model and thinking-level pickers
 have live search.  On terminals narrower than 80 columns the board switches to a single-pane layout
-that shows only the focused pane while Tab cycles streams, transcript and permissions.  The
+that shows only the focused pane while Tab cycles streams, transcript and permissions.  Open permission requests stay non-modal until permissions has focus: they show as "! N perm" badges
+in the header, banner and stream cards and the banner tells the owner to Tab to Permissions, while
+the full question, detail and options appear only in the focused popup.  After an answer the
+transcript and the permissions inbox name who answered the request (owner or chief auto).  The
 permissions inbox grows with the number of open requests up to a cap of eight content rows and
 shows a +N more row when requests overflow.  Prompts and steering messages are logged in the stream transcript and survive a
 restart: the person's lines are labeled
@@ -639,14 +642,19 @@ old log is archived, like
 from a terminal.
 .TP
 .B a / f / d
-Answer the selected permission request with allow-once, allow-for-stream or deny.
+Answer the selected permission request with allow-once, allow-for-stream or deny.  These keys
+only act while the permissions pane has focus, so they cannot answer by accident while reading
+the transcript or another pane.  Deny and remember-for-session choices open a
+.I "Confirm permission answer"
+popup and require y or Enter; Esc or any other key cancels and leaves the request open.
 .TP
 .B 1 .. 9
-Answer the selected permission request with the numbered offered option.
+Answer the selected permission request with the numbered offered option while the permissions
+pane has focus; deny and session options still ask for confirmation.
 .TP
 .B PgUp / PgDn
-Scroll the permission popup's question and detail text while a request is waiting; the numbered
-options stay pinned in a separate bottom part of the popup.  Without an open permission request
+Scroll the focused permission popup's question and detail text while a request is waiting; the
+numbered options stay pinned in a separate bottom part of the popup.  Without a focused request
 they scroll the transcript.
 .TP
 .B s

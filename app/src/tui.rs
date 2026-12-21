@@ -376,6 +376,20 @@ struct ThinkingPickerState {
     cursor: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingPermissionAnswer {
+    open: OpenPermission,
+    choice: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LastPermissionAnswer {
+    stream: StreamKey,
+    request_id: String,
+    choice: String,
+    actor: String,
+}
+
 fn thinking_picker_filtered(picker: &ThinkingPickerState) -> Vec<&String> {
     let tokens: Vec<String> = picker.query.split_whitespace().map(|token| token.to_lowercase()).collect();
     if tokens.is_empty() {
@@ -875,6 +889,9 @@ pub struct TuiApp {
     help_overlay: bool,
     help_scroll: usize,
     help_scroll_limit: Cell<usize>,
+    confirm_permission_answer: Option<PendingPermissionAnswer>,
+    last_permission_answer: Option<LastPermissionAnswer>,
+    answered_permission_ids: HashSet<(StreamKey, String)>,
 }
 
 impl TuiApp {
@@ -931,6 +948,9 @@ impl TuiApp {
             help_overlay: false,
             help_scroll: 0,
             help_scroll_limit: Cell::new(0),
+            confirm_permission_answer: None,
+            last_permission_answer: None,
+            answered_permission_ids: HashSet::new(),
         }
     }
 
@@ -1262,7 +1282,9 @@ impl TuiApp {
             }
             "permission_answered" => {
                 let request_id = record.get("request_id").and_then(Json::as_str).unwrap_or_default().to_owned();
-                self.remove_permission(&key, &request_id);
+                let choice = record.get("choice").and_then(Json::as_str).unwrap_or_default().to_owned();
+                let answered_by = record.get("answered_by").and_then(Json::as_str).unwrap_or("person");
+                self.record_permission_answer(&key, &request_id, &choice, answered_by);
             }
             "stream_added" | "stream_updated" | "stream_removed" | "restarted" => {
                 self.refresh_needed = true;
@@ -1511,6 +1533,34 @@ impl TuiApp {
         }
     }
 
+    fn record_permission_answer(&mut self, stream: &StreamKey, request_id: &str, choice: &str, answered_by: &str) {
+        if !self.answered_permission_ids.insert((stream.clone(), request_id.to_owned())) {
+            self.remove_permission(stream, request_id);
+            return;
+        }
+        self.remove_permission(stream, request_id);
+        let actor = permission_actor_label(answered_by);
+        self.last_permission_answer = Some(LastPermissionAnswer {
+            stream: stream.clone(),
+            request_id: request_id.to_owned(),
+            choice: choice.to_owned(),
+            actor: actor.clone(),
+        });
+        let seq = self.logs.get(stream).and_then(|events| events.last()).map(|logged| logged.seq).unwrap_or(0);
+        let text = if choice.is_empty() {
+            format!("permission {request_id} answered")
+        } else {
+            format!("permission {request_id} answered: {choice}")
+        };
+        let logged = LoggedEvent { seq, event: AgentEvent::Prompt { sent_by: actor.clone(), text } };
+        let log = self.logs.entry(stream.clone()).or_default();
+        log.push(logged);
+        if log.len() > 1000 {
+            log.drain(..log.len().saturating_sub(1000));
+        }
+        self.last_activity.insert(stream.clone(), format!("permission {request_id} answered by {actor}"));
+    }
+
     fn remove_permission(&mut self, stream: &StreamKey, request_id: &str) {
         self.permissions.retain(|open| !(open.stream == *stream && open.request.id == request_id));
         if let Some(view) = self.streams.iter_mut().find(|view| view.key == *stream) {
@@ -1526,6 +1576,9 @@ impl TuiApp {
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
         if self.help_overlay {
             return self.handle_help_key(normalize_shortcut_key(key));
+        }
+        if self.confirm_permission_answer.is_some() {
+            return self.handle_permission_confirm(normalize_shortcut_key(key));
         }
         if self.confirm_restart_supervisor {
             return self.handle_restart_confirm(normalize_shortcut_key(key));
@@ -1573,6 +1626,16 @@ impl TuiApp {
             _ => {}
         }
         None
+    }
+
+    fn handle_permission_confirm(&mut self, key: KeyEvent) -> Option<Action> {
+        let pending = self.confirm_permission_answer.take()?;
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                self.make_answer_action(&pending.open, &pending.choice)
+            }
+            _ => None,
+        }
     }
 
     fn handle_restart_confirm(&mut self, key: KeyEvent) -> Option<Action> {
@@ -2271,10 +2334,11 @@ impl TuiApp {
             }
             key.modifiers = KeyModifiers::NONE;
         }
+        let answering_focused = self.focus == Focus::Inbox && !self.permissions.is_empty();
         if let KeyCode::Char(ch) = key.code
             && ch.is_ascii_digit()
             && !key.modifiers.contains(KeyModifiers::ALT)
-            && self.permissions.is_empty()
+            && !answering_focused
         {
             if ch == '0' && self.pending_count.is_none() {
                 return None;
@@ -2372,18 +2436,18 @@ impl TuiApp {
             KeyCode::Char(']') => self.jump_attention(true),
             KeyCode::Char('[') => self.jump_attention(false),
             KeyCode::PageDown => {
-                if self.permissions.is_empty() {
-                    self.scroll_log_by(true, 10);
-                } else {
+                if self.focus == Focus::Inbox && !self.permissions.is_empty() {
                     self.scroll_permission_text(true, 10);
+                } else {
+                    self.scroll_log_by(true, 10);
                 }
                 None
             }
             KeyCode::PageUp => {
-                if self.permissions.is_empty() {
-                    self.scroll_log_by(false, 10);
-                } else {
+                if self.focus == Focus::Inbox && !self.permissions.is_empty() {
                     self.scroll_permission_text(false, 10);
+                } else {
+                    self.scroll_log_by(false, 10);
                 }
                 None
             }
@@ -2409,10 +2473,13 @@ impl TuiApp {
                 self.open_thinking_picker();
                 None
             }
-            KeyCode::Char('a') => self.answer_shortcut('a'),
-            KeyCode::Char('f') => self.answer_shortcut('f'),
-            KeyCode::Char('d') => self.answer_shortcut('d'),
+            KeyCode::Char('a') if self.focus == Focus::Inbox => self.answer_shortcut('a'),
+            KeyCode::Char('f') if self.focus == Focus::Inbox => self.answer_shortcut('f'),
+            KeyCode::Char('d') if self.focus == Focus::Inbox => self.answer_shortcut('d'),
             KeyCode::Char(ch) if ch.is_ascii_digit() => {
+                if self.focus != Focus::Inbox {
+                    return None;
+                }
                 let index = ch.to_digit(10).and_then(|digit| usize::try_from(digit).ok())?.checked_sub(1)?;
                 self.answer_option(index)
             }
@@ -3078,7 +3145,7 @@ impl TuiApp {
         };
         let found = open.request.options.iter().position(|option| option_matches(shortcut, option));
         match found {
-            Some(index) => self.make_answer_action(&open, index),
+            Some(index) => self.propose_answer(&open, index),
             None => {
                 self.last_error = Some(format!(
                     "request `{}` offers no option for `{shortcut}`; use 1..{} to pick one of: {}",
@@ -3093,16 +3160,24 @@ impl TuiApp {
 
     fn answer_option(&mut self, index: usize) -> Option<Action> {
         let open = self.permissions.get(self.permission_cursor)?.clone();
-        self.make_answer_action(&open, index)
+        self.propose_answer(&open, index)
     }
 
-    fn make_answer_action(&mut self, open: &OpenPermission, index: usize) -> Option<Action> {
+    fn propose_answer(&mut self, open: &OpenPermission, index: usize) -> Option<Action> {
         let choice = open.request.options.get(index)?.clone();
+        if permission_choice_needs_confirmation(&choice) {
+            self.confirm_permission_answer = Some(PendingPermissionAnswer { open: open.clone(), choice });
+            return None;
+        }
+        self.make_answer_action(open, &choice)
+    }
+
+    fn make_answer_action(&mut self, open: &OpenPermission, choice: &str) -> Option<Action> {
         let command = Json::object(vec![
             ("command", Json::string("answer_permission")),
             ("stream", Json::string(open.stream.as_str())),
             ("request_id", Json::string(open.request.id.clone())),
-            ("choice", Json::string(choice)),
+            ("choice", Json::string(choice.to_owned())),
         ]);
         Some(Action::Request {
             tag: RequestTag::Answer { stream: open.stream.clone(), request_id: open.request.id.clone() },
@@ -3111,11 +3186,14 @@ impl TuiApp {
     }
 
     fn inbox_height(&self, height: u16, input_height: u16) -> u16 {
-        let content = if self.permissions.len() > INBOX_MAX_CONTENT_ROWS {
+        let mut content = if self.permissions.len() > INBOX_MAX_CONTENT_ROWS {
             INBOX_MAX_CONTENT_ROWS
         } else {
             self.permissions.len().max(1)
         };
+        if self.last_permission_answer.is_some() {
+            content = content.saturating_add(1).min(INBOX_MAX_CONTENT_ROWS);
+        }
         let desired = u16::try_from(content.saturating_add(2)).unwrap_or(u16::MAX);
         let cap = height.saturating_sub(1).saturating_sub(input_height).saturating_sub(5).max(3);
         desired.min(cap)
@@ -3183,8 +3261,11 @@ impl TuiApp {
         } else if self.mode == Mode::ThinkingPicker {
             self.render_thinking_picker(frame, area);
         } else {
-            if self.mode == Mode::Normal && !self.permissions.is_empty() {
+            if self.mode == Mode::Normal && self.focus == Focus::Inbox && !self.permissions.is_empty() {
                 self.render_permission_popup(frame, area);
+            }
+            if self.confirm_permission_answer.is_some() {
+                self.render_permission_confirm_popup(frame, area);
             }
             if let Some(key) = &self.confirm_new_session {
                 self.render_new_session_popup(frame, area, key);
@@ -3212,12 +3293,26 @@ impl TuiApp {
         } else if let Some(notice) = &self.notice {
             (notice.clone(), Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD))
         } else if !self.permissions.is_empty() {
-            let base = format!(
-                "{} permission request(s) waiting — a allow once · f session · d deny · 1..9 option (Tab inbox)",
-                self.permissions.len()
-            );
+            let base = if self.focus == Focus::Inbox {
+                format!(
+                    "! {} perm · {} permission request(s) waiting — answer in the focused popup (a/f/d confirm, 1..9 option)",
+                    self.permissions.len(),
+                    self.permissions.len()
+                )
+            } else {
+                format!(
+                    "! {} perm · {} permission request(s) waiting — Tab to Permissions to review and answer",
+                    self.permissions.len(),
+                    self.permissions.len()
+                )
+            };
             let full = format!("{} · {base}", self.header_summary());
             let text = if full.chars().count() <= usize::from(area.width) { full } else { base };
+            let text = if text.chars().count() <= usize::from(area.width) {
+                text
+            } else {
+                text.chars().take(usize::from(area.width)).collect()
+            };
             (text, Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD))
         } else {
             (format!("connected · {}", self.header_summary()), Style::default().fg(self.palette.green))
@@ -3441,8 +3536,22 @@ impl TuiApp {
 
     fn render_inbox(&self, frame: &mut Frame, area: Rect) {
         let inner_rows = usize::from(area.height.saturating_sub(2)).clamp(1, INBOX_MAX_CONTENT_ROWS);
+        let answer_line = self.last_permission_answer.as_ref().map(|answer| {
+            ListItem::new(Line::styled(
+                format!(
+                    "  last answered: {} {} — {} (by {})",
+                    answer.stream, answer.request_id, answer.choice, answer.actor
+                ),
+                Style::default().fg(self.palette.dim),
+            ))
+        });
         let items: Vec<ListItem> = if self.permissions.is_empty() {
-            vec![ListItem::new(Line::styled("no open permission requests", Style::default().fg(self.palette.dim)))]
+            let mut items =
+                vec![ListItem::new(Line::styled("no open permission requests", Style::default().fg(self.palette.dim)))];
+            if let Some(line) = answer_line {
+                items.push(line);
+            }
+            items
         } else {
             let visible =
                 if self.permissions.len() > inner_rows { inner_rows.saturating_sub(1) } else { self.permissions.len() };
@@ -3481,6 +3590,9 @@ impl TuiApp {
                     format!("  +{hidden} more"),
                     Style::default().fg(self.palette.dim),
                 )));
+            }
+            if let Some(line) = answer_line {
+                items.push(line);
             }
             items
         };
@@ -3793,7 +3905,7 @@ impl TuiApp {
         options_raw.push(Line::raw(""));
         options_raw.push(Line::styled(
             format!(
-                "Press 1..{} to answer · a allow once · f for session · d deny · PgUp/PgDn scroll text",
+                "Press 1..{} to answer · a allow once · f session · d deny (confirm) · PgUp/PgDn scroll text",
                 open.request.options.len()
             ),
             label_style,
@@ -3869,10 +3981,11 @@ impl TuiApp {
             entry("/ ; Ctrl+N / Ctrl+P", "search the transcript; next / previous match"),
             entry("Space", "toggle between the chief and the last other stream"),
             Line::raw(""),
-            heading("Permissions pane"),
+            heading("Permissions pane (focus it with Tab)"),
             entry("j / k", "select an open permission request"),
-            entry("a / f / d", "allow once / allow for session / deny"),
-            entry("1 .. 9", "choose a numbered offered option"),
+            entry("a / f / d", "allow once / allow for session / deny (only while focused)"),
+            entry("1 .. 9", "choose a numbered offered option (only while focused)"),
+            entry("y / Enter or Esc", "confirm or cancel a deny / session answer"),
             entry("PgUp / PgDn", "scroll the permission question and detail"),
             Line::raw(""),
             heading("Prompt input mode (i)"),
@@ -3929,6 +4042,59 @@ impl TuiApp {
         let scroll = self.help_scroll.min(max_scroll);
         let shown: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(visible).collect();
         frame.render_widget(Paragraph::new(Text::from(shown)), inner);
+    }
+
+    fn render_permission_confirm_popup(&self, frame: &mut Frame, area: Rect) {
+        let Some(pending) = &self.confirm_permission_answer else {
+            return;
+        };
+        let width = area.width.saturating_sub(4).clamp(1, 78);
+        let height = area.height.saturating_sub(2).clamp(1, 10);
+        let popup = Rect {
+            x: area.x.saturating_add(area.width.saturating_sub(width) / 2),
+            y: area.y.saturating_add(area.height.saturating_sub(height) / 2),
+            width,
+            height,
+        };
+        let lines = vec![
+            Line::styled(
+                "Confirm permission answer",
+                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+            ),
+            Line::raw(""),
+            Line::from(vec![
+                Span::styled("Stream: ", Style::default().fg(self.palette.dim)),
+                Span::styled(pending.open.stream.to_string(), Style::default().fg(self.palette.yellow)),
+                Span::styled(" · request ", Style::default().fg(self.palette.dim)),
+                Span::styled(pending.open.request.id.clone(), Style::default().fg(self.palette.cyan)),
+            ]),
+            Line::from(vec![
+                Span::styled("Choice: ", Style::default().fg(self.palette.dim)),
+                Span::styled(
+                    pending.choice.clone(),
+                    Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::styled(
+                "Deny and remember-for-session choices take effect immediately and are journaled.",
+                Style::default().fg(self.palette.text),
+            ),
+            Line::raw(""),
+            Line::styled(
+                "Press y or Enter to confirm · Esc or any other key cancels",
+                Style::default().fg(self.palette.cyan),
+            ),
+        ];
+        frame.render_widget(Clear, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD))
+            .title(Line::styled(
+                " Permission Confirmation ",
+                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+            ));
+        let paragraph = Paragraph::new(Text::from(lines)).block(block);
+        frame.render_widget(paragraph, popup);
     }
 
     fn render_new_session_popup(&self, frame: &mut Frame, area: Rect, key: &StreamKey) {
@@ -4811,6 +4977,27 @@ fn truncate(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() { format!("{head}…") } else { head }
+}
+
+fn permission_actor_label(answered_by: &str) -> String {
+    match answered_by {
+        "person" | "owner" => "owner".to_owned(),
+        "chief" => "chief (auto)".to_owned(),
+        other if other.trim().is_empty() => "unknown".to_owned(),
+        other => format!("{other} (auto)"),
+    }
+}
+
+fn permission_choice_needs_confirmation(choice: &str) -> bool {
+    let lower = choice.to_lowercase();
+    option_matches('d', choice)
+        || option_matches('f', choice)
+        || lower.contains("deny")
+        || lower.contains("session")
+        || lower.contains("remember")
+        || lower.contains("always")
+        || lower.contains("never")
+        || lower.contains("block")
 }
 
 fn option_matches(shortcut: char, option: &str) -> bool {
@@ -5696,17 +5883,28 @@ mod tests {
         let inbox = snapshot(&app, 100, 30)?;
         assert!(inbox.contains("Permissions (1)") && inbox.contains("r1"), "inbox lists the request: {inbox}");
         assert!(
-            inbox.contains("permission request(s) waiting") && inbox.contains("1..9 option"),
-            "waiting permission shows the instruction banner: {inbox}"
+            inbox.contains("permission request(s) waiting") && inbox.contains("Tab to Permissions"),
+            "waiting permission shows the instruction banner without stealing the screen: {inbox}"
         );
         assert!(
-            inbox.contains("Permission Required")
-                && inbox.contains("Run a command?")
-                && inbox.contains("cargo test")
-                && inbox.contains("[1] Allow once")
-                && inbox.contains("[2] Allow for stream")
-                && inbox.contains("[3] Deny"),
-            "the permission popup shows the full question, detail and numbered options: {inbox}"
+            inbox.contains("! 1 perm") && !inbox.contains("Permission Required"),
+            "non-focused requests stay badges and do not force a popup: {inbox}"
+        );
+        let calls_before = control.calls(&dev).len();
+        let _ = press(&mut app, KeyCode::Char('a'));
+        assert_eq!(control.calls(&dev).len(), calls_before, "answers are ignored outside permissions focus");
+        let _ = press(&mut app, KeyCode::Tab);
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Inbox);
+        let focused_inbox = snapshot(&app, 100, 30)?;
+        assert!(
+            focused_inbox.contains("Permission Required")
+                && focused_inbox.contains("Run a command?")
+                && focused_inbox.contains("cargo test")
+                && focused_inbox.contains("[1] Allow once")
+                && focused_inbox.contains("[2] Allow for stream")
+                && focused_inbox.contains("[3] Deny"),
+            "the focused permission popup shows the full question, detail and numbered options: {focused_inbox}"
         );
         let action = press(&mut app, KeyCode::Char('a')).ok_or("a key answers allow once")?;
         assert!(matches!(action, Action::Request { tag: RequestTag::Answer { .. }, .. }));
@@ -5718,12 +5916,20 @@ mod tests {
                 choice: "Allow once".to_owned(),
             }))
         );
+        drain_until(&mut event_client, &mut app, |app| app.last_permission_answer.is_some())?;
         let after_answer = snapshot(&app, 100, 30)?;
         assert!(after_answer.contains("Permissions (0)"), "answering unblocks the inbox: {after_answer}");
         assert!(
-            after_answer.contains("no open permission requests"),
-            "the inbox is empty after the answer: {after_answer}"
+            after_answer.contains("no open permission requests")
+                && after_answer.contains("last answered: dev r1 — Allow once (by owner)"),
+            "the inbox shows who answered: {after_answer}"
         );
+        assert!(
+            after_answer.contains("owner: permission r1 answered: Allow once"),
+            "the transcript shows who answered: {after_answer}"
+        );
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Streams);
 
         // Model picker calls set_model and the card shows the switched model.
         let action = press(&mut app, KeyCode::Char('m')).ok_or("m asks for the models")?;
@@ -6561,6 +6767,133 @@ mod tests {
     }
 
     #[test]
+    fn permission_answers_are_focus_gated_confirmed_and_show_the_actor() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        let mut view = tui_stream_view("dev")?;
+        view.status = Status::WaitingForPermission;
+        let request = PermissionRequest {
+            id: "r1".to_owned(),
+            title: "Run a command?".to_owned(),
+            detail: "cargo test".to_owned(),
+            options: vec!["Allow once".to_owned(), "Allow for stream".to_owned(), "Deny".to_owned()],
+        };
+        view.open_permissions = vec![request.clone()];
+        app.streams = vec![view];
+        app.permissions = vec![OpenPermission { stream: dev.clone(), request: request.clone() }];
+
+        // Outside permissions focus the request is a badge and banner only, and answer keys do nothing.
+        let streams_snap = snapshot(&app, 100, 24)?;
+        assert!(streams_snap.contains("! 1 perm"), "the card and header badge show the request: {streams_snap}");
+        assert!(
+            streams_snap.contains("! 1 perm") && streams_snap.contains("Tab to Permissions"),
+            "the banner names the request without a popup: {streams_snap}"
+        );
+        assert!(
+            !streams_snap.contains("Permission Required"),
+            "the popup does not steal a non-focused screen: {streams_snap}"
+        );
+        assert!(press(&mut app, KeyCode::Char('a')).is_none(), "a does not answer outside focus");
+        assert!(press(&mut app, KeyCode::Char('d')).is_none(), "d does not answer outside focus");
+        assert!(press(&mut app, KeyCode::Char('1')).is_none(), "digits do not answer outside focus");
+        assert!(app.permissions.len() == 1, "the request stays open");
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Log);
+        assert!(!snapshot(&app, 100, 24)?.contains("Permission Required"), "log focus keeps the request non-modal");
+
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Inbox);
+        let focused = snapshot(&app, 100, 24)?;
+        assert!(
+            focused.contains("Permission Required")
+                && focused.contains("Run a command?")
+                && focused.contains("cargo test")
+                && focused.contains("[1] Allow once")
+                && focused.contains("[2] Allow for stream")
+                && focused.contains("[3] Deny"),
+            "permissions focus shows full details and options: {focused}"
+        );
+
+        // Allow once fires immediately; deny and session answers ask for confirmation first.
+        let action = press(&mut app, KeyCode::Char('a')).ok_or("allow once answers immediately")?;
+        assert!(matches!(action, Action::Request { tag: RequestTag::Answer { .. }, .. }));
+        let _ = press(&mut app, KeyCode::Char('d'));
+        assert!(app.confirm_permission_answer.is_some(), "deny asks for confirmation");
+        let confirm = snapshot(&app, 100, 24)?;
+        assert!(
+            confirm.contains("Confirm permission answer")
+                && confirm.contains("Choice: Deny")
+                && confirm.contains("Press y or Enter to confirm"),
+            "the confirmation names the irreversible choice: {confirm}"
+        );
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(app.confirm_permission_answer.is_none(), "Esc cancels the answer");
+        assert!(app.permissions.len() == 1, "cancelling leaves the request open");
+        let _ = press(&mut app, KeyCode::Char('d'));
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y confirms deny")?;
+        match action {
+            Action::Request { tag: RequestTag::Answer { .. }, command } => {
+                assert_eq!(command.get("choice").and_then(Json::as_str), Some("Deny"));
+            }
+            other => return Err(format!("expected confirmed deny action, got {other:?}").into()),
+        }
+        let _ = press(&mut app, KeyCode::Char('f'));
+        assert!(app.confirm_permission_answer.is_some(), "remember-for-session asks for confirmation");
+        let action = press(&mut app, KeyCode::Enter).ok_or("Enter confirms session answer")?;
+        match action {
+            Action::Request { tag: RequestTag::Answer { .. }, command } => {
+                assert_eq!(command.get("choice").and_then(Json::as_str), Some("Allow for stream"));
+            }
+            other => return Err(format!("expected confirmed session action, got {other:?}").into()),
+        }
+        let _ = press(&mut app, KeyCode::Char('3'));
+        assert!(app.confirm_permission_answer.is_some(), "a numbered deny option also confirms");
+        let _ = press(&mut app, KeyCode::Esc);
+
+        // The answer event records the actor in both the transcript and the inbox.
+        app.apply_event(&Json::object(vec![
+            ("kind", Json::string("permission_answered")),
+            ("stream", Json::string("dev")),
+            ("request_id", Json::string("r1")),
+            ("choice", Json::string("Allow once")),
+            ("answered_by", Json::string("person")),
+        ]));
+        let answered = snapshot(&app, 100, 24)?;
+        assert!(
+            answered.contains("last answered: dev r1 — Allow once (by owner)"),
+            "inbox names the owner as answerer: {answered}"
+        );
+        assert!(
+            answered.contains("owner: permission r1 answered: Allow once"),
+            "transcript names the owner as answerer: {answered}"
+        );
+        let chief_request = PermissionRequest {
+            id: "r2".to_owned(),
+            title: "Allow network?".to_owned(),
+            detail: "curl example.com".to_owned(),
+            options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+        };
+        app.permissions.push(OpenPermission { stream: dev.clone(), request: chief_request });
+        app.apply_event(&Json::object(vec![
+            ("kind", Json::string("permission_answered")),
+            ("stream", Json::string("dev")),
+            ("request_id", Json::string("r2")),
+            ("choice", Json::string("Allow once")),
+            ("answered_by", Json::string("chief")),
+        ]));
+        let chief_answered = snapshot(&app, 100, 24)?;
+        assert!(
+            chief_answered.contains("last answered: dev r2 — Allow once (by chief (auto))"),
+            "inbox names the chief auto answer: {chief_answered}"
+        );
+        assert!(
+            chief_answered.contains("chief (auto): permission r2 answered: Allow once"),
+            "transcript names the chief auto answer: {chief_answered}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn permission_popup_scrolls_long_text_and_keeps_options_visible() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = TuiApp::new();
         let dev = StreamKey::new("dev").map_err(|error| std::io::Error::other(error.0))?;
@@ -6574,6 +6907,7 @@ mod tests {
                 options: vec!["Allow once".to_owned(), "Allow for stream".to_owned(), "Deny".to_owned()],
             },
         });
+        app.focus = Focus::Inbox;
         let top = snapshot(&app, 100, 24)?;
         assert!(top.contains("Permission Required"), "popup title shows: {top}");
         assert!(

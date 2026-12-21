@@ -7,6 +7,10 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- `orch tui` keeps open permission requests non-modal until the permissions pane has focus
+  (visible as `! N perm` badges in the header, banner and stream cards), gates `a`/`f`/`d` and
+  `1..9` answers to that focus, asks `y`/`Enter` to confirm deny or remember-for-session choices,
+  and records who answered (owner or chief auto) in the transcript and inbox (B23).
 - `orch tui` replaces the one-line shortcut wall with focus- and mode-aware key hints that fit
   the footer without clipping, keeps the connection and permission banners separate, and adds a
   full-screen grouped keyboard help overlay on `?` (closed with `Esc`, `?` or `q`) that the slash
