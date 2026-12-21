@@ -160,6 +160,27 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    applies them and reports refusals while the chief is busy, changes are journaled with the
    actor, errors stay inline without losing the draft, and tests/docs/CHANGELOG cover it.
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B28** Group streams into named collapsible lists
+  Why: The stream list is flat apart from the pinned chief, so with many streams across
+   projects the owner scrolls one long list and cannot fold away streams that are not relevant
+   right now.
+  Shape: Add an optional non-empty `group` string to each stream config row (absent means
+   ungrouped; unknown fields still refused) and carry it through StreamSpec, snapshots,
+   StreamView and protocol, updating it on live reload without restarting the stream. Render
+   named group headers in the TUI stream pane in config or first-seen order with the ungrouped
+   streams and the pinned chief kept distinct; each header shows the group name, stream count
+   and aggregated attention/unread badges. Make group headers navigable rows: Enter toggles
+   collapse/expand, collapsing a group hides its member rows and moves selection to its header,
+   a highlighted header keeps the transcript of the last selected stream, and [ / ] attention
+   jumps expand a collapsed target group before selecting its stream. Keep collapse state in
+   the console session, keyboard-only and Russian-layout friendly; tests cover config
+   round-trip and reload, protocol snapshot, grouping order, collapse/expand navigation, badges
+   on collapsed headers and attention jumps; README/man/CHANGELOG describe the field and keys.
+  Done: Streams can be assigned to named groups in orch.json, the supervisor carries and
+   reloads the group live, the console shows navigable named group headers with counts and
+   attention/unread badges, Enter collapses and expands a group with sensible selection and
+   attention-jump behavior, tests and docs/CHANGELOG cover it.
+  `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
 - `[x]` **B17** Show which stream needs the owner and jump to it
