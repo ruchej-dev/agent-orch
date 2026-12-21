@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=6993856 updated=2026-12-21
+STATE: milestone=M1 phase=A task=- state=idle base=4716622 updated=2026-12-21
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -17,7 +17,7 @@ overrides.
 
 ## Next
 
-Nothing is scheduled: 10 open tasks wait in `## Next`.
+Nothing is scheduled: 9 open tasks wait in `## Next`.
 
 ## Index
 

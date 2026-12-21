@@ -23,21 +23,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **B19** Yank a stream message as plain contiguous text
-  Why: The select/copy mode relies on the terminal mouse selection, which copies wrapped rows
-   with the transcript prefix and loses the original message text; owners need an agent reply
-   as one continuous text block in the clipboard.
-  Shape: With the transcript message cursor, y yanks the selected message raw stored text to
-   the clipboard through OSC 52 with a system clipboard helper fallback when available, and Y
-   yanks the last assistant message of the stream; add no transcript prefix or TUI wrapping and
-   keep the source newlines, with allocations bounded by event caps; show a notice naming the
-   copied stream and message; tests cover raw text extraction, OSC 52 encoding and helper
-   fallback.
-  Done: y copies the message at the transcript cursor and Y the last agent reply as their
-   original contiguous text without prefixes or TUI wrapping, the clipboard receives the full
-   text through OSC 52 or a helper, the notice confirms what was copied, and
-   tests/docs/CHANGELOG cover it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 - `[ ]` **B20** Keep input drafts and history per stream with an explicit target
   Why: The input line is shared by every stream, so switching streams can send text to the
    wrong agent or lose a half-written prompt, and the editor does not clearly say which stream
@@ -168,6 +153,22 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B19** Yank a stream message as plain contiguous text
+  Why: The select/copy mode relies on the terminal mouse selection, which copies wrapped rows
+   with the transcript prefix and loses the original message text; owners need an agent reply
+   as one continuous text block in the clipboard.
+  Shape: With the transcript message cursor, y yanks the selected message raw stored text to
+   the clipboard through OSC 52 with a system clipboard helper fallback when available, and Y
+   yanks the last assistant message of the stream; add no transcript prefix or TUI wrapping and
+   keep the source newlines, with allocations bounded by event caps; show a notice naming the
+   copied stream and message; tests cover raw text extraction, OSC 52 encoding and helper
+   fallback.
+  Done: y copies the message at the transcript cursor and Y the last agent reply as their
+   original contiguous text without prefixes or TUI wrapping, the clipboard receives the full
+   text through OSC 52 or a helper, the notice confirms what was copied, and
+   tests/docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `4716622`
+
 - `[x]` **B18** Add vim-like motions, transcript search and a message cursor to the console
   Why: The console only supports j/k, Space and PgUp/PgDn; owners used to vim/tmux expect g/G,
    counts, pane motions, search and a cursor over transcript messages rather than only line
