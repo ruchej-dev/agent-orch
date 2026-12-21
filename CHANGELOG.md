@@ -7,6 +7,10 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- `orch tui` gains a `/access` overlay showing the chief's effective access policy (`ask` or
+  `auto`) with its one-line consequence, guidance rules, the config file path, and grouped path
+  and command allow/deny rules with built-in or `orch.json` source badges, shadowed allows and the
+  backend's built-in chief permission summary (B26).
 - Working streams in `orch tui` show a compact `thinking: <last line>` indicator from live
   model reasoning, and `v` / `/reasoning` opens a scrollable live reasoning overlay for the
   selected stream; the bounded buffer is ephemeral (not journaled or snapshotted), finishes at

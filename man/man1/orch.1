@@ -611,8 +611,17 @@ In the prompt input, a leading / opens a filtered command menu: Tab completes th
 command with a space, Up/Down choose, Enter runs it and Esc closes the menu before leaving the
 input.  Built-in commands are /model [provider/model], /thinking [level] (open the level picker
 or set the selected stream's level), /new, /abort, /wake, /sleep, /select, /zoom, /refresh,
-/reasoning (opens the live reasoning overlay), /help (opens the keyboard help overlay) and /quit;
-unknown /text is sent to the agent as a prompt.
+/reasoning (opens the live reasoning overlay), /access (opens the read-only chief access
+overlay), /help (opens the keyboard help overlay) and /quit; unknown /text is sent to the agent
+as a prompt.  The
+.B /access
+overlay shows the chief permission policy mode ask or auto with a one-line consequence, the chief
+stream and config file path, guidance rules, and grouped path and command allow/deny rules with
+.IR built-in
+or
+.I orch.json
+source badges, marking allows shadowed by a same-pattern deny; j/k, PgUp/PgDn and g/G scroll and
+Esc or q closes it.
 .TP
 .B v
 Open a scrollable live reasoning overlay for the selected stream: j/k, PgUp/PgDn and g/G scroll

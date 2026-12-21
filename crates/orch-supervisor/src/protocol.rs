@@ -11,7 +11,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use orch_backend::ModelCatalog;
+use orch_backend::{ModelCatalog, PermissionRules};
 use orch_core::json::Json;
 use orch_core::{
     AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, ResourceUsage, Status, StreamKey,
@@ -19,7 +19,7 @@ use orch_core::{
 };
 
 use crate::runtime::{LoggedEvent, StreamView};
-use crate::supervisor::{OpenPermission, SupervisorEvent};
+use crate::supervisor::{ChiefAccess, ChiefAccessRule, OpenPermission, SupervisorEvent};
 
 /// A protocol record did not match the schema, in a sentence a reader can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,6 +587,120 @@ pub fn agent_event_from_json(json: &Json) -> Result<AgentEvent, ProtocolError> {
     }
 }
 
+/// Serializes permission rules (built-in defaults or `orch.json` overrides).
+pub fn permission_rules_to_json(rules: &PermissionRules) -> Json {
+    let side = |allow: bool| {
+        let (paths, commands) =
+            if allow { (&rules.allow_paths, &rules.allow_commands) } else { (&rules.deny_paths, &rules.deny_commands) };
+        Json::object(vec![
+            ("paths", Json::array(paths.iter().cloned().map(Json::string).collect())),
+            ("commands", Json::array(commands.iter().cloned().map(Json::string).collect())),
+        ])
+    };
+    Json::object(vec![("allow", side(true)), ("deny", side(false))])
+}
+
+/// Parses permission rules from protocol JSON.
+pub fn permission_rules_from_json(json: &Json) -> Result<PermissionRules, ProtocolError> {
+    let side = |name: &str| -> Result<(Vec<String>, Vec<String>), ProtocolError> {
+        let value =
+            json.get(name).ok_or_else(|| ProtocolError::new(format!("permission rules are missing `{name}`")))?;
+        let list = |field: &str| -> Result<Vec<String>, ProtocolError> {
+            match value.get(field) {
+                Some(Json::Array(items)) => items
+                    .iter()
+                    .map(|item| {
+                        item.as_str().map(str::to_owned).ok_or_else(|| {
+                            ProtocolError::new(format!("every permission `{name}.{field}` entry must be a string"))
+                        })
+                    })
+                    .collect(),
+                Some(other) => {
+                    Err(ProtocolError::new(format!("`{name}.{field}` must be an array, found {}", other.kind())))
+                }
+                None => Err(ProtocolError::new(format!("permission `{name}` is missing `{field}`"))),
+            }
+        };
+        let paths = list("paths")?;
+        let commands = list("commands")?;
+        Ok((paths, commands))
+    };
+    let (allow_paths, allow_commands) = side("allow")?;
+    let (deny_paths, deny_commands) = side("deny")?;
+    Ok(PermissionRules { allow_paths, deny_paths, allow_commands, deny_commands })
+}
+
+/// Serializes the chief access summary response.
+pub fn chief_access_to_json(access: &ChiefAccess) -> Json {
+    let rules: Vec<Json> = access
+        .effective
+        .iter()
+        .map(|rule| {
+            Json::object(vec![
+                ("kind", Json::string(rule.kind.clone())),
+                ("action", Json::string(rule.action.clone())),
+                ("pattern", Json::string(rule.pattern.clone())),
+                ("source", Json::string(rule.source.clone())),
+                ("shadowed", Json::Bool(rule.shadowed)),
+            ])
+        })
+        .collect();
+    Json::object(vec![
+        ("chief", access.chief.as_deref().map(Json::string).unwrap_or(Json::Null)),
+        ("policy", Json::string(access.policy.clone())),
+        ("rules", Json::array(access.rules.iter().cloned().map(Json::string).collect())),
+        ("overrides", permission_rules_to_json(&access.overrides)),
+        ("builtin", permission_rules_to_json(&access.builtin)),
+        ("effective", Json::array(rules)),
+        ("config_path", access.config_path.as_deref().map(Json::string).unwrap_or(Json::Null)),
+    ])
+}
+
+/// Parses the chief access summary response.
+pub fn chief_access_from_json(json: &Json) -> Result<ChiefAccess, ProtocolError> {
+    let chief = optional_str(json, "chief")?;
+    let policy = required_str(json, "policy")?.to_owned();
+    let rules = match json.get("rules") {
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| ProtocolError::new("every chief access rule guidance entry must be a string"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(other) => {
+            return Err(ProtocolError::new(format!("`rules` must be an array, found {}", other.kind())));
+        }
+        None => return Err(ProtocolError::new("chief access is missing `rules`")),
+    };
+    let overrides_json =
+        json.get("overrides").ok_or_else(|| ProtocolError::new("chief access is missing `overrides`"))?;
+    let builtin_json = json.get("builtin").ok_or_else(|| ProtocolError::new("chief access is missing `builtin`"))?;
+    let overrides = permission_rules_from_json(overrides_json)?;
+    let builtin = permission_rules_from_json(builtin_json)?;
+    let effective = match json.get("effective") {
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| {
+                Ok(ChiefAccessRule {
+                    kind: required_str(item, "kind")?.to_owned(),
+                    action: required_str(item, "action")?.to_owned(),
+                    pattern: required_str(item, "pattern")?.to_owned(),
+                    source: required_str(item, "source")?.to_owned(),
+                    shadowed: item.get("shadowed").and_then(Json::as_bool).unwrap_or(false),
+                })
+            })
+            .collect::<Result<Vec<ChiefAccessRule>, ProtocolError>>()?,
+        Some(other) => {
+            return Err(ProtocolError::new(format!("`effective` must be an array, found {}", other.kind())));
+        }
+        None => return Err(ProtocolError::new("chief access is missing `effective`")),
+    };
+    let config_path = optional_str(json, "config_path")?;
+    Ok(ChiefAccess { chief, policy, rules, overrides, builtin, effective, config_path })
+}
+
 /// Serializes a supervisor report as a pushed event record.
 pub fn supervisor_event_to_json(event: &SupervisorEvent) -> Json {
     match event {
@@ -741,6 +855,57 @@ mod tests {
             let reparsed = Json::parse(&text).map_err(|error| ProtocolError::new(error.0))?;
             assert_eq!(agent_event_from_json(&reparsed)?, event);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn chief_access_round_trips_with_effective_sources_and_shadows() -> Result<(), ProtocolError> {
+        let builtin = PermissionRules {
+            allow_paths: vec!["*".to_owned(), "**/.env.example".to_owned()],
+            deny_paths: vec!["**/.ssh/**".to_owned()],
+            allow_commands: vec!["*".to_owned()],
+            deny_commands: vec!["sudo *".to_owned()],
+        };
+        let overrides = PermissionRules {
+            allow_paths: vec!["/var/tmp/*".to_owned(), "**/.ssh/**".to_owned()],
+            deny_paths: vec!["**/custom-secret/**".to_owned()],
+            allow_commands: vec!["cargo *".to_owned(), "sudo *".to_owned()],
+            deny_commands: vec!["curl *".to_owned()],
+        };
+        let access = ChiefAccess {
+            chief: Some("chief".to_owned()),
+            policy: "auto".to_owned(),
+            rules: vec!["never read secrets".to_owned()],
+            overrides: overrides.clone(),
+            builtin: builtin.clone(),
+            effective: vec![
+                ChiefAccessRule {
+                    kind: "path".to_owned(),
+                    action: "allow".to_owned(),
+                    pattern: "*".to_owned(),
+                    source: "built-in".to_owned(),
+                    shadowed: false,
+                },
+                ChiefAccessRule {
+                    kind: "path".to_owned(),
+                    action: "allow".to_owned(),
+                    pattern: "**/.ssh/**".to_owned(),
+                    source: "orch.json".to_owned(),
+                    shadowed: true,
+                },
+                ChiefAccessRule {
+                    kind: "command".to_owned(),
+                    action: "deny".to_owned(),
+                    pattern: "sudo *".to_owned(),
+                    source: "orch.json".to_owned(),
+                    shadowed: false,
+                },
+            ],
+            config_path: Some("/tmp/orch.json".to_owned()),
+        };
+        let json = chief_access_to_json(&access);
+        let reparsed = Json::parse(&json.to_json_string()).map_err(|error| ProtocolError::new(error.0))?;
+        assert_eq!(chief_access_from_json(&reparsed)?, access);
         Ok(())
     }
 

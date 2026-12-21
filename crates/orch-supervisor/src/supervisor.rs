@@ -58,6 +58,10 @@ pub struct SupervisorConfig {
     pub chief_instructions: Option<String>,
     /// Extra tool permission rules handed to the chief stream's backend launch.
     pub chief_permissions: PermissionRules,
+    /// Whether the chief may answer permission requests itself or must ask the owner.
+    pub chief_permission_policy: ChiefPermissionPolicy,
+    /// Project guidance lines for the chief's permission decisions.
+    pub chief_permission_rules: Vec<String>,
     /// How often the supervisor samples each stream's CPU and memory.
     pub resource_sample_interval: Duration,
     /// How long an idle non-chief stream keeps its agent process before it sleeps.
@@ -76,6 +80,8 @@ impl Default for SupervisorConfig {
             tool_server: None,
             chief_instructions: None,
             chief_permissions: PermissionRules::default(),
+            chief_permission_policy: ChiefPermissionPolicy::Ask,
+            chief_permission_rules: Vec::new(),
             resource_sample_interval: Duration::from_secs(1),
             stream_idle_sleep: Duration::from_secs(30 * 60),
             config_path: None,
@@ -101,6 +107,40 @@ pub struct OpenPermission {
     pub stream: StreamKey,
     /// The question the agent waits on.
     pub request: PermissionRequest,
+}
+
+/// One effective chief permission rule as the console shows it, with its source and shadow state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChiefAccessRule {
+    /// Whether this is a filesystem path rule or a shell command rule.
+    pub kind: String,
+    /// `allow` or `deny`.
+    pub action: String,
+    /// The glob pattern the rule names.
+    pub pattern: String,
+    /// Where the rule came from: `built-in` or `orch.json`.
+    pub source: String,
+    /// True when an allow rule is overridden by a deny rule with the same pattern.
+    pub shadowed: bool,
+}
+
+/// The chief's effective access policy, rules and permission overrides for the console.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChiefAccess {
+    /// The configured chief stream key, when there is one.
+    pub chief: Option<String>,
+    /// `ask` or `auto`.
+    pub policy: String,
+    /// Project guidance lines for the chief's permission decisions.
+    pub rules: Vec<String>,
+    /// Path and command overrides from `orch.json`.
+    pub overrides: PermissionRules,
+    /// Built-in default path and command rules reported by the chief's backend.
+    pub builtin: PermissionRules,
+    /// Effective path and command rules with their sources and shadow state.
+    pub effective: Vec<ChiefAccessRule>,
+    /// The workspace config file path, when the supervisor has one configured.
+    pub config_path: Option<String>,
 }
 
 /// A command sent to one stream.
@@ -233,6 +273,7 @@ enum Command {
     Stream(StreamKey),
     AvailableModels(StreamKey),
     RecentEvents { key: StreamKey, limit: Option<usize> },
+    ChiefAccess,
     Subscribe,
 }
 
@@ -246,6 +287,7 @@ enum Response {
     Events(Vec<LoggedEvent>),
     Subscription(Receiver<SupervisorEvent>),
     Reloaded(ReloadSummary),
+    ChiefAccess(Box<ChiefAccess>),
 }
 
 enum Message {
@@ -500,6 +542,14 @@ impl Supervisor {
         expect_unit(response, "notify")
     }
 
+    /// Returns the chief's effective access policy, rules, overrides and built-in defaults.
+    pub fn chief_access(&self) -> Result<ChiefAccess, SupervisorError> {
+        match self.request(Command::ChiefAccess)? {
+            Response::ChiefAccess(access) => Ok(*access),
+            other => Err(wrong_reply("chief_access", &other)),
+        }
+    }
+
     /// Reloads the workspace config file, applying new streams, settings and removals live.
     pub fn reload(&self) -> Result<ReloadSummary, SupervisorError> {
         match self.request(Command::Reload)? {
@@ -552,6 +602,7 @@ fn wrong_reply(command: &str, response: &Response) -> SupervisorError {
         Response::Events(_) => "events",
         Response::Subscription(_) => "a subscription",
         Response::Reloaded(_) => "a reload summary",
+        Response::ChiefAccess(_) => "the chief access summary",
     };
     SupervisorError::new(format!("the supervisor answered `{command}` with {kind} instead of its own reply"))
 }
@@ -565,6 +616,8 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         tool_server,
         chief_instructions,
         chief_permissions,
+        chief_permission_policy,
+        chief_permission_rules,
         resource_sample_interval,
         stream_idle_sleep,
         config_path,
@@ -598,6 +651,8 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         tool_server,
         chief_instructions,
         chief_permissions,
+        chief_permission_policy,
+        chief_permission_rules,
         stream_idle_sleep,
         config_path,
         config_modified,
@@ -638,6 +693,8 @@ struct LoopState {
     tool_server: Option<ToolServer>,
     chief_instructions: Option<String>,
     chief_permissions: PermissionRules,
+    chief_permission_policy: ChiefPermissionPolicy,
+    chief_permission_rules: Vec<String>,
     stream_idle_sleep: Duration,
     config_path: Option<PathBuf>,
     config_modified: Option<SystemTime>,
@@ -741,6 +798,28 @@ impl LoopState {
             Command::RecentEvents { key, limit } => {
                 let runtime = self.streams.get(&key).ok_or_else(|| unknown_stream(&key))?;
                 Ok(Response::Events(runtime.events.recent(limit)))
+            }
+            Command::ChiefAccess => {
+                let chief = self.chief.clone();
+                let backend_name =
+                    chief.as_ref().and_then(|key| self.streams.get(key)).map(|runtime| runtime.spec.backend.clone());
+                let builtin = backend_name
+                    .as_deref()
+                    .and_then(|name| self.backends.get(name))
+                    .map(|backend| backend.chief_permission_defaults())
+                    .unwrap_or_default();
+                let builtin: PermissionRules = builtin.into();
+                let overrides = self.chief_permissions.clone();
+                let effective = effective_chief_rules(&builtin, &overrides);
+                Ok(Response::ChiefAccess(Box::new(ChiefAccess {
+                    chief: chief.map(|key| key.to_string()),
+                    policy: self.chief_permission_policy.word().to_owned(),
+                    rules: self.chief_permission_rules.clone(),
+                    overrides,
+                    builtin,
+                    effective,
+                    config_path: self.config_path.as_ref().map(|path| path.display().to_string()),
+                })))
             }
             Command::Subscribe => {
                 let (sender, receiver) = mpsc::channel();
@@ -1035,6 +1114,7 @@ impl LoopState {
         }
         let new_instructions = Some(chief_system_prompt(&workspace));
         let new_policy = workspace.chief_permission_policy;
+        let new_rules = workspace.chief_permission_rules.clone();
         let new_permissions = workspace.chief_permissions.clone();
         let new_idle_sleep = workspace
             .idle_sleep_seconds
@@ -1103,10 +1183,18 @@ impl LoopState {
             self.chief = Some(new_chief.clone());
         }
         let mut summary = ReloadSummary::default();
+        let policy_changed = new_policy != self.chief_permission_policy;
+        let rules_changed = new_rules != self.chief_permission_rules;
         if chief_changed {
             self.chief_instructions = new_instructions;
             self.chief_permissions = new_permissions;
+        }
+        if policy_changed {
+            self.chief_permission_policy = new_policy;
             update_tool_server_policy(&mut self.tool_server, new_policy);
+        }
+        if rules_changed {
+            self.chief_permission_rules = new_rules;
         }
         self.stream_idle_sleep = new_idle_sleep;
         for key in removed {
@@ -2059,6 +2147,49 @@ impl LoopState {
 
 fn is_busy_status(status: Status) -> bool {
     matches!(status, Status::Working | Status::WaitingForPermission | Status::Resuming)
+}
+
+fn effective_chief_rules(builtin: &PermissionRules, overrides: &PermissionRules) -> Vec<ChiefAccessRule> {
+    let mut rules = Vec::new();
+    for (kind, builtin_allow, builtin_deny, override_allow, override_deny) in [
+        ("path", &builtin.allow_paths, &builtin.deny_paths, &overrides.allow_paths, &overrides.deny_paths),
+        (
+            "command",
+            &builtin.allow_commands,
+            &builtin.deny_commands,
+            &overrides.allow_commands,
+            &overrides.deny_commands,
+        ),
+    ] {
+        for (action, patterns, source) in [
+            ("allow", builtin_allow, "built-in"),
+            ("deny", builtin_deny, "built-in"),
+            ("allow", override_allow, "orch.json"),
+            ("deny", override_deny, "orch.json"),
+        ] {
+            for pattern in patterns {
+                rules.push(ChiefAccessRule {
+                    kind: kind.to_owned(),
+                    action: action.to_owned(),
+                    pattern: pattern.clone(),
+                    source: source.to_owned(),
+                    shadowed: false,
+                });
+            }
+        }
+    }
+    let denied: Vec<(String, String)> = rules
+        .iter()
+        .filter(|rule| rule.action == "deny")
+        .map(|rule| (rule.kind.clone(), rule.pattern.clone()))
+        .collect();
+    for rule in &mut rules {
+        if rule.action == "allow" && denied.iter().any(|(kind, pattern)| kind == &rule.kind && pattern == &rule.pattern)
+        {
+            rule.shadowed = true;
+        }
+    }
+    rules
 }
 
 fn update_tool_server_policy(tool_server: &mut Option<ToolServer>, policy: ChiefPermissionPolicy) {

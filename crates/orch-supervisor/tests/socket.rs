@@ -9,9 +9,12 @@ use std::time::Duration;
 use orch_core::json::Json;
 use orch_core::jsonl::JsonlReader;
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
+use orch_supervisor::ChiefPermissionPolicy;
 use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
 use orch_supervisor::protocol::{agent_event_from_json, stream_view_from_json};
-use orch_supervisor::{SocketClient, SocketServer, StreamSpec, Supervisor, WorkspaceConfig};
+use orch_supervisor::{
+    PermissionRules, SocketClient, SocketServer, StreamSpec, Supervisor, SupervisorConfig, WorkspaceConfig,
+};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -458,5 +461,52 @@ fn shutdown_command_answers_then_stops_the_server_and_releases_the_socket() -> T
     assert!(!temp.path().exists(), "dropping the server releases the socket file");
     let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
     assert!(SocketClient::connect(server.path()).is_ok(), "a new server can bind the released path");
+    Ok(())
+}
+
+#[test]
+fn chief_access_round_trips_over_the_socket_with_builtin_and_config_sources() -> TestResult {
+    let temp = TempSocket::new("access")?;
+    let chief = key("chief")?;
+    let builtin = PermissionRules {
+        allow_paths: vec!["*".to_owned()],
+        deny_paths: vec!["**/.ssh/**".to_owned()],
+        allow_commands: vec!["*".to_owned()],
+        deny_commands: vec!["sudo *".to_owned()],
+    };
+    let overrides = PermissionRules {
+        allow_paths: vec!["/var/tmp/*".to_owned()],
+        deny_paths: vec!["**/secret/**".to_owned()],
+        allow_commands: vec!["cargo *".to_owned(), "sudo *".to_owned()],
+        deny_commands: vec!["sudo *".to_owned()],
+    };
+    let supervisor = Arc::new(Supervisor::with_config(SupervisorConfig {
+        chief: Some(chief.clone()),
+        chief_permission_policy: ChiefPermissionPolicy::Auto,
+        chief_permission_rules: vec!["never read .env".to_owned()],
+        chief_permissions: overrides.clone(),
+        config_path: Some(PathBuf::from("/tmp/orch.json")),
+        ..SupervisorConfig::default()
+    })?);
+    let (backend, control) = FakeBackend::new();
+    control.set_chief_permission_rules(builtin.clone());
+    supervisor.register_backend("fake", Box::new(backend))?;
+    supervisor.add_stream(StreamSpec::new(chief.clone(), "/tmp/chief", "fake", model("m1")))?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut client = SocketClient::connect(server.path())?;
+    let access = client.chief_access().map_err(|error| std::io::Error::other(error.0))?;
+    assert_eq!(access.policy, "auto");
+    assert_eq!(access.chief.as_deref(), Some("chief"));
+    assert_eq!(access.rules, vec!["never read .env".to_owned()]);
+    assert_eq!(access.overrides, overrides);
+    assert_eq!(access.builtin, builtin);
+    assert_eq!(access.config_path.as_deref(), Some("/tmp/orch.json"));
+    assert!(access.effective.iter().any(|rule| {
+        rule.kind == "command"
+            && rule.action == "allow"
+            && rule.pattern == "sudo *"
+            && rule.source == "orch.json"
+            && rule.shadowed
+    }));
     Ok(())
 }

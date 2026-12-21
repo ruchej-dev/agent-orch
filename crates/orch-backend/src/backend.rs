@@ -69,6 +69,44 @@ impl PermissionRules {
     }
 }
 
+/// The built-in chief permission rules a backend installs before project overrides apply.
+///
+/// They are reported for inspection (`/access`) and used only for the chief stream: broad allows
+/// with critical deny patterns, plus project overrides from `orch.json` (deny wins on a collision).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChiefPermissionDefaults {
+    /// Path patterns the chief may read, write, edit or reach.
+    pub allow_paths: Vec<String>,
+    /// Path patterns the chief must not touch.
+    pub deny_paths: Vec<String>,
+    /// Command patterns the chief may run.
+    pub allow_commands: Vec<String>,
+    /// Command patterns the chief must not run.
+    pub deny_commands: Vec<String>,
+}
+
+impl From<PermissionRules> for ChiefPermissionDefaults {
+    fn from(rules: PermissionRules) -> Self {
+        Self {
+            allow_paths: rules.allow_paths,
+            deny_paths: rules.deny_paths,
+            allow_commands: rules.allow_commands,
+            deny_commands: rules.deny_commands,
+        }
+    }
+}
+
+impl From<ChiefPermissionDefaults> for PermissionRules {
+    fn from(defaults: ChiefPermissionDefaults) -> Self {
+        Self {
+            allow_paths: defaults.allow_paths,
+            deny_paths: defaults.deny_paths,
+            allow_commands: defaults.allow_commands,
+            deny_commands: defaults.deny_commands,
+        }
+    }
+}
+
 /// What a backend needs to launch one stream's agent session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -210,6 +248,13 @@ pub trait AgentBackend: Send {
     /// Whether this backend can resume a session from the reference stored in a stream snapshot.
     fn supports_resume(&self) -> bool {
         false
+    }
+    /// The built-in chief permission rules this backend installs before `orch.json` overrides.
+    ///
+    /// The default is empty; a backend that grants the chief a default policy reports it here so
+    /// clients can show the effective rules and their sources.
+    fn chief_permission_defaults(&self) -> ChiefPermissionDefaults {
+        ChiefPermissionDefaults::default()
     }
     /// Starts one session for `spec`; events emitted through `events` belong to that stream.
     fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError>;

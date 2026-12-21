@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use orch_core::json::Json;
 use orch_core::jsonl::JsonlReader;
 
+use crate::protocol::chief_access_from_json;
+use crate::supervisor::ChiefAccess;
+
 /// The client could not reach or understand the supervisor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientError(pub String);
@@ -85,6 +88,12 @@ impl SocketClient {
                 _ => {}
             }
         }
+    }
+
+    /// Fetches the chief's effective access policy, rules and permission overrides.
+    pub fn chief_access(&mut self) -> Result<ChiefAccess, ClientError> {
+        let result = self.request(Json::object(vec![("command", Json::string("chief_access"))]))?;
+        chief_access_from_json(&result).map_err(|error| ClientError::new(error.0))
     }
 
     /// Subscribes this connection to pushed supervisor events.

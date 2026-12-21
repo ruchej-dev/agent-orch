@@ -17,7 +17,8 @@ use std::time::Duration;
 
 use orch_backend::PermissionRules;
 use orch_backend::{
-    AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog, TOOL_SERVER_NAME, ToolServer,
+    AgentBackend, AgentSession, BackendError, ChiefPermissionDefaults, EventSink, LaunchSpec, ModelCatalog,
+    TOOL_SERVER_NAME, ToolServer,
 };
 use orch_core::json::Json;
 use orch_core::{
@@ -86,6 +87,17 @@ impl AgentBackend for PiRpc {
 
     fn supports_resume(&self) -> bool {
         true
+    }
+
+    fn chief_permission_defaults(&self) -> ChiefPermissionDefaults {
+        let mut allow_paths = vec!["*".to_owned()];
+        allow_paths.extend(CHIEF_ALLOW_PATH_EXCEPTIONS.iter().map(|pattern| (*pattern).to_owned()));
+        ChiefPermissionDefaults {
+            allow_paths,
+            deny_paths: CHIEF_DENY_PATHS.iter().map(|pattern| (*pattern).to_owned()).collect(),
+            allow_commands: vec!["*".to_owned()],
+            deny_commands: CHIEF_DENY_COMMANDS.iter().map(|pattern| (*pattern).to_owned()).collect(),
+        }
     }
 
     fn available_models(&self, workdir: &Path) -> Result<ModelCatalog, BackendError> {
@@ -1855,6 +1867,18 @@ mod tests {
         assert!(error.contains("not valid JSON"), "malformed config is refused: {error}");
         assert_eq!(std::fs::read_to_string(&broken).unwrap_or_default(), "not json", "malformed config is untouched");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chief_permission_defaults_report_the_built_in_allow_and_deny_rules() {
+        let defaults = PiRpc::new().chief_permission_defaults();
+        assert!(defaults.allow_paths.iter().any(|pattern| pattern == "*"));
+        assert!(defaults.allow_paths.iter().any(|pattern| pattern == "**/.env.example"));
+        assert!(defaults.deny_paths.iter().any(|pattern| pattern == "**/.ssh/**"));
+        assert!(defaults.deny_paths.iter().any(|pattern| pattern == "**/.env.*"));
+        assert!(defaults.allow_commands.iter().any(|pattern| pattern == "*"));
+        assert!(defaults.deny_commands.iter().any(|pattern| pattern == "sudo *"));
+        assert!(defaults.deny_commands.iter().any(|pattern| pattern == "git reset --hard*"));
     }
 
     #[test]

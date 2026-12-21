@@ -21,8 +21,8 @@ use orch_core::jsonl::JsonlReader;
 use orch_core::{ModelChoice, StreamKey};
 
 use crate::protocol::{
-    error_response, logged_event_to_json, model_catalog_to_json, model_to_json, ok_response, open_permission_to_json,
-    permission_answer_from_json, stream_view_to_json, supervisor_event_to_json,
+    chief_access_to_json, error_response, logged_event_to_json, model_catalog_to_json, model_to_json, ok_response,
+    open_permission_to_json, permission_answer_from_json, stream_view_to_json, supervisor_event_to_json,
 };
 use crate::supervisor::{SendCommand, SendOutcome, Supervisor, SupervisorEvent};
 
@@ -299,6 +299,10 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             let permissions = supervisor.open_permissions().map_err(|error| error.0)?;
             let items = permissions.iter().map(open_permission_to_json).collect();
             Ok(Dispatch::Reply(Json::object(vec![("permissions", Json::array(items))])))
+        }
+        "chief_access" => {
+            let access = supervisor.chief_access().map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(chief_access_to_json(&access)))
         }
         "subscribe" => {
             if *subscribed {

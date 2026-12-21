@@ -2,10 +2,12 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use orch_core::json::Json;
+
 use orch_core::{
     AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, REASONING_BUFFER_CHAR_LIMIT, Status,
     StreamKey,
 };
+use orch_supervisor::PermissionRules;
 use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
 use orch_supervisor::{
     ModelCatalog, SendCommand, SendOutcome, StreamSpec, StreamView, Supervisor, SupervisorConfig, SupervisorError,
@@ -1033,5 +1035,61 @@ fn reasoning_is_bounded_ephemeral_and_marked_finished_at_turn_end() -> TestResul
     assert_eq!(reset.reasoning, None, "a new session clears reasoning");
     assert!(!reset.reasoning_finished);
     let _ = std::fs::remove_dir_all(&state_dir);
+    Ok(())
+}
+
+#[test]
+fn chief_access_reports_policy_rules_overrides_builtin_rules_and_shadowed_allows() -> TestResult {
+    let chief = key("chief")?;
+    let builtin = PermissionRules {
+        allow_paths: vec!["*".to_owned(), "**/.env.example".to_owned()],
+        deny_paths: vec!["**/.ssh/**".to_owned()],
+        allow_commands: vec!["*".to_owned()],
+        deny_commands: vec!["sudo *".to_owned()],
+    };
+    let overrides = PermissionRules {
+        allow_paths: vec!["/var/tmp/*".to_owned(), "**/.ssh/**".to_owned()],
+        deny_paths: vec!["**/custom-secret/**".to_owned()],
+        allow_commands: vec!["cargo *".to_owned(), "sudo *".to_owned()],
+        deny_commands: vec!["curl *".to_owned()],
+    };
+    let config = SupervisorConfig {
+        chief: Some(chief.clone()),
+        chief_permission_policy: orch_supervisor::ChiefPermissionPolicy::Auto,
+        chief_permission_rules: vec!["never touch ~/.ssh".to_owned()],
+        chief_permissions: overrides.clone(),
+        config_path: Some(std::path::PathBuf::from("/tmp/orch.json")),
+        ..SupervisorConfig::default()
+    };
+    let (supervisor, control) = setup(config)?;
+    control.set_chief_permission_rules(builtin.clone());
+    supervisor.add_stream(spec("chief", "/tmp/chief", "m1")?)?;
+    let access = supervisor.chief_access()?;
+    assert_eq!(access.chief.as_deref(), Some("chief"));
+    assert_eq!(access.policy, "auto");
+    assert_eq!(access.rules, vec!["never touch ~/.ssh".to_owned()]);
+    assert_eq!(access.overrides, overrides);
+    assert_eq!(access.builtin, builtin);
+    assert_eq!(access.config_path.as_deref(), Some("/tmp/orch.json"));
+    let rule = |kind: &str, action: &str, pattern: &str, source: &str| -> Option<bool> {
+        access
+            .effective
+            .iter()
+            .find(|rule| rule.kind == kind && rule.action == action && rule.pattern == pattern && rule.source == source)
+            .map(|rule| rule.shadowed)
+    };
+    assert_eq!(rule("path", "allow", "*", "built-in"), Some(false));
+    assert_eq!(rule("path", "deny", "**/.ssh/**", "built-in"), Some(false));
+    assert_eq!(rule("path", "allow", "**/.ssh/**", "orch.json"), Some(true), "a deny shadows the same-pattern allow");
+    assert_eq!(rule("path", "allow", "/var/tmp/*", "orch.json"), Some(false));
+    assert_eq!(rule("path", "deny", "**/custom-secret/**", "orch.json"), Some(false));
+    assert_eq!(rule("command", "allow", "*", "built-in"), Some(false));
+    assert_eq!(
+        rule("command", "allow", "sudo *", "orch.json"),
+        Some(true),
+        "a deny shadows the same-pattern command allow"
+    );
+    assert_eq!(rule("command", "deny", "curl *", "orch.json"), Some(false));
+    assert_eq!(rule("command", "allow", "cargo *", "orch.json"), Some(false));
     Ok(())
 }

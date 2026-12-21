@@ -25,10 +25,10 @@ use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_ra
 use orch_core::json::Json;
 use orch_core::{AgentEvent, ModelChoice, ResourceUsage, Status, StreamKey, UsageSummary};
 use orch_supervisor::protocol::{
-    logged_event_from_json, model_catalog_from_json, model_from_json, open_permission_from_json,
-    resource_usage_from_json, stream_view_from_json,
+    chief_access_from_json, logged_event_from_json, model_catalog_from_json, model_from_json,
+    open_permission_from_json, resource_usage_from_json, stream_view_from_json,
 };
-use orch_supervisor::{LoggedEvent, OpenPermission, SocketClient, StreamView};
+use orch_supervisor::{ChiefAccess, LoggedEvent, OpenPermission, SocketClient, StreamView};
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -93,6 +93,11 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
         name: "reasoning",
         args: "",
         description: "Open the live model reasoning overlay for the selected stream",
+    },
+    SlashCommand {
+        name: "access",
+        args: "",
+        description: "Show the chief effective access policy and permission rules",
     },
     SlashCommand { name: "new", args: "", description: "Start a fresh session for the selected stream" },
     SlashCommand { name: "abort", args: "", description: "Abort the selected stream's running turn" },
@@ -833,6 +838,7 @@ pub enum RequestTag {
     SetModel,
     SetThinkingLevel { key: StreamKey, level: String },
     Reload,
+    ChiefAccess,
     Answer { stream: StreamKey, request_id: String },
 }
 
@@ -903,6 +909,10 @@ pub struct TuiApp {
     reasoning_overlay: bool,
     reasoning_scroll: usize,
     reasoning_scroll_limit: Cell<usize>,
+    access_overlay: bool,
+    access_scroll: usize,
+    access_scroll_limit: Cell<usize>,
+    access: Option<ChiefAccess>,
 }
 
 impl TuiApp {
@@ -965,6 +975,10 @@ impl TuiApp {
             reasoning_overlay: false,
             reasoning_scroll: 0,
             reasoning_scroll_limit: Cell::new(0),
+            access_overlay: false,
+            access_scroll: 0,
+            access_scroll_limit: Cell::new(0),
+            access: None,
         }
     }
 
@@ -1540,6 +1554,15 @@ impl TuiApp {
                 self.mode = Mode::Normal;
                 self.last_error = None;
             }
+            RequestTag::ChiefAccess => match chief_access_from_json(&result) {
+                Ok(access) => {
+                    self.access = Some(access);
+                    self.last_error = None;
+                }
+                Err(error) => {
+                    self.last_error = Some(error.0);
+                }
+            },
             RequestTag::Answer { stream, request_id } => {
                 self.remove_permission(&stream, &request_id);
                 self.last_error = None;
@@ -1606,6 +1629,9 @@ impl TuiApp {
         }
         if self.reasoning_overlay {
             return self.handle_reasoning_key(normalize_shortcut_key(key));
+        }
+        if self.access_overlay {
+            return self.handle_access_key(normalize_shortcut_key(key));
         }
         if self.confirm_permission_answer.is_some() {
             return self.handle_permission_confirm(normalize_shortcut_key(key));
@@ -1686,6 +1712,39 @@ impl TuiApp {
             }
             KeyCode::Char('g') => self.reasoning_scroll = 0,
             KeyCode::Char('G') => self.reasoning_scroll = limit,
+            _ => {}
+        }
+        None
+    }
+
+    fn handle_access_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let limit = self.access_scroll_limit.get();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
+                self.access_overlay = false;
+                self.access_scroll = 0;
+            }
+            KeyCode::PageDown => {
+                self.access_scroll = self.access_scroll.saturating_add(10).min(limit);
+            }
+            KeyCode::PageUp => {
+                self.access_scroll = self.access_scroll.saturating_sub(10);
+            }
+            KeyCode::Char('d') if ctrl => {
+                self.access_scroll = self.access_scroll.saturating_add(10).min(limit);
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.access_scroll = self.access_scroll.saturating_sub(10);
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.access_scroll = self.access_scroll.saturating_add(1).min(limit);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.access_scroll = self.access_scroll.saturating_sub(1);
+            }
+            KeyCode::Char('g') => self.access_scroll = 0,
+            KeyCode::Char('G') => self.access_scroll = limit,
             _ => {}
         }
         None
@@ -1997,6 +2056,12 @@ impl TuiApp {
                     self.reasoning_overlay = true;
                     self.reasoning_scroll = 0;
                     return None;
+                }
+                "access" => {
+                    self.access_overlay = true;
+                    self.access_scroll = 0;
+                    let command = Json::object(vec![("command", Json::string("chief_access"))]);
+                    return Some(Action::Request { tag: RequestTag::ChiefAccess, command });
                 }
                 "new" => {
                     let _ = self.new_session_action();
@@ -3353,6 +3418,9 @@ impl TuiApp {
         if self.reasoning_overlay {
             self.render_reasoning_overlay(frame, area);
         }
+        if self.access_overlay {
+            self.render_access_overlay(frame, area);
+        }
         if self.help_overlay {
             self.render_help_overlay(frame, area);
         }
@@ -4089,6 +4157,137 @@ impl TuiApp {
         frame.render_widget(Paragraph::new(Text::from(shown)), inner);
     }
 
+    fn access_lines(&self, width: usize) -> Vec<Line<'static>> {
+        let label = Style::default().fg(self.palette.dim);
+        let heading = Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD);
+        let text = Style::default().fg(self.palette.text);
+        let mut raw: Vec<Line<'static>> = Vec::new();
+        let Some(access) = &self.access else {
+            raw.push(Line::styled(
+                "no chief access summary loaded yet — run /access to query the supervisor",
+                Style::default().fg(self.palette.dim),
+            ));
+            if let Some(error) = &self.last_error {
+                raw.push(Line::styled(format!("error: {error}"), Style::default().fg(self.palette.red)));
+            }
+            return raw.iter().flat_map(|line| wrap_styled_line(line, width)).collect();
+        };
+        let (mode_line, consequence) = match access.policy.as_str() {
+            "auto" => (
+                "auto",
+                "the chief may answer permission requests itself following its guidance rules and generic safety rules",
+            ),
+            _ => ("ask", "the chief may not answer permission requests itself; it notifies the owner instead"),
+        };
+        raw.push(Line::from(vec![
+            Span::styled("Policy: ", label),
+            Span::styled(mode_line.to_owned(), Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" — {consequence}"), text),
+        ]));
+        raw.push(Line::from(vec![
+            Span::styled("Chief stream: ", label),
+            Span::styled(
+                access.chief.clone().unwrap_or_else(|| "(none configured)".to_owned()),
+                Style::default().fg(self.palette.green),
+            ),
+        ]));
+        raw.push(Line::from(vec![
+            Span::styled("Config file: ", label),
+            Span::styled(
+                access.config_path.clone().unwrap_or_else(|| "(no config file configured)".to_owned()),
+                Style::default().fg(self.palette.model),
+            ),
+        ]));
+        raw.push(Line::raw(""));
+        if access.rules.is_empty() {
+            raw.push(Line::styled("Guidance rules (chief.permission_rules): none", label));
+        } else {
+            raw.push(Line::styled("Guidance rules (chief.permission_rules)", heading));
+            for rule in &access.rules {
+                raw.push(Line::styled(format!("  - {rule}"), text));
+            }
+        }
+        raw.push(Line::raw(""));
+        raw.push(Line::styled("Effective permission rules", heading));
+        for (kind, title) in [("path", "Paths"), ("command", "Commands")] {
+            raw.push(Line::styled(
+                format!("{title}:"),
+                Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD),
+            ));
+            let mut any = false;
+            for action in ["allow", "deny"] {
+                let rules: Vec<_> =
+                    access.effective.iter().filter(|rule| rule.kind == kind && rule.action == action).collect();
+                if rules.is_empty() {
+                    continue;
+                }
+                any = true;
+                let action_style = if action == "allow" {
+                    Style::default().fg(self.palette.green).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD)
+                };
+                raw.push(Line::styled(format!("  {action}:"), action_style));
+                for rule in rules {
+                    let source_style = if rule.source == "orch.json" {
+                        Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(self.palette.dim)
+                    };
+                    let pattern_style = if action == "allow" && !rule.shadowed {
+                        Style::default().fg(self.palette.text)
+                    } else if rule.shadowed {
+                        Style::default().fg(self.palette.muted).add_modifier(Modifier::CROSSED_OUT)
+                    } else {
+                        Style::default().fg(self.palette.text)
+                    };
+                    let mut spans = vec![
+                        Span::styled(format!("    [{}] ", rule.source), source_style),
+                        Span::styled(rule.pattern.clone(), pattern_style),
+                    ];
+                    if rule.shadowed {
+                        spans.push(Span::styled(
+                            "  (shadowed by deny)".to_owned(),
+                            Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD),
+                        ));
+                    }
+                    raw.push(Line::from(spans));
+                }
+            }
+            if !any {
+                raw.push(Line::styled("  (no rules)", label));
+            }
+        }
+        raw.push(Line::raw(""));
+        raw.push(Line::styled(
+            "Overrides from orch.json and built-in backend defaults are merged; deny wins on the same pattern.",
+            Style::default().fg(self.palette.muted),
+        ));
+        raw.iter().flat_map(|line| wrap_styled_line(line, width)).collect()
+    }
+
+    fn render_access_overlay(&self, frame: &mut Frame, area: Rect) {
+        frame.render_widget(Clear, area);
+        let policy = self.access.as_ref().map(|access| access.policy.as_str()).unwrap_or("?");
+        let title = format!(" Chief access — policy {policy} · j/k/PgUp/PgDn scroll · Esc/q closes ");
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD))
+            .title(Line::styled(title, Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD)));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let lines = self.access_lines(usize::from(inner.width).max(1));
+        let visible = usize::from(inner.height).max(1);
+        let max_scroll = lines.len().saturating_sub(visible);
+        self.access_scroll_limit.set(max_scroll);
+        let scroll = self.access_scroll.min(max_scroll);
+        let shown: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(visible).collect();
+        frame.render_widget(Paragraph::new(Text::from(shown)), inner);
+    }
+
     fn help_lines(&self) -> Vec<Line<'static>> {
         let heading = |text: &str| {
             Line::styled(text.to_owned(), Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD))
@@ -4156,6 +4355,7 @@ impl TuiApp {
             entry("/model [provider/model]", "open the model picker or switch the stream model"),
             entry("/thinking [level]", "open the thinking-level picker or set the level"),
             entry("/reasoning", "open the live model reasoning overlay like v"),
+            entry("/access", "show the chief effective access policy and permission rules"),
             entry("/zoom", "toggle zoom like Z"),
             entry("/new, /abort, /wake, /sleep", "new session, abort turn, start or stop stream"),
             entry("/select, /refresh, /supervisor", "select/copy mode, refresh, Supervisor panel"),
@@ -8388,6 +8588,136 @@ mod tests {
         let _ = press(&mut app, KeyCode::Char('v'));
         let empty = snapshot(&app, 100, 24)?;
         assert!(empty.contains("no model reasoning captured"), "empty overlay is explicit: {empty}");
+        Ok(())
+    }
+
+    #[test]
+    fn access_overlay_renders_policy_consequence_rules_sources_shadows_and_config_path()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use orch_supervisor::protocol::chief_access_to_json;
+        use orch_supervisor::{ChiefAccess, ChiefAccessRule, PermissionRules};
+
+        let mut app = TuiApp::new();
+        app.streams = vec![tui_stream_view("chief")?];
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/access");
+        let action = press(&mut app, KeyCode::Enter).ok_or("/access queries the supervisor")?;
+        match action {
+            Action::Request { tag: RequestTag::ChiefAccess, command } => {
+                assert_eq!(command.get("command").and_then(Json::as_str), Some("chief_access"));
+            }
+            other => return Err(format!("expected chief_access request, got {other:?}").into()),
+        }
+        assert!(app.access_overlay, "/access opens the overlay");
+        let loading = snapshot(&app, 100, 24)?;
+        assert!(
+            loading.contains("Chief access") && loading.contains("no chief access summary"),
+            "loading state: {loading}"
+        );
+
+        let access = ChiefAccess {
+            chief: Some("chief".to_owned()),
+            policy: "ask".to_owned(),
+            rules: vec!["never touch ~/.ssh".to_owned()],
+            overrides: PermissionRules {
+                allow_paths: vec!["/var/tmp/*".to_owned(), "**/.ssh/**".to_owned()],
+                deny_paths: vec!["**/custom/**".to_owned()],
+                allow_commands: vec!["sudo *".to_owned()],
+                deny_commands: vec!["sudo *".to_owned()],
+            },
+            builtin: PermissionRules {
+                allow_paths: vec!["*".to_owned()],
+                deny_paths: vec!["**/.ssh/**".to_owned()],
+                allow_commands: vec!["*".to_owned()],
+                deny_commands: vec!["git reset --hard*".to_owned()],
+            },
+            effective: vec![
+                ChiefAccessRule {
+                    kind: "path".to_owned(),
+                    action: "allow".to_owned(),
+                    pattern: "*".to_owned(),
+                    source: "built-in".to_owned(),
+                    shadowed: false,
+                },
+                ChiefAccessRule {
+                    kind: "path".to_owned(),
+                    action: "allow".to_owned(),
+                    pattern: "**/.ssh/**".to_owned(),
+                    source: "orch.json".to_owned(),
+                    shadowed: true,
+                },
+                ChiefAccessRule {
+                    kind: "path".to_owned(),
+                    action: "deny".to_owned(),
+                    pattern: "**/.ssh/**".to_owned(),
+                    source: "built-in".to_owned(),
+                    shadowed: false,
+                },
+                ChiefAccessRule {
+                    kind: "path".to_owned(),
+                    action: "deny".to_owned(),
+                    pattern: "**/custom/**".to_owned(),
+                    source: "orch.json".to_owned(),
+                    shadowed: false,
+                },
+                ChiefAccessRule {
+                    kind: "command".to_owned(),
+                    action: "allow".to_owned(),
+                    pattern: "*".to_owned(),
+                    source: "built-in".to_owned(),
+                    shadowed: false,
+                },
+                ChiefAccessRule {
+                    kind: "command".to_owned(),
+                    action: "allow".to_owned(),
+                    pattern: "sudo *".to_owned(),
+                    source: "orch.json".to_owned(),
+                    shadowed: true,
+                },
+                ChiefAccessRule {
+                    kind: "command".to_owned(),
+                    action: "deny".to_owned(),
+                    pattern: "sudo *".to_owned(),
+                    source: "orch.json".to_owned(),
+                    shadowed: false,
+                },
+                ChiefAccessRule {
+                    kind: "command".to_owned(),
+                    action: "deny".to_owned(),
+                    pattern: "git reset --hard*".to_owned(),
+                    source: "built-in".to_owned(),
+                    shadowed: false,
+                },
+            ],
+            config_path: Some("/work/orch.json".to_owned()),
+        };
+        app.apply_response(RequestTag::ChiefAccess, Ok(chief_access_to_json(&access)));
+        let shown = snapshot(&app, 100, 30)?;
+        assert!(shown.contains("Chief access — policy ask"), "overlay names the mode: {shown}");
+        assert!(
+            shown.contains("Policy: ask") && shown.contains("may not answer permission requests itself"),
+            "one-line consequence: {shown}"
+        );
+        assert!(
+            shown.contains("Chief stream: chief") && shown.contains("Config file: /work/orch.json"),
+            "config source path: {shown}"
+        );
+        assert!(
+            shown.contains("Guidance rules") && shown.contains("never touch ~/.ssh"),
+            "guidance rules render: {shown}"
+        );
+        assert!(shown.contains("Paths:") && shown.contains("Commands:"), "paths and commands are grouped: {shown}");
+        assert!(shown.contains("[built-in]") && shown.contains("[orch.json]"), "source badges render: {shown}");
+        assert!(shown.contains("(shadowed by deny)"), "shadowed allows are marked: {shown}");
+        assert!(shown.contains("**/custom/**") && shown.contains("sudo *"), "allow and deny patterns render: {shown}");
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(!app.access_overlay, "Esc closes the access overlay");
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.clear();
+        app.input.insert_text("/access");
+        let _ = press(&mut app, KeyCode::Enter);
+        let _ = press(&mut app, KeyCode::Char('q'));
+        assert!(!app.access_overlay, "q closes the access overlay without quitting");
         Ok(())
     }
 
