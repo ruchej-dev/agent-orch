@@ -266,7 +266,11 @@ field.
 
 - `orch tui` uses an explicit truecolor RGB palette by default; pass `--system-colors` to follow the
   terminal theme's own ANSI colors instead. Pass `--notify` to ring the terminal bell when a stream
-  starts waiting for permission or crashes.
+  starts waiting for permission or crashes. If no supervisor answers on the socket, `orch tui`
+  launches `orch serve --socket <path>` as a detached background process (stdin closed, output
+  appended to `serve.log` beside the socket) and waits for it; an existing supervisor is attached
+  to and never owned or killed, so killing or restarting the TUI leaves the supervisor and its
+  streams alive and the next TUI reconnects to them.
 - `Tab` — cycle focus: streams / log / permissions; `h` / `l` move to the previous / next pane.
   The focused pane has a bright yellow bold border and a `* ` title marker (`* Streams`,
   `* Stream ... — transcript`, `* Permissions (N)`)
@@ -335,6 +339,11 @@ field.
   waiting (the options stay pinned below); otherwise scroll the log
 - `s` — toggle select/copy mode: releases terminal mouse capture so dragging over the log selects
   text and your terminal's copy shortcut works; press `s` again to restore image-path clicks
+- `p` (or `/supervisor`) — open the Supervisor panel: connection state, socket path, owned PID or
+  `attached`, the tail of `serve.log`, and the actions `r` reload the config live, `R` restart the
+  supervisor (asks for `y`/`Enter` confirmation and warns that active turns are interrupted; the
+  old supervisor shuts down over the socket, a new detached one starts and the console reconnects),
+  and `p`/`Esc` close the panel
 - `r` — refresh, `q` — quit
 - Letter shortcuts (`j`/`k`, `h`/`l`, `gg`/`G`, `J`/`K`, `y`/`Y`, `/`, `Ctrl+N`/`Ctrl+P`, `i`, `m`, `t`,
   `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers and the picker/confirmation keys) accept

@@ -21,6 +21,7 @@ mod tui;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -171,11 +172,14 @@ fn run_serve(args: &[String]) -> Result<(), String> {
     }
     let views = supervisor.list_streams().map_err(|error| error.0)?;
     let server = SocketServer::start(&socket_path, Arc::clone(&supervisor)).map_err(|error| error.0)?;
+    let shutdown = server.shutdown_handle();
     eprintln!("orch: serving {} stream(s) on {}", views.len(), server.path().display());
     spawn_lifecycle_logger(lifecycle);
-    loop {
-        std::thread::park();
+    while !shutdown.load(Ordering::Relaxed) {
+        std::thread::park_timeout(std::time::Duration::from_millis(100));
     }
+    drop(server);
+    Ok(())
 }
 
 fn run_status(args: &[String]) -> Result<(), String> {

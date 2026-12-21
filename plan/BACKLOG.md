@@ -20,6 +20,27 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **B29** Control and auto-start the supervisor from the TUI
+  Why: TUI cannot start or restart the supervisor, so the owner needs a second terminal to run
+   orch serve and must kill/relaunch it by hand; the supervisor must stay alive across TUI exit
+   and the next TUI must attach to it.
+  Shape: When the socket is absent, orch tui launches orch serve as a detached background
+   process (current executable, --socket, stdin null, output to .orch/serve.log, separate
+   process group) and waits for the socket; when a supervisor already serves the socket TUI
+   simply attaches and never owns or kills it on exit. Add a socket shutdown command that
+   answers and then stops the server/supervisor cleanly so a restart releases the socket. Add a
+   supervisor overlay/panel in the TUI with connection state, socket path, PID when owned, log
+   tail, reload and restart actions; restart asks confirmation and warns active turns interrupt
+   before shutting down, respawning detached and reconnecting. Keep it usable over SSH/tmux, no
+   embedded PTY. Tests cover shutdown protocol, detached launch, reattach, panel rendering and
+   restart confirmation.
+  Done: orch tui starts a detached supervisor when the socket is absent and attaches to an
+   already-running one; killing or restarting the TUI leaves the supervisor alive and the next
+   TUI reconnects to the same streams; a confirmed TUI restart cleanly shuts down, respawns and
+   reconnects; the panel shows status and log tail with reload/restart; tests and
+   docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,app/src/main.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/supervisor.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
 ## Bugs
 
 ## Next
@@ -126,26 +147,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    attention/unread badges, Enter collapses and expands a group with sensible selection and
    attention-jump behavior, tests and docs/CHANGELOG cover it.
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-- `[ ]` **B29** Control and auto-start the supervisor from the TUI
-  Why: TUI cannot start or restart the supervisor, so the owner needs a second terminal to run
-   orch serve and must kill/relaunch it by hand; the supervisor must stay alive across TUI exit
-   and the next TUI must attach to it.
-  Shape: When the socket is absent, orch tui launches orch serve as a detached background
-   process (current executable, --socket, stdin null, output to .orch/serve.log, separate
-   process group) and waits for the socket; when a supervisor already serves the socket TUI
-   simply attaches and never owns or kills it on exit. Add a socket shutdown command that
-   answers and then stops the server/supervisor cleanly so a restart releases the socket. Add a
-   supervisor overlay/panel in the TUI with connection state, socket path, PID when owned, log
-   tail, reload and restart actions; restart asks confirmation and warns active turns interrupt
-   before shutting down, respawning detached and reconnecting. Keep it usable over SSH/tmux, no
-   embedded PTY. Tests cover shutdown protocol, detached launch, reattach, panel rendering and
-   restart confirmation.
-  Done: orch tui starts a detached supervisor when the socket is absent and attaches to an
-   already-running one; killing or restarting the TUI leaves the supervisor alive and the next
-   TUI reconnects to the same streams; a confirmed TUI restart cleanly shuts down, respawns and
-   reconnects; the panel shows status and log tail with reload/restart; tests and
-   docs/CHANGELOG cover it.
-  `files: app/src/tui.rs,app/src/main.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/supervisor.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
 - `[x]` **B25** Keep the transcript reading position and collapse long tool output

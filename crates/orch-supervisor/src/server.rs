@@ -80,6 +80,11 @@ impl SocketServer {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// A flag the serve loop can watch; a `shutdown` request sets it after replying.
+    pub fn shutdown_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shutdown)
+    }
 }
 
 impl Drop for SocketServer {
@@ -131,9 +136,10 @@ fn accept_loop(listener: UnixListener, supervisor: Arc<Supervisor>, shutdown: Ar
             Ok((stream, _address)) => {
                 let _ = stream.set_nonblocking(false);
                 let client_supervisor = Arc::clone(&supervisor);
+                let client_shutdown = Arc::clone(&shutdown);
                 let _ = std::thread::Builder::new()
                     .name("orch-socket-client".to_owned())
-                    .spawn(move || handle_connection(stream, client_supervisor));
+                    .spawn(move || handle_connection(stream, client_supervisor, client_shutdown));
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(10));
@@ -144,7 +150,7 @@ fn accept_loop(listener: UnixListener, supervisor: Arc<Supervisor>, shutdown: Ar
     }
 }
 
-fn handle_connection(stream: UnixStream, supervisor: Arc<Supervisor>) {
+fn handle_connection(stream: UnixStream, supervisor: Arc<Supervisor>, shutdown: Arc<AtomicBool>) {
     let Ok(read_stream) = stream.try_clone() else {
         return;
     };
@@ -155,7 +161,7 @@ fn handle_connection(stream: UnixStream, supervisor: Arc<Supervisor>) {
     loop {
         match reader.next_record() {
             Ok(Some(line)) => {
-                let (keep, subscription) = handle_line(&line, &supervisor, &writer, &mut subscribed);
+                let (keep, subscription) = handle_line(&line, &supervisor, &writer, &mut subscribed, &shutdown);
                 if let Some(receiver) = subscription {
                     let event_writer = Arc::clone(&writer);
                     let event_closed = Arc::clone(&closed);
@@ -208,6 +214,7 @@ fn handle_line(
     supervisor: &Supervisor,
     writer: &Arc<Mutex<UnixStream>>,
     subscribed: &mut bool,
+    shutdown: &AtomicBool,
 ) -> (bool, Option<Receiver<SupervisorEvent>>) {
     let request = match Json::parse(line) {
         Ok(request) => request,
@@ -233,6 +240,12 @@ fn handle_line(
         let keep = write_line(writer, &error_response(Some(id), "the request is missing a string `command`")).is_ok();
         return (keep, None);
     };
+    if command == "shutdown" {
+        let result = Json::object(vec![("shutdown", Json::Bool(true))]);
+        let _written = write_line(writer, &ok_response(Some(id), result)).is_ok();
+        shutdown.store(true, Ordering::Relaxed);
+        return (false, None);
+    }
     match dispatch(command, &request, supervisor, subscribed) {
         Ok(Dispatch::Reply(result)) => {
             let keep = write_line(writer, &ok_response(Some(id), result)).is_ok();

@@ -8,7 +8,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -93,6 +93,7 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "sleep", args: "", description: "Stop the selected stream's agent process" },
     SlashCommand { name: "select", args: "", description: "Toggle terminal select/copy mode" },
     SlashCommand { name: "refresh", args: "", description: "Reload streams, permissions and the selected log" },
+    SlashCommand { name: "supervisor", args: "", description: "Open the supervisor panel (start/reload/restart)" },
     SlashCommand { name: "help", args: "", description: "Show console and input keys" },
     SlashCommand { name: "quit", args: "", description: "Quit the console" },
 ];
@@ -814,6 +815,7 @@ pub enum RequestTag {
     NewSession(StreamKey),
     SetModel,
     SetThinkingLevel { key: StreamKey, level: String },
+    Reload,
     Answer { stream: StreamKey, request_id: String },
 }
 
@@ -822,6 +824,7 @@ pub enum RequestTag {
 pub enum Action {
     Request { tag: RequestTag, command: Json },
     Copy { text: String, stream: String, label: String },
+    RestartSupervisor,
     Quit,
 }
 
@@ -868,6 +871,11 @@ pub struct TuiApp {
     confirm_new_session: Option<StreamKey>,
     palette: Palette,
     image_hits: RefCell<Vec<(Rect, String)>>,
+    supervisor_socket: PathBuf,
+    supervisor_log: PathBuf,
+    supervisor_owned_pid: Option<u32>,
+    supervisor_panel: bool,
+    confirm_restart_supervisor: bool,
 }
 
 impl TuiApp {
@@ -915,6 +923,11 @@ impl TuiApp {
             confirm_new_session: None,
             palette: Palette::truecolor(),
             image_hits: RefCell::new(Vec::new()),
+            supervisor_socket: PathBuf::new(),
+            supervisor_log: PathBuf::new(),
+            supervisor_owned_pid: None,
+            supervisor_panel: false,
+            confirm_restart_supervisor: false,
         }
     }
 
@@ -1081,6 +1094,17 @@ impl TuiApp {
             Some(key) => key.to_string(),
             None => "no stream".to_owned(),
         }
+    }
+
+    fn reload_supervisor_action(&mut self) -> Option<Action> {
+        let command = Json::object(vec![("command", Json::string("reload"))]);
+        Some(Action::Request { tag: RequestTag::Reload, command })
+    }
+
+    fn set_supervisor_info(&mut self, socket: PathBuf, log: PathBuf, owned_pid: Option<u32>) {
+        self.supervisor_socket = socket;
+        self.supervisor_log = log;
+        self.supervisor_owned_pid = owned_pid;
     }
 
     fn remember_prompt(&mut self, text: &str) {
@@ -1468,6 +1492,19 @@ impl TuiApp {
                 self.remove_permission(&stream, &request_id);
                 self.last_error = None;
             }
+            RequestTag::Reload => {
+                let count = |field: &str| -> usize {
+                    result.get(field).and_then(Json::as_array).map(<[Json]>::len).unwrap_or(0)
+                };
+                self.notice = Some(format!(
+                    "config reloaded: {} added, {} updated, {} removed",
+                    count("added"),
+                    count("updated"),
+                    count("removed")
+                ));
+                self.refresh_needed = true;
+                self.last_error = None;
+            }
         }
     }
 
@@ -1484,6 +1521,9 @@ impl TuiApp {
 
     /// Handles one key press and returns the action the UI loop must execute, if any.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if self.confirm_restart_supervisor {
+            return self.handle_restart_confirm(normalize_shortcut_key(key));
+        }
         if let Some(stream) = self.confirm_new_session.clone() {
             return self.handle_new_session_confirm(normalize_shortcut_key(key), stream);
         }
@@ -1493,6 +1533,14 @@ impl TuiApp {
             Mode::ModelPicker => self.handle_picker_key(normalize_shortcut_key(key)),
             Mode::ThinkingPicker => self.handle_thinking_picker_key(normalize_shortcut_key(key)),
             Mode::Normal => self.handle_normal_key(normalize_shortcut_key(key)),
+        }
+    }
+
+    fn handle_restart_confirm(&mut self, key: KeyEvent) -> Option<Action> {
+        self.confirm_restart_supervisor = false;
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => Some(Action::RestartSupervisor),
+            _ => None,
         }
     }
 
@@ -1795,9 +1843,13 @@ impl TuiApp {
                     self.refresh_needed = true;
                     return None;
                 }
+                "supervisor" => {
+                    self.supervisor_panel = true;
+                    return None;
+                }
                 "help" => {
                     self.notice = Some(
-                        "/model [provider/model] · /thinking [level] · /new · /abort · /wake · /sleep · /select · /refresh · /help · /quit · !command runs in the stream workdir and stays out of the agent context"
+                        "/model [provider/model] · /thinking [level] · /new · /abort · /wake · /sleep · /select · /refresh · /supervisor · /help · /quit · !command runs in the stream workdir and stays out of the agent context"
                             .to_owned(),
                     );
                     return None;
@@ -2212,6 +2264,20 @@ impl TuiApp {
         }
         let count_opt = self.take_count();
         let count = count_opt.unwrap_or(1).max(1);
+        if self.supervisor_panel {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('p') => {
+                    self.supervisor_panel = false;
+                    return None;
+                }
+                KeyCode::Char('r') => return self.reload_supervisor_action(),
+                KeyCode::Char('R') => {
+                    self.confirm_restart_supervisor = true;
+                    return None;
+                }
+                _ => {}
+            }
+        }
         match key.code {
             KeyCode::Char('q') => Some(Action::Quit),
             KeyCode::Esc => {
@@ -2307,6 +2373,10 @@ impl TuiApp {
             KeyCode::Char('n') => self.new_session_action(),
             KeyCode::Char('s') => {
                 self.select_mode = !self.select_mode;
+                None
+            }
+            KeyCode::Char('p') => {
+                self.supervisor_panel = true;
                 None
             }
             KeyCode::Char('r') => {
@@ -3030,6 +3100,12 @@ impl TuiApp {
             if let Some(key) = &self.confirm_new_session {
                 self.render_new_session_popup(frame, area, key);
             }
+            if self.supervisor_panel {
+                self.render_supervisor_panel(frame, area);
+            }
+        }
+        if self.confirm_restart_supervisor {
+            self.render_restart_supervisor_popup(frame, area);
         }
     }
 
@@ -3595,6 +3671,115 @@ impl TuiApp {
         let block = Block::default()
             .borders(Borders::ALL)
             .title("New session?")
+            .border_style(Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD));
+        frame.render_widget(Clear, popup);
+        let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }).block(block);
+        frame.render_widget(paragraph, popup);
+    }
+
+    fn render_supervisor_panel(&self, frame: &mut Frame, area: Rect) {
+        let width = area.width.saturating_sub(4).clamp(36, 96).min(area.width);
+        let height = area.height.saturating_sub(2).clamp(10, 24).min(area.height);
+        let popup = Rect {
+            x: area.x.saturating_add(area.width.saturating_sub(width) / 2),
+            y: area.y.saturating_add(area.height.saturating_sub(height) / 2),
+            width,
+            height,
+        };
+        frame.render_widget(Clear, popup);
+        let connection = if self.reconnect {
+            "unavailable / reconnecting".to_owned()
+        } else if let Some(error) = &self.last_error {
+            format!("error: {error}")
+        } else {
+            "connected".to_owned()
+        };
+        let ownership = match self.supervisor_owned_pid {
+            Some(pid) => format!("owned by this console (pid {pid})"),
+            None => "attached to an already running supervisor (pid unknown)".to_owned(),
+        };
+        let socket = if self.supervisor_socket.as_os_str().is_empty() {
+            "(unknown)".to_owned()
+        } else {
+            self.supervisor_socket.display().to_string()
+        };
+        let log_path = if self.supervisor_log.as_os_str().is_empty() {
+            "(unknown)".to_owned()
+        } else {
+            self.supervisor_log.display().to_string()
+        };
+        let tail = read_log_tail(&self.supervisor_log, 7, 32 * 1024);
+        let mut lines = vec![
+            Line::styled(
+                format!("Connection: {connection}"),
+                Style::default()
+                    .fg(if self.reconnect { self.palette.red } else { self.palette.green })
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Line::styled(format!("Socket: {socket}"), Style::default().fg(self.palette.text)),
+            Line::styled(format!("Supervisor: {ownership}"), Style::default().fg(self.palette.dim)),
+            Line::styled(format!("Log: {log_path}"), Style::default().fg(self.palette.dim)),
+            Line::raw(""),
+            Line::styled("Log tail:", Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD)),
+        ];
+        if tail.is_empty() {
+            lines.push(Line::styled("(no log lines yet)", Style::default().fg(self.palette.muted)));
+        } else {
+            for line in tail {
+                lines.push(Line::styled(truncate(&line, 110), Style::default().fg(self.palette.text)));
+            }
+        }
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(
+            "r reload config · R restart supervisor · p/Esc close",
+            Style::default().fg(self.palette.muted),
+        ));
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD))
+            .title(" Supervisor ");
+        let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }).block(block);
+        frame.render_widget(paragraph, popup);
+    }
+
+    fn render_restart_supervisor_popup(&self, frame: &mut Frame, area: Rect) {
+        let width = area.width.saturating_sub(4).clamp(20, 76).min(area.width);
+        let height = area.height.saturating_sub(2).clamp(6, 9).min(area.height);
+        let popup = Rect {
+            x: area.x.saturating_add(area.width.saturating_sub(width) / 2),
+            y: area.y.saturating_add(area.height.saturating_sub(height) / 2),
+            width,
+            height,
+        };
+        let running = self
+            .streams
+            .iter()
+            .filter(|view| matches!(view.status, Status::Working | Status::WaitingForPermission))
+            .count();
+        let lines = vec![
+            Line::styled(
+                "Restart the supervisor?",
+                Style::default().fg(self.palette.text).add_modifier(Modifier::BOLD),
+            ),
+            Line::styled(
+                if running > 0 {
+                    format!(
+                        "{running} active stream(s) will be interrupted; streams and logs restore after the restart."
+                    )
+                } else {
+                    "Streams and logs restore after the restart.".to_owned()
+                },
+                Style::default().fg(self.palette.yellow),
+            ),
+            Line::styled(
+                "A detached orch serve is started again and this console reconnects.",
+                Style::default().fg(self.palette.dim),
+            ),
+            Line::styled("y / Enter confirm · Esc cancel", Style::default().fg(self.palette.cyan)),
+        ];
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title("Restart supervisor")
             .border_style(Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD));
         frame.render_widget(Clear, popup);
         let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }).block(block);
@@ -4533,6 +4718,120 @@ fn copy_to_clipboard(text: &str) -> Result<String, String> {
     )
 }
 
+struct SupervisorLaunch {
+    pid: Option<u32>,
+    log: PathBuf,
+}
+
+fn supervisor_log_path(socket: &Path) -> PathBuf {
+    socket.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new(".")).join("serve.log")
+}
+
+fn read_log_tail(path: &Path, max_lines: usize, max_bytes: u64) -> Vec<String> {
+    if max_lines == 0 || path.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(metadata) = file.metadata() else {
+        return Vec::new();
+    };
+    let length = metadata.len();
+    let start = length.saturating_sub(max_bytes);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut text = String::new();
+    let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    let mut bytes = Vec::new();
+    if (&mut file).take(max_bytes).read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    if bytes.len() > limit {
+        bytes.truncate(limit);
+    }
+    text.push_str(&String::from_utf8_lossy(&bytes));
+    let mut lines: Vec<String> =
+        text.lines().map(str::trim_end).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+    if lines.len() > max_lines {
+        lines.drain(..lines.len().saturating_sub(max_lines));
+    }
+    lines
+}
+
+fn spawn_detached_process(program: &Path, args: &[String], log_path: &Path) -> Result<std::process::Child, String> {
+    if let Some(parent) = log_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create log directory `{}`: {error}", parent.display()))?;
+    }
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+        .map_err(|error| format!("cannot open supervisor log `{}`: {error}", log_path.display()))?;
+    let stderr =
+        log.try_clone().map_err(|error| format!("cannot open supervisor log `{}`: {error}", log_path.display()))?;
+    let mut command = std::process::Command::new(program);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(stderr));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    command.spawn().map_err(|error| format!("cannot start `{}`: {error}", program.display()))
+}
+
+fn start_detached_supervisor(socket: &Path) -> Result<SupervisorLaunch, String> {
+    let exe = std::env::current_exe().map_err(|error| format!("cannot locate the orch executable: {error}"))?;
+    let log = supervisor_log_path(socket);
+    let args = vec!["serve".to_owned(), "--socket".to_owned(), socket.to_string_lossy().into_owned()];
+    let mut child = spawn_detached_process(&exe, &args, &log)?;
+    let pid = child.id();
+    for _ in 0..120 {
+        if SocketClient::connect(socket).is_ok() {
+            let _ = std::thread::Builder::new().name("orch-supervisor-reaper".to_owned()).spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(SupervisorLaunch { pid: Some(pid), log });
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("supervisor exited before listening ({status}); see log `{}`", log.display()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::thread::Builder::new().name("orch-supervisor-reaper".to_owned()).spawn(move || {
+        let _ = child.wait();
+    });
+    Err(format!("supervisor did not listen on `{}` within 6 seconds; see log `{}`", socket.display(), log.display()))
+}
+
+fn ensure_supervisor_running(socket: &Path) -> Result<Option<SupervisorLaunch>, String> {
+    if SocketClient::connect(socket).is_ok() {
+        return Ok(None);
+    }
+    start_detached_supervisor(socket).map(Some)
+}
+
+fn restart_supervisor(socket: &Path) -> Result<SupervisorLaunch, String> {
+    let mut client = SocketClient::connect(socket).map_err(|error| error.0)?;
+    let _ = client.request(Json::object(vec![("command", Json::string("shutdown"))])).map_err(|error| error.0)?;
+    let stopped = (0..120).any(|_| {
+        if SocketClient::connect(socket).is_err() {
+            true
+        } else {
+            std::thread::sleep(Duration::from_millis(50));
+            false
+        }
+    });
+    if !stopped {
+        return Err(format!("the old supervisor did not release `{}` within 6 seconds", socket.display()));
+    }
+    start_detached_supervisor(socket)
+}
+
 enum NetMsg {
     Connected,
     Event(Json),
@@ -4550,6 +4849,10 @@ pub fn run(socket: PathBuf, system_colors: bool, notify: bool) -> Result<(), Str
 }
 
 fn run_inner(socket: PathBuf, system_colors: bool, notify: bool) -> Result<(), String> {
+    let launch = ensure_supervisor_running(&socket)?;
+    let supervisor_log =
+        launch.as_ref().map(|launch| launch.log.clone()).unwrap_or_else(|| supervisor_log_path(&socket));
+    let supervisor_pid = launch.and_then(|launch| launch.pid);
     enable_raw_mode().map_err(|error| format!("cannot put the terminal in raw mode: {error}"))?;
     let mut stdout = std::io::stdout();
     if let Err(error) =
@@ -4569,6 +4872,7 @@ fn run_inner(socket: PathBuf, system_colors: bool, notify: bool) -> Result<(), S
         .name("orch-tui-events".to_owned())
         .spawn(move || event_thread(thread_socket, thread_tx, thread_stop));
     let mut app = TuiApp::with_system_colors(system_colors).with_notify(notify);
+    app.set_supervisor_info(socket.clone(), supervisor_log, supervisor_pid);
     let mut client: Option<SocketClient> = None;
     let mut mouse_captured = true;
     refresh_from_supervisor(&mut app, &mut client, &socket);
@@ -4673,6 +4977,24 @@ fn dispatch_action(action: Action, app: &mut TuiApp, client: &mut Option<SocketC
                 Ok(method) => {
                     let chars = text.chars().count();
                     app.notice = Some(clipboard_notice(&stream, &label, chars, &method));
+                    app.last_error = None;
+                }
+                Err(error) => app.last_error = Some(error),
+            }
+            None
+        }
+        Action::RestartSupervisor => {
+            *client = None;
+            match restart_supervisor(socket) {
+                Ok(launch) => {
+                    app.supervisor_owned_pid = launch.pid;
+                    app.supervisor_log = launch.log;
+                    app.mark_connected();
+                    refresh_from_supervisor(app, client, socket);
+                    app.notice = Some(match launch.pid {
+                        Some(pid) => format!("supervisor restarted (pid {pid})"),
+                        None => "supervisor restarted".to_owned(),
+                    });
                     app.last_error = None;
                 }
                 Err(error) => app.last_error = Some(error),
@@ -7068,6 +7390,114 @@ mod tests {
             Some("/tmp/shot.png".to_owned()),
             "image hitbox stays aligned after collapsing"
         );
+        Ok(())
+    }
+    #[test]
+    fn supervisor_panel_shows_status_log_and_confirms_restart() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = TempDir::new("supervisor-panel")?;
+        let log_path = temp.path().join("serve.log");
+        let log_text = (1..=10).map(|line| format!("log line {line:02}\n")).collect::<String>();
+        std::fs::write(&log_path, log_text)?;
+        let socket = temp.path().join("orch.sock");
+        let mut app = TuiApp::new();
+        app.streams = vec![tui_stream_view("dev")?, tui_stream_view("qa")?];
+        app.streams[0].status = Status::Working;
+        app.set_supervisor_info(socket.clone(), log_path.clone(), Some(4321));
+
+        assert!(press(&mut app, KeyCode::Char('p')).is_none());
+        assert!(app.supervisor_panel, "p opens the supervisor panel");
+        let panel = snapshot(&app, 120, 30)?;
+        assert!(panel.contains("Supervisor"), "panel title is visible: {panel}");
+        assert!(panel.contains("Connection: connected"), "panel names the connection state: {panel}");
+        assert!(panel.contains(&socket.display().to_string()), "panel names the socket path: {panel}");
+        assert!(panel.contains("pid 4321"), "panel shows the owned PID: {panel}");
+        assert!(panel.contains(&log_path.display().to_string()), "panel names the log path: {panel}");
+        assert!(panel.contains("log line 09") && panel.contains("log line 10"), "panel shows the log tail: {panel}");
+        assert!(!panel.contains("log line 01"), "only the tail is shown: {panel}");
+        assert!(
+            panel.contains("r reload config") && panel.contains("R restart supervisor"),
+            "panel lists its actions: {panel}"
+        );
+
+        let action = press(&mut app, KeyCode::Char('r')).ok_or("r reloads the supervisor config")?;
+        match action {
+            Action::Request { tag: RequestTag::Reload, command } => {
+                assert_eq!(command.get("command").and_then(Json::as_str), Some("reload"));
+            }
+            other => return Err(format!("expected a reload request, got {other:?}").into()),
+        }
+        app.apply_response(
+            RequestTag::Reload,
+            Ok(Json::object(vec![
+                ("added", Json::array(vec![Json::string("new")])),
+                ("updated", Json::array(Vec::new())),
+                ("removed", Json::array(Vec::new())),
+            ])),
+        );
+        assert!(
+            app.notice.as_deref().is_some_and(|notice| notice.contains("1 added")),
+            "reload result is reported: {:?}",
+            app.notice
+        );
+
+        assert!(press(&mut app, KeyCode::Char('R')).is_none());
+        assert!(app.confirm_restart_supervisor);
+        let confirm = snapshot(&app, 120, 30)?;
+        assert!(confirm.contains("Restart the supervisor?"), "restart asks for confirmation: {confirm}");
+        assert!(
+            confirm.contains("active stream(s) will be interrupted"),
+            "confirmation warns that running turns are interrupted: {confirm}"
+        );
+        assert!(press(&mut app, KeyCode::Esc).is_none(), "Esc cancels a restart");
+        assert!(!app.confirm_restart_supervisor);
+        let _ = press(&mut app, KeyCode::Char('R'));
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y confirms restart")?;
+        assert!(matches!(action, Action::RestartSupervisor), "restart action is returned");
+
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(!app.supervisor_panel, "Esc closes the panel");
+
+        app.set_supervisor_info(socket, log_path, None);
+        let _ = press(&mut app, KeyCode::Char('p'));
+        let attached = snapshot(&app, 120, 30)?;
+        assert!(
+            attached.contains("attached to an already running supervisor"),
+            "an attached console says it does not own the supervisor: {attached}"
+        );
+
+        app.supervisor_panel = false;
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/supervisor");
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert!(app.supervisor_panel, "the /supervisor command opens the panel");
+        Ok(())
+    }
+
+    #[test]
+    fn detached_supervisor_launch_logs_and_attaches_without_spawning() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = TempDir::new("spawn")?;
+        let log = temp.path().join("serve.log");
+        let mut child = spawn_detached_process(
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), "echo launched-from-child".to_owned()],
+            &log,
+        )?;
+        assert!(child.id() > 0, "the detached child has a pid");
+        let status = child.wait()?;
+        assert!(status.success(), "the detached child ran");
+        let text = std::fs::read_to_string(&log)?;
+        assert!(text.contains("launched-from-child"), "stdout goes to the supervisor log: {text}");
+
+        let tail = read_log_tail(&log, 4, 1024);
+        assert_eq!(tail, vec!["launched-from-child".to_owned()]);
+        std::fs::write(&log, "one\ntwo\nthree\nfour\nfive\n")?;
+        assert_eq!(read_log_tail(&log, 2, 1024), vec!["four".to_owned(), "five".to_owned()]);
+        assert_eq!(supervisor_log_path(&temp.path().join(".orch/orch.sock")), temp.path().join(".orch/serve.log"));
+
+        let supervisor = Arc::new(Supervisor::new()?);
+        let server = SocketServer::start(temp.path().join("orch.sock"), supervisor)?;
+        let attached = ensure_supervisor_running(server.path())?;
+        assert!(attached.is_none(), "an existing supervisor is attached to, not spawned twice");
         Ok(())
     }
 }

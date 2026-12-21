@@ -7,6 +7,11 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- `orch tui` auto-starts a detached `orch serve` when the socket is absent and attaches to an
+  existing one, so killing or restarting the TUI leaves the supervisor alive and the next TUI
+  reconnects; a `p` / `/supervisor` panel shows connection state, socket, owned PID and log tail
+  with live config reload (`r`) and a confirmed supervisor restart (`R`) via a new socket
+  `shutdown` command (B29).
 - `orch tui` keeps a scrolled-away transcript anchored when new events arrive and shows
   `↓ N new line(s) below` in the title, and collapses long tool results and command-output blocks
   to a line-count summary that `Enter` expands or collapses without breaking the message cursor,
