@@ -23,6 +23,157 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
+- `[ ]` **B17** Show which stream needs the owner and jump to it
+  Why: With several streams the board shows status per card, but nothing steers the eye to a
+   stream that is waiting for a permission, crashed or produced events since the owner last
+   read it, so the owner scans every card and can miss a stalled permission.
+  Shape: Track the last seen sequence per stream in the TUI and mark cards with unread and
+   attention badges (open permissions, crashed, waiting); show a short header summary of
+   working/waiting/chief mode; add next/previous attention keys that select and load the next
+   stream needing attention; allow an optional terminal bell or OSC notification for attention
+   events behind a flag; tests cover badges, navigation and summary; README/man/CHANGELOG name
+   the keys and badge.
+  Done: Cards show unread/attention state, the header summarizes counts, the attention jump
+   keys select the next/previous waiting or crashed stream and load its log, optional terminal
+   notification works behind a flag, and tests/docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B18** Add vim-like motions, transcript search and a message cursor to the console
+  Why: The console only supports j/k, Space and PgUp/PgDn; owners used to vim/tmux expect g/G,
+   counts, pane motions, search and a cursor over transcript messages rather than only line
+   scrolling, and keyboard-only copying does not exist.
+  Shape: Add vim-style motions in normal and list/picker modes (gg/G, count prefixes where
+   meaningful, Ctrl+U/Ctrl+D, h/l or pane switching), a transcript message cursor that moves
+   between logged events and highlights the selected message, transcript search with
+   next/previous match, follow-tail only while at the bottom, keep existing keys working and
+   normalize Russian layout; tests cover motions, search, follow behavior and snapshots;
+   README/man/CHANGELOG list the key map.
+  Done: Vim-like motions work in stream list, permission inbox, pickers and transcript, a
+   highlighted message cursor moves between messages, transcript search and follow-tail behave
+   predictably, existing shortcuts and Russian layout still work, tests cover the motions and
+   docs list the keys.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B19** Yank a stream message as plain contiguous text
+  Why: The select/copy mode relies on the terminal mouse selection, which copies wrapped rows
+   with the transcript prefix and loses the original message text; owners need an agent reply
+   as one continuous text block in the clipboard.
+  Shape: With the transcript message cursor, y yanks the selected message raw stored text to
+   the clipboard through OSC 52 with a system clipboard helper fallback when available, and Y
+   yanks the last assistant message of the stream; add no transcript prefix or TUI wrapping and
+   keep the source newlines, with allocations bounded by event caps; show a notice naming the
+   copied stream and message; tests cover raw text extraction, OSC 52 encoding and helper
+   fallback.
+  Done: y copies the message at the transcript cursor and Y the last agent reply as their
+   original contiguous text without prefixes or TUI wrapping, the clipboard receives the full
+   text through OSC 52 or a helper, the notice confirms what was copied, and
+   tests/docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B20** Keep input drafts and history per stream with an explicit target
+  Why: The input line is shared by every stream, so switching streams can send text to the
+   wrong agent or lose a half-written prompt, and the editor does not clearly say which stream
+   Enter will address.
+  Shape: Store the input editor buffer, cursor and history per stream with a global history
+   fallback, restore the draft on selection change, show the target stream in the input border
+   or prompt line including the chief icon, preserve drafts across reconnect when possible, and
+   keep ! commands scoped to the same target; tests cover switching with drafts and rendering
+   the target.
+  Done: Each stream keeps its own draft and history, switching streams restores the draft, the
+   input clearly names the target stream, reconnect does not silently discard a draft, tests
+   cover the behavior and docs/CHANGELOG mention it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B21** Add a narrow-terminal layout and transcript zoom
+  Why: The fixed 32/68 split and fixed 5-line inbox squeeze the transcript and clip the footer
+   on small terminals, and reading a long reply benefits from a full-width view.
+  Shape: When the terminal is narrower than a threshold, switch to a single-pane layout with
+   Tab cycling streams/transcript/inbox and clear pane titles; add a zoom toggle that expands
+   the transcript or focused pane to the full body and restores it; size the inbox from open
+   requests up to a cap with a +N more row; tests render narrow and zoomed snapshots.
+  Done: Narrow terminals show one focused pane at a time with all panes reachable, zoom expands
+   and restores the transcript, the inbox grows up to a cap and shows overflow, snapshot tests
+   cover narrow/zoomed layouts, and README/man/CHANGELOG describe the behavior.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B22** Show focus-aware key hints and a full help overlay
+  Why: The single footer spells every shortcut at once, overflows on narrow terminals and does
+   not tell the owner which keys act on the focused pane or mode.
+  Shape: Replace the static footer with hints for the focused pane and active mode, add a
+   full-screen ? help overlay grouped by pane and mode with close on Esc/?/q, extend the slash
+   command menu to expose help and the new console actions, and keep the connection and
+   permission banner separate from hints; tests cover footer per focus and help overlay
+   rendering.
+  Done: The footer changes with focus and mode without clipping, ? opens a grouped keyboard
+   help overlay and closes cleanly, the slash menu points at it, snapshot tests cover the
+   states, and README/man/CHANGELOG describe the overlay.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B23** Make permission answers focus-safe and interruption-free
+  Why: A permission popup appears over the console whenever any request is open and single-key
+   a/f/d/1..9 answers work globally, so an owner reading or working in normal mode can answer a
+   request by accident or lose the screen they were reading.
+  Shape: Bind answer keys only while the inbox or permission popup has focus, keep non-focused
+   requests visible as badges in the header and cards without stealing the screen, keep full
+   request details and options in focus, require confirmation for deny or remember-for-session
+   decisions, and show who answered (owner or chief auto) in the transcript and inbox; tests
+   cover focus-gated answers, badges, confirmation and rendering.
+  Done: Permission answers only fire when the request is focused, open requests remain visible
+   through badges and banner without a forced popup, irreversible or remembered choices
+   confirm, the answer shows its actor, tests and docs/CHANGELOG cover the behavior.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B24** Show live model reasoning so a working stream visibly thinks
+  Why: While a model reasons before its next message the console shows only the working
+   spinner; long reasoning turns look like a hung stream and the owner cannot quickly inspect
+   what the model is thinking.
+  Shape: Map backend reasoning deltas (pi message_update thinking deltas and final thinking
+   content blocks) into a bounded ephemeral reasoning event; carry a bounded latest-reasoning
+   buffer through supervisor stream state, StreamView and pushed protocol events without
+   writing it to the durable journal or snapshots; show a compact last-line thinking indicator
+   on the working card and let a key or slash command open a scrollable live reasoning overlay
+   for the selected stream, cleared or marked finished at turn end and on new session; cap
+   buffer and event text; tests cover backend mapping, supervisor/protocol buffer and TUI
+   card/overlay.
+  Done: A working stream streams live reasoning into a bounded buffer shown as a compact
+   indicator on the card, a key opens a scrollable reasoning overlay for the selected stream,
+   reasoning does not bloat journal or snapshots, it clears or marks finished at turn end,
+   oversized text is bounded, and tests/docs/CHANGELOG cover it.
+  `files: crates/orch-core/src/lib.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B25** Keep the transcript reading position and collapse long tool output
+  Why: New events shift the transcript while the owner reads history, and long tool results
+   flood the pane with raw text that pushes messages far apart.
+  Shape: Anchor the viewport to the current rows when scrolled away from the bottom and
+   auto-follow only when at the bottom; add a per-event collapse toggle for long tool results
+   and command output (summary row with line count and Enter to expand or collapse), keeping
+   message cursor, yank and image hitboxes aligned with collapsed or expanded rows; tests cover
+   anchored scroll, collapse state and re-render.
+  Done: Scrolled-away history stays put when new events arrive while the bottom follows new
+   events, long tool and command outputs collapse to a summary row and expand on demand, yank
+   and image clicks still target the right content, tests/docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B26** Show the chief effective access policy in the console
+  Why: Chief access settings exist only in orch.json and the pi permission config, so the owner
+   cannot see from the TUI which policy is active, which built-in permissions the chief has or
+   which overrides and deny-wins shadows apply.
+  Shape: Add a supervisor query returning the chief policy, rules, overrides and the backend
+   built-in chief permission summary as effective rules with sources; add a /access overlay in
+   the TUI showing the mode and one-line consequence, grouped paths and commands allow/deny
+   rules with built-in or orch.json source badges, shadowed allows and the config file path;
+   keep it read-only first with tests covering protocol, fake backend and rendered overlay.
+  Done: The supervisor reports the chief access state through the socket, /access renders
+   policy mode, effective allow/deny paths and commands with sources, shadowed allows and the
+   config source path, no write path is introduced yet, and tests/docs/CHANGELOG cover it.
+  `files: crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B27** Edit the chief access policy from the console
+  Why: After seeing the chief effective access in /access, changing the mode or a path or
+   command override still means hand-editing orch.json and guessing the schema and validation
+   rules.
+  Shape: Add a validated supervisor write command for chief access that edits policy, rules and
+   permission allow/deny overrides through WorkspaceConfig, saves atomically, reloads live and
+   journals the actor, refusing while the chief is busy with a readable sentence; let /access
+   toggle ask/auto with confirmation of the consequence, add and remove override rules via a
+   type/action/pattern wizard with syntax hints, reset overrides, show dirty and error state
+   inline and restore focus on cancel; tests cover validation, refusals, reload, journal and
+   rendered interactions.
+  Done: The owner can change permission_policy and add, remove or reset chief permission
+   overrides in /access, writes are validated and persist as valid orch.json, live reload
+   applies them and reports refusals while the chief is busy, changes are journaled with the
+   actor, errors stay inline without losing the draft, and tests/docs/CHANGELOG cover it.
+  `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
 - `[x]` **B16** Move the chief icon left and animate working streams
