@@ -235,8 +235,9 @@ in pi's settings to offer more.
 Open the terminal console against a running supervisor.  When no supervisor answers on the
 socket, it launches
 .B orch serve --socket <path>
-as a detached background process (stdin closed, output appended to serve.log beside the socket)
-and waits for it; an existing supervisor is attached to and never owned or killed, so closing,
+as a detached background process (stdin closed, output appended to serve.log beside the socket),
+shows a banner notice with its pid and how to open the Supervisor panel, and waits for it; an
+existing supervisor is attached to and never owned or killed, so closing,
 killing or restarting the TUI leaves the supervisor and its streams alive and the next TUI
 reconnects to them.  By default it uses an explicit truecolor RGB palette;
 .B \-\-system-colors
@@ -554,9 +555,10 @@ permission notices stay in the banner line above.
 Cycle focus between streams, log and permissions; h and l move to the previous or next pane.  On
 terminals narrower than 80 columns only the focused pane is drawn, and Tab reaches all three.
 .TP
-.B Z
+.B o
 Toggle zoom: expand the focused pane, such as the transcript, to the full body and hide the other
-panes; press Z again to restore the split layout.
+panes; press o again to restore the split layout.  Zoom uses o rather than Z so it cannot be
+confused with z sleep.
 .TP
 .B j / k
 Move in the focused list; when the log is focused, scroll it by a line.  A count prefix repeats
@@ -659,8 +661,9 @@ Abort the selected stream's turn.
 .TP
 .B w / z
 Wake (start) the selected sleeping stream's agent process, or stop an idle selected stream's
-process.  The chief stream always runs and cannot be stopped; a busy stream must be aborted
-first.
+process after a confirmation popup: y or Enter confirms and Esc or any other key cancels.  The
+popup warns when the selected stream is busy (the supervisor refuses to stop it until its turn is
+aborted), and the chief stream always runs and cannot be stopped.
 .TP
 .B m
 Open the model picker from the backend catalog with a live search input: typing filters

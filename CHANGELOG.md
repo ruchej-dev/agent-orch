@@ -64,6 +64,13 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   previous/next stream needing the owner, and `--notify` rings the terminal bell when a stream
   starts waiting for permission or crashes (B17).
 
+### Changed
+
+- `orch tui` toggles zoom with `o` instead of `Z` so it cannot be confused with `z` sleep, queues
+  `/sleep` and `z` behind a confirmation popup (with a warning for busy streams) before stopping a
+  stream, and shows a banner notice with the detached supervisor pid and `p` panel hint when it
+  auto-starts `orch serve`.
+
 ## 0.5.0 - 2026-12-21
 
 ### Added

@@ -931,6 +931,7 @@ pub struct TuiApp {
     select_mode: bool,
     zoom: bool,
     confirm_new_session: Option<StreamKey>,
+    confirm_stop_stream: Option<StreamKey>,
     palette: Palette,
     image_hits: RefCell<Vec<(Rect, String)>>,
     supervisor_socket: PathBuf,
@@ -1003,6 +1004,7 @@ impl TuiApp {
             select_mode: false,
             zoom: false,
             confirm_new_session: None,
+            confirm_stop_stream: None,
             palette: Palette::truecolor(),
             image_hits: RefCell::new(Vec::new()),
             supervisor_socket: PathBuf::new(),
@@ -1733,6 +1735,9 @@ impl TuiApp {
         if self.confirm_restart_supervisor {
             return self.handle_restart_confirm(normalize_shortcut_key(key));
         }
+        if let Some(stream) = self.confirm_stop_stream.clone() {
+            return self.handle_stop_stream_confirm(normalize_shortcut_key(key), stream);
+        }
         if let Some(stream) = self.confirm_new_session.clone() {
             return self.handle_new_session_confirm(normalize_shortcut_key(key), stream);
         }
@@ -2161,6 +2166,14 @@ impl TuiApp {
         }
     }
 
+    fn handle_stop_stream_confirm(&mut self, key: KeyEvent, stream: StreamKey) -> Option<Action> {
+        self.confirm_stop_stream = None;
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => self.stop_stream_action_for(&stream),
+            _ => None,
+        }
+    }
+
     /// Inserts pasted text into an open input box at the cursor, keeping line breaks and the cap.
     pub fn apply_paste(&mut self, text: &str) {
         if self.mode != Mode::Input {
@@ -2448,7 +2461,10 @@ impl TuiApp {
                 }
                 "abort" => return self.abort_action(),
                 "wake" => return self.start_stream_action(),
-                "sleep" => return self.stop_stream_action(),
+                "sleep" => {
+                    self.request_stop_stream();
+                    return None;
+                }
                 "select" => {
                     self.select_mode = !self.select_mode;
                     return None;
@@ -2990,7 +3006,10 @@ impl TuiApp {
                 None
             }
             KeyCode::Char('w') => self.start_stream_action(),
-            KeyCode::Char('z') => self.stop_stream_action(),
+            KeyCode::Char('z') => {
+                self.request_stop_stream();
+                None
+            }
             KeyCode::Char('m') => self.model_list_action(),
             KeyCode::Char('t') => {
                 self.open_thinking_picker();
@@ -3011,7 +3030,7 @@ impl TuiApp {
                 self.select_mode = !self.select_mode;
                 None
             }
-            KeyCode::Char('Z') => {
+            KeyCode::Char('o') | KeyCode::Char('O') => {
                 self.zoom = !self.zoom;
                 None
             }
@@ -3698,17 +3717,22 @@ impl TuiApp {
         Some(Action::Request { tag: RequestTag::StartStream(key), command })
     }
 
-    fn stop_stream_action(&mut self) -> Option<Action> {
-        let key = match self.selected_key() {
-            Some(key) => key,
+    fn request_stop_stream(&mut self) {
+        match self.selected_key() {
+            Some(key) => {
+                self.confirm_stop_stream = Some(key);
+                self.last_error = None;
+            }
             None => {
                 self.last_error = Some("no stream is selected".to_owned());
-                return None;
             }
-        };
+        }
+    }
+
+    fn stop_stream_action_for(&mut self, key: &StreamKey) -> Option<Action> {
         let command =
             Json::object(vec![("command", Json::string("stop_stream")), ("stream", Json::string(key.as_str()))]);
-        Some(Action::Request { tag: RequestTag::StopStream(key), command })
+        Some(Action::Request { tag: RequestTag::StopStream(key.clone()), command })
     }
 
     fn model_list_action(&mut self) -> Option<Action> {
@@ -3855,6 +3879,9 @@ impl TuiApp {
             }
             if self.confirm_permission_answer.is_some() {
                 self.render_permission_confirm_popup(frame, area);
+            }
+            if let Some(key) = &self.confirm_stop_stream {
+                self.render_stop_stream_popup(frame, area, key);
             }
             if let Some(key) = &self.confirm_new_session {
                 self.render_new_session_popup(frame, area, key);
@@ -4456,7 +4483,8 @@ impl TuiApp {
                             "w/z wake/sleep",
                             "x abort",
                             "s select",
-                            "Z zoom",
+                            "o zoom",
+                            "p supervisor",
                             "q quit",
                         ],
                         Focus::Log => vec![
@@ -4469,7 +4497,8 @@ impl TuiApp {
                             "y/Y copy",
                             "/ search",
                             "Ctrl+N/P next/prev",
-                            "Z zoom",
+                            "o zoom",
+                            "p supervisor",
                             "q quit",
                         ],
                         Focus::Inbox => vec![
@@ -4481,6 +4510,7 @@ impl TuiApp {
                             "f session",
                             "d deny",
                             "1..9 option",
+                            "p supervisor",
                             "q quit",
                         ],
                     }
@@ -5058,7 +5088,7 @@ impl TuiApp {
         vec![
             heading("Global and panes"),
             entry("Tab / h / l", "cycle focus: streams / transcript / permissions"),
-            entry("Z", "zoom the focused pane to the full body or restore the split"),
+            entry("o", "zoom the focused pane to the full body or restore the split"),
             entry("? ", "open this help overlay (Esc, ? or q closes)"),
             entry("r / p", "refresh the board / open the Supervisor panel"),
             entry("q", "quit the console (Ctrl+C in normal mode too)"),
@@ -5071,7 +5101,7 @@ impl TuiApp {
             entry("m / t", "model picker / thinking-level picker"),
             entry("v", "open the scrollable live reasoning overlay for the selected stream"),
             entry("n / x", "new session (confirm) / abort the running turn"),
-            entry("w / z", "wake (start) / sleep (stop) a stream process"),
+            entry("w / z", "wake (start) / sleep (stop) a stream process (z confirms)"),
             entry("s", "toggle terminal select/copy mode"),
             Line::raw(""),
             heading("Transcript pane"),
@@ -5111,8 +5141,8 @@ impl TuiApp {
             entry("/thinking [level]", "open the thinking-level picker or set the level"),
             entry("/reasoning", "open the live model reasoning overlay like v"),
             entry("/access", "show/edit chief access: p policy, a add rule, x remove rule, r reset overrides"),
-            entry("/zoom", "toggle zoom like Z"),
-            entry("/new, /abort, /wake, /sleep", "new session, abort turn, start or stop stream"),
+            entry("/zoom", "toggle zoom like o"),
+            entry("/new, /abort, /wake, /sleep", "new session, abort turn, start/confirm stop stream"),
             entry("/select, /refresh, /supervisor", "select/copy mode, refresh, Supervisor panel"),
             entry("/help, /quit", "open this help overlay or quit"),
             entry("unknown /text", "sent to the agent as an ordinary prompt"),
@@ -5197,6 +5227,54 @@ impl TuiApp {
                 Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
             ));
         let paragraph = Paragraph::new(Text::from(lines)).block(block);
+        frame.render_widget(paragraph, popup);
+    }
+
+    fn render_stop_stream_popup(&self, frame: &mut Frame, area: Rect, key: &StreamKey) {
+        let width = area.width.saturating_sub(4).clamp(1, 78);
+        let height = area.height.saturating_sub(2).clamp(1, 10);
+        let popup = Rect {
+            x: area.x.saturating_add(area.width.saturating_sub(width) / 2),
+            y: area.y.saturating_add(area.height.saturating_sub(height) / 2),
+            width,
+            height,
+        };
+        let view = self.streams.iter().find(|view| view.key == *key);
+        let warning = match view.map(|view| view.status) {
+            Some(_status) if is_chief_stream(key) => {
+                "The chief stream always stays running; stopping it will be refused.".to_owned()
+            }
+            Some(status) if matches!(status, Status::Working | Status::WaitingForPermission) => format!(
+                "Stream `{key}` is {} — the supervisor refuses to stop a busy stream; abort the turn first so a working process is not interrupted.",
+                status.word()
+            ),
+            Some(Status::Sleeping) => format!("Stream `{key}` is already sleeping."),
+            _ => format!(
+                "This stops the agent process for `{key}`; its session is kept and resumes when woken again with w."
+            ),
+        };
+        let lines = vec![
+            Line::styled(
+                format!("Stop stream `{key}`?"),
+                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+            ),
+            Line::raw(""),
+            Line::styled(warning, Style::default().fg(self.palette.text)),
+            Line::raw(""),
+            Line::styled(
+                "Press y or Enter to confirm · Esc or any other key cancels",
+                Style::default().fg(self.palette.cyan),
+            ),
+        ];
+        frame.render_widget(Clear, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD))
+            .title(Line::styled(
+                " Stop stream ",
+                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+            ));
+        let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }).block(block);
         frame.render_widget(paragraph, popup);
     }
 
@@ -6477,6 +6555,9 @@ fn run_inner(socket: PathBuf, system_colors: bool, notify: bool) -> Result<(), S
         .name("orch-tui-events".to_owned())
         .spawn(move || event_thread(thread_socket, thread_tx, thread_stop));
     let mut app = TuiApp::with_system_colors(system_colors).with_notify(notify);
+    if let Some(pid) = supervisor_pid {
+        app.notice = Some(format!("started detached orch serve (pid {pid}) — press p to open the Supervisor panel"));
+    }
     app.set_supervisor_info(socket.clone(), supervisor_log, supervisor_pid);
     let mut client: Option<SocketClient> = None;
     let mut mouse_captured = true;
@@ -8383,19 +8464,31 @@ mod tests {
             }
             other => return Err(format!("expected start_stream, got {other:?}").into()),
         }
-        let action = press(&mut app, KeyCode::Char('z')).ok_or("z sleeps the selected stream")?;
+        assert!(press(&mut app, KeyCode::Char('z')).is_none(), "z asks for sleep confirmation first");
+        let confirm = snapshot(&app, 100, 20)?;
+        assert!(
+            confirm.contains("Stop stream `dev`?") && confirm.contains("Press y or Enter to confirm"),
+            "sleep opens a confirmation popup: {confirm}"
+        );
+        assert!(press(&mut app, KeyCode::Esc).is_none(), "Esc cancels the sleep confirmation");
+        assert!(app.confirm_stop_stream.is_none());
+        assert!(press(&mut app, KeyCode::Char('z')).is_none());
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y confirms sleep")?;
         assert!(matches!(action, Action::Request { tag: RequestTag::StopStream(_), .. }));
         let action = press(&mut app, KeyCode::Char('ц')).ok_or("Russian ц wakes like w")?;
         assert!(matches!(action, Action::Request { tag: RequestTag::StartStream(_), .. }));
-        let action = press(&mut app, KeyCode::Char('я')).ok_or("Russian я sleeps like z")?;
-        assert!(matches!(action, Action::Request { tag: RequestTag::StopStream(_), .. }));
+        assert!(press(&mut app, KeyCode::Char('я')).is_none(), "Russian я asks for sleep confirmation like z");
+        assert!(app.confirm_stop_stream.is_some());
+        let _ = press(&mut app, KeyCode::Esc);
         let _ = press(&mut app, KeyCode::Char('i'));
         app.input.insert_text("/wake");
         let action = press(&mut app, KeyCode::Enter).ok_or("/wake starts the stream")?;
         assert!(matches!(action, Action::Request { tag: RequestTag::StartStream(_), .. }));
         let _ = press(&mut app, KeyCode::Char('i'));
         app.input.insert_text("/sleep");
-        let action = press(&mut app, KeyCode::Enter).ok_or("/sleep stops the stream")?;
+        assert!(press(&mut app, KeyCode::Enter).is_none(), "/sleep asks for confirmation");
+        assert!(app.confirm_stop_stream.is_some());
+        let action = press(&mut app, KeyCode::Enter).ok_or("Enter confirms /sleep")?;
         assert!(matches!(action, Action::Request { tag: RequestTag::StopStream(_), .. }));
         app.apply_event(&Json::object(vec![("kind", Json::string("session_reset")), ("stream", Json::string("dev"))]));
         assert_eq!(app.streams.first().map(|view| view.status), Some(Status::Sleeping));
@@ -8405,6 +8498,25 @@ mod tests {
             ("status", Json::string("sleeping")),
         ]));
         assert_eq!(app.streams.first().map(|view| view.status), Some(Status::Sleeping));
+        Ok(())
+    }
+
+    #[test]
+    fn sleep_confirmation_warns_about_a_busy_stream_before_stopping_it() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let mut view = tui_stream_view("dev")?;
+        view.status = Status::Working;
+        app.streams = vec![view];
+        assert!(press(&mut app, KeyCode::Char('z')).is_none());
+        let popup = snapshot(&app, 110, 20)?;
+        assert!(
+            popup.contains("Stop stream `dev`?")
+                && popup.contains("is working")
+                && popup.contains("abort the turn first"),
+            "the sleep confirmation warns that a busy stream cannot be stopped: {popup}"
+        );
+        assert!(press(&mut app, KeyCode::Char('n')).is_none(), "any other key cancels");
+        assert!(app.confirm_stop_stream.is_none());
         Ok(())
     }
 
@@ -9277,7 +9389,7 @@ mod tests {
             let _ = press(&mut app, KeyCode::Char(ch));
         }
         assert!(press(&mut app, KeyCode::Enter).is_none());
-        assert!(app.zoom, "/zoom toggles zoom like Z");
+        assert!(app.zoom, "/zoom toggles zoom like o");
         Ok(())
     }
 
@@ -9848,6 +9960,8 @@ mod tests {
         let _ = press(&mut app, KeyCode::Tab);
         assert_eq!(app.focus, Focus::Log);
         let _ = press(&mut app, KeyCode::Char('Z'));
+        assert!(!app.zoom, "Z no longer toggles zoom so it cannot be confused with z sleep");
+        let _ = press(&mut app, KeyCode::Char('o'));
         let zoomed = snapshot(&app, 100, 30)?;
         let title = zoomed.lines().find(|line| line.contains("Stream `dev` — transcript")).ok_or("zoomed title")?;
         assert!(title.starts_with('┌'), "zoomed transcript spans the full width: {zoomed}");
@@ -9855,7 +9969,7 @@ mod tests {
             !zoomed.contains("* Streams") && !zoomed.contains("Permissions ("),
             "zoom hides the other panes: {zoomed}"
         );
-        let _ = press(&mut app, KeyCode::Char('Z'));
+        let _ = press(&mut app, KeyCode::Char('o'));
         let restored = snapshot(&app, 100, 30)?;
         assert!(
             restored.contains("┌Streams")

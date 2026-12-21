@@ -264,7 +264,7 @@ idle bright green. Long transcript lines wrap;
 the input box grows with multi-line prompts and the model and thinking-level pickers have a search
 field. The permissions inbox grows with the number of open requests up to a cap of eight content
 rows and ends with a `+N more` row when requests overflow; on terminals narrower than 80 columns
-the board becomes a single-pane layout reachable with `Tab`, and `Z` zooms the focused pane to the
+the board becomes a single-pane layout reachable with `Tab`, and `o` zooms the focused pane to the
 full body.
 
 ## TUI keys
@@ -273,9 +273,10 @@ full body.
   terminal theme's own ANSI colors instead. Pass `--notify` to ring the terminal bell when a stream
   starts waiting for permission or crashes. If no supervisor answers on the socket, `orch tui`
   launches `orch serve --socket <path>` as a detached background process (stdin closed, output
-  appended to `serve.log` beside the socket) and waits for it; an existing supervisor is attached
-  to and never owned or killed, so killing or restarting the TUI leaves the supervisor and its
-  streams alive and the next TUI reconnects to them.
+  appended to `serve.log` beside the socket), waits for it and shows a banner notice with its pid
+  (`press p to open the Supervisor panel`); an existing supervisor is attached to and never owned
+  or killed, so killing or restarting the TUI leaves the supervisor and its streams alive and the
+  next TUI reconnects to them.
 - The footer under the panes shows only the keys for the focused pane and the active mode (and
   fits the terminal width instead of clipping); connection and permission notices stay in the
   banner above. Press `?` (or run `/help`) for a full-screen keyboard help overlay grouped by
@@ -284,8 +285,8 @@ full body.
   The focused pane has a bright yellow bold border and a `* ` title marker (`* Streams`,
   `* Stream ... — transcript`, `* Permissions (N)`). On terminals narrower than 80 columns the
   console switches to a single-pane layout that shows only the focused pane while `Tab` reaches
-  all three. `Z` toggles zoom: the focused pane (for example the transcript) fills the whole body
-  and the other panes are hidden until `Z` restores them.
+  all three. `o` toggles zoom: the focused pane (for example the transcript) fills the whole body
+  and the other panes are hidden until `o` restores them (so zoom is not confused with `z` sleep).
 - `j` / `k` — move in the focused list, or scroll the log by a line; a count prefix repeats the
   motion (`5j`, `3k`) while no permission request is waiting (digits answer options when one is
   open). `gg` / `G` jump to the first/last stream, permission or transcript edge; `N G` jumps to
@@ -358,8 +359,9 @@ full body.
   the draft, and `Esc` cancels a wizard or confirmation back to the overlay
 - `x` — abort the selected stream's turn
 - `w` — wake/start the selected sleeping stream's agent process; `z` — stop an idle selected
-  stream's process (the chief stream always runs and cannot be stopped; a busy stream must be
-  aborted first)
+  stream's process after a confirmation popup (`y`/`Enter` confirms, `Esc` cancels; the popup warns
+  about a busy stream, which the supervisor refuses to stop until you abort its turn; the chief
+  stream always runs and cannot be stopped)
 - `m` — open model picker with live search: type to filter `provider/model` by tokens,
   `Backspace` edits the query and `Ctrl+U` clears it; `↑`/`↓`/`Ctrl+N`/`Ctrl+P`, `PgUp`/`PgDn`,
   `Ctrl+D` and `Home`/`End` move over the filtered list (the title shows the query and cursor
