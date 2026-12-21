@@ -9,11 +9,11 @@ use std::time::Duration;
 use orch_core::json::Json;
 use orch_core::jsonl::JsonlReader;
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
-use orch_supervisor::ChiefPermissionPolicy;
 use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
 use orch_supervisor::protocol::{agent_event_from_json, stream_view_from_json};
 use orch_supervisor::{
-    PermissionRules, SocketClient, SocketServer, StreamSpec, Supervisor, SupervisorConfig, WorkspaceConfig,
+    ChiefAccessUpdate, ChiefPermissionPolicy, PermissionRules, SocketClient, SocketServer, StreamSpec, Supervisor,
+    SupervisorConfig, WorkspaceConfig,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -508,5 +508,62 @@ fn chief_access_round_trips_over_the_socket_with_builtin_and_config_sources() ->
             && rule.source == "orch.json"
             && rule.shadowed
     }));
+    Ok(())
+}
+
+#[test]
+fn update_chief_access_over_the_socket_validates_saves_reloads_and_journals_actor() -> TestResult {
+    let temp = TempSocket::new("access-edit")?;
+    let config_path = temp.dir.join("orch.json");
+    let chief = key("chief")?;
+    let initial = r#"{ "streams": [{ "key": "chief", "workdir": "/tmp/chief", "backend": "fake", "model": { "provider": "p", "model": "m1" } }], "chief": { "stream": "chief", "permission_policy": "ask" } }"#;
+    std::fs::write(&config_path, initial)?;
+    let supervisor = Arc::new(Supervisor::with_config(SupervisorConfig {
+        chief: Some(chief.clone()),
+        config_path: Some(config_path.clone()),
+        journal: Some(temp.dir.join("journal.jsonl")),
+        ..SupervisorConfig::default()
+    })?);
+    let (backend, _control) = FakeBackend::new();
+    supervisor.register_backend("fake", Box::new(backend))?;
+    supervisor.add_stream(StreamSpec::new(chief.clone(), "/tmp/chief", "fake", model("m1")))?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut client = SocketClient::connect(server.path())?;
+
+    let update = ChiefAccessUpdate {
+        policy: Some(ChiefPermissionPolicy::Auto),
+        permission_rules: Some(vec!["ask before network".to_owned()]),
+        overrides: Some(PermissionRules {
+            allow_paths: vec!["/var/tmp/*".to_owned()],
+            deny_paths: vec!["**/secrets/**".to_owned()],
+            allow_commands: vec!["cargo *".to_owned()],
+            deny_commands: vec!["curl *".to_owned()],
+        }),
+    };
+    let access = client.update_chief_access("chief-agent", &update).map_err(|error| std::io::Error::other(error.0))?;
+    assert_eq!(access.policy, "auto");
+    assert_eq!(access.rules, vec!["ask before network".to_owned()]);
+    assert_eq!(access.overrides, update.overrides.clone().unwrap_or_default());
+    let saved = WorkspaceConfig::load(&config_path)?;
+    assert_eq!(saved.chief_permission_policy, ChiefPermissionPolicy::Auto);
+    let journal = std::fs::read_to_string(temp.dir.join("journal.jsonl"))?;
+    assert!(journal.contains("\"actor\":\"chief-agent\""), "socket update journals the actor: {journal}");
+
+    let error = client
+        .request(Json::object(vec![
+            ("command", Json::string("update_chief_access")),
+            ("actor", Json::string("person")),
+            ("policy", Json::string("sometimes")),
+        ]))
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(error.contains("`ask` or `auto`"), "invalid policy is refused readably: {error}");
+    let error = client
+        .request(Json::object(vec![("command", Json::string("update_chief_access")), ("actor", Json::string(""))]))
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(error.contains("`actor` must not be empty"), "empty actor is refused: {error}");
     Ok(())
 }

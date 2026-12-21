@@ -18,8 +18,9 @@ use orch_core::{
     UsageSummary,
 };
 
+use crate::config::ChiefPermissionPolicy;
 use crate::runtime::{LoggedEvent, StreamView};
-use crate::supervisor::{ChiefAccess, ChiefAccessRule, OpenPermission, SupervisorEvent};
+use crate::supervisor::{ChiefAccess, ChiefAccessRule, ChiefAccessUpdate, OpenPermission, SupervisorEvent};
 
 /// A protocol record did not match the schema, in a sentence a reader can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -699,6 +700,61 @@ pub fn chief_access_from_json(json: &Json) -> Result<ChiefAccess, ProtocolError>
     };
     let config_path = optional_str(json, "config_path")?;
     Ok(ChiefAccess { chief, policy, rules, overrides, builtin, effective, config_path })
+}
+
+/// Serializes a chief access update request payload.
+pub fn chief_access_update_to_json(update: &ChiefAccessUpdate) -> Json {
+    let mut fields = Vec::new();
+    if let Some(policy) = update.policy {
+        fields.push(("policy", Json::string(policy.word())));
+    }
+    if let Some(rules) = &update.permission_rules {
+        fields.push(("permission_rules", Json::array(rules.iter().cloned().map(Json::string).collect())));
+    }
+    if let Some(overrides) = &update.overrides {
+        fields.push(("overrides", permission_rules_to_json(overrides)));
+    }
+    Json::object(fields)
+}
+
+/// Parses the edit fields of an `update_chief_access` request.
+pub fn chief_access_update_from_json(json: &Json) -> Result<ChiefAccessUpdate, ProtocolError> {
+    let policy = match json.get("policy") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(text)) => {
+            Some(ChiefPermissionPolicy::parse(text).map_err(|error| ProtocolError::new(error.0))?)
+        }
+        Some(other) => {
+            return Err(ProtocolError::new(format!("`policy` must be a string, found {}", other.kind())));
+        }
+    };
+    let permission_rules = match json.get("permission_rules") {
+        None | Some(Json::Null) => None,
+        Some(Json::Array(items)) => {
+            let mut rules = Vec::with_capacity(items.len());
+            for item in items {
+                let rule = item
+                    .as_str()
+                    .ok_or_else(|| ProtocolError::new("every `permission_rules` entry must be a string"))?;
+                if rule.trim().is_empty() {
+                    return Err(ProtocolError::new("every `permission_rules` entry must be non-empty"));
+                }
+                rules.push(rule.to_owned());
+            }
+            Some(rules)
+        }
+        Some(other) => {
+            return Err(ProtocolError::new(format!(
+                "`permission_rules` must be an array of strings, found {}",
+                other.kind()
+            )));
+        }
+    };
+    let overrides = match json.get("overrides") {
+        None | Some(Json::Null) => None,
+        Some(value) => Some(permission_rules_from_json(value)?),
+    };
+    Ok(ChiefAccessUpdate { policy, permission_rules, overrides })
 }
 
 /// Serializes a supervisor report as a pushed event record.

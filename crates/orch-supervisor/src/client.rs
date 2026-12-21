@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use orch_core::json::Json;
 use orch_core::jsonl::JsonlReader;
 
-use crate::protocol::chief_access_from_json;
-use crate::supervisor::ChiefAccess;
+use crate::protocol::{chief_access_from_json, chief_access_update_to_json};
+use crate::supervisor::{ChiefAccess, ChiefAccessUpdate};
 
 /// The client could not reach or understand the supervisor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +93,19 @@ impl SocketClient {
     /// Fetches the chief's effective access policy, rules and permission overrides.
     pub fn chief_access(&mut self) -> Result<ChiefAccess, ClientError> {
         let result = self.request(Json::object(vec![("command", Json::string("chief_access"))]))?;
+        chief_access_from_json(&result).map_err(|error| ClientError::new(error.0))
+    }
+
+    /// Validates and applies an edit to the chief's access settings as `actor`.
+    pub fn update_chief_access(&mut self, actor: &str, update: &ChiefAccessUpdate) -> Result<ChiefAccess, ClientError> {
+        let mut fields = vec![
+            ("command".to_owned(), Json::string("update_chief_access")),
+            ("actor".to_owned(), Json::string(actor)),
+        ];
+        if let Json::Object(items) = chief_access_update_to_json(update) {
+            fields.extend(items);
+        }
+        let result = self.request(Json::Object(fields))?;
         chief_access_from_json(&result).map_err(|error| ClientError::new(error.0))
     }
 

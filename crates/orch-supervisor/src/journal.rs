@@ -60,6 +60,24 @@ impl Journal {
         self.append(&Json::object(fields))
     }
 
+    pub(crate) fn record_chief_access(
+        &self,
+        actor: &str,
+        policy: &str,
+        rules: &[String],
+        overrides: &orch_backend::PermissionRules,
+    ) -> Result<(), SupervisorError> {
+        let record = Json::object(vec![
+            ("time", Json::string(utc_now())),
+            ("type", Json::string("chief_access")),
+            ("actor", Json::string(actor)),
+            ("policy", Json::string(policy)),
+            ("permission_rules", Json::array(rules.iter().cloned().map(Json::string).collect())),
+            ("overrides", crate::protocol::permission_rules_to_json(overrides)),
+        ]);
+        self.append(&record)
+    }
+
     pub(crate) fn record_notice(&self, from: &str, message: &str) -> Result<(), SupervisorError> {
         let record = Json::object(vec![
             ("time", Json::string(utc_now())),

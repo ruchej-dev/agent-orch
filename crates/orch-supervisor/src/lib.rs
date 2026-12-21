@@ -41,6 +41,6 @@ pub use orch_backend::{
 pub use runtime::{LoggedEvent, StreamView};
 pub use server::{ServerError, SocketServer};
 pub use supervisor::{
-    ChiefAccess, ChiefAccessRule, OpenPermission, ReloadSummary, SendCommand, SendOutcome, Supervisor,
-    SupervisorConfig, SupervisorError, SupervisorEvent,
+    ChiefAccess, ChiefAccessRule, ChiefAccessUpdate, OpenPermission, ReloadSummary, SendCommand, SendOutcome,
+    Supervisor, SupervisorConfig, SupervisorError, SupervisorEvent,
 };

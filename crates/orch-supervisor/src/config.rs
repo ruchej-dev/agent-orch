@@ -335,7 +335,7 @@ impl WorkspaceConfig {
         Json::object(fields).to_json_string()
     }
 
-    /// Writes the config to `path`, creating its parent directory when needed.
+    /// Writes the config to `path` atomically through a temporary file in the same directory.
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -344,8 +344,18 @@ impl WorkspaceConfig {
                 ConfigError::new(format!("cannot create config directory `{}`: {error}", parent.display()))
             })?;
         }
-        std::fs::write(path, format!("{}\n", self.to_json_string()))
-            .map_err(|error| ConfigError::new(format!("cannot write config `{}`: {error}", path.display())))
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("orch.json");
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let temp = parent.join(format!(".{name}.tmp"));
+        let text = format!("{}\n", self.to_json_string());
+        std::fs::write(&temp, text).map_err(|error| {
+            ConfigError::new(format!("cannot write temporary config `{}`: {error}", temp.display()))
+        })?;
+        std::fs::rename(&temp, path).map_err(|error| {
+            let _ = std::fs::remove_file(&temp);
+            ConfigError::new(format!("cannot replace config `{}`: {error}", path.display()))
+        })?;
+        Ok(())
     }
 }
 

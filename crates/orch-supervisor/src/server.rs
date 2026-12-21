@@ -21,8 +21,9 @@ use orch_core::jsonl::JsonlReader;
 use orch_core::{ModelChoice, StreamKey};
 
 use crate::protocol::{
-    chief_access_to_json, error_response, logged_event_to_json, model_catalog_to_json, model_to_json, ok_response,
-    open_permission_to_json, permission_answer_from_json, stream_view_to_json, supervisor_event_to_json,
+    chief_access_to_json, chief_access_update_from_json, error_response, logged_event_to_json, model_catalog_to_json,
+    model_to_json, ok_response, open_permission_to_json, permission_answer_from_json, stream_view_to_json,
+    supervisor_event_to_json,
 };
 use crate::supervisor::{SendCommand, SendOutcome, Supervisor, SupervisorEvent};
 
@@ -302,6 +303,21 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
         }
         "chief_access" => {
             let access = supervisor.chief_access().map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(chief_access_to_json(&access)))
+        }
+        "update_chief_access" => {
+            let actor = match request.get("actor") {
+                None | Some(Json::Null) => "person".to_owned(),
+                Some(Json::String(text)) => text.clone(),
+                Some(other) => {
+                    return Err(format!("`actor` must be a string or null, found {}", other.kind()));
+                }
+            };
+            if actor.trim().is_empty() {
+                return Err("`actor` must not be empty".to_owned());
+            }
+            let update = chief_access_update_from_json(request).map_err(|error| error.0)?;
+            let access = supervisor.update_chief_access(actor, update).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(chief_access_to_json(&access)))
         }
         "subscribe" => {

@@ -26,9 +26,9 @@ use orch_core::json::Json;
 use orch_core::{AgentEvent, ModelChoice, ResourceUsage, Status, StreamKey, UsageSummary};
 use orch_supervisor::protocol::{
     chief_access_from_json, logged_event_from_json, model_catalog_from_json, model_from_json,
-    open_permission_from_json, resource_usage_from_json, stream_view_from_json,
+    open_permission_from_json, permission_rules_to_json, resource_usage_from_json, stream_view_from_json,
 };
-use orch_supervisor::{ChiefAccess, LoggedEvent, OpenPermission, SocketClient, StreamView};
+use orch_supervisor::{ChiefAccess, LoggedEvent, OpenPermission, PermissionRules, SocketClient, StreamView};
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -393,6 +393,35 @@ struct ThinkingPickerState {
 struct PendingPermissionAnswer {
     open: OpenPermission,
     choice: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AccessConfirm {
+    Policy(String),
+    ResetOverrides,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccessWizardMode {
+    Add,
+    Remove,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccessWizardStep {
+    Kind,
+    Action,
+    Pattern,
+}
+
+struct AccessWizard {
+    mode: AccessWizardMode,
+    step: AccessWizardStep,
+    kind: Option<String>,
+    action: Option<String>,
+    pattern: InputEditor,
+    remove_cursor: usize,
+    pending: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -839,6 +868,7 @@ pub enum RequestTag {
     SetThinkingLevel { key: StreamKey, level: String },
     Reload,
     ChiefAccess,
+    UpdateChiefAccess,
     Answer { stream: StreamKey, request_id: String },
 }
 
@@ -913,6 +943,10 @@ pub struct TuiApp {
     access_scroll: usize,
     access_scroll_limit: Cell<usize>,
     access: Option<ChiefAccess>,
+    access_dirty: bool,
+    access_error: Option<String>,
+    access_confirm: Option<AccessConfirm>,
+    access_wizard: Option<AccessWizard>,
 }
 
 impl TuiApp {
@@ -979,6 +1013,10 @@ impl TuiApp {
             access_scroll: 0,
             access_scroll_limit: Cell::new(0),
             access: None,
+            access_dirty: false,
+            access_error: None,
+            access_confirm: None,
+            access_wizard: None,
         }
     }
 
@@ -1363,6 +1401,18 @@ impl TuiApp {
         let result = match result {
             Ok(result) => result,
             Err(error) => {
+                if matches!(&tag, RequestTag::UpdateChiefAccess) {
+                    self.access_error = Some(error);
+                    self.access_dirty = true;
+                    if let Some(wizard) = self.access_wizard.as_mut() {
+                        wizard.pending = false;
+                    }
+                    return;
+                }
+                if matches!(&tag, RequestTag::ChiefAccess) && self.access_overlay {
+                    self.access_error = Some(error);
+                    return;
+                }
                 self.last_error = Some(error);
                 return;
             }
@@ -1557,10 +1607,26 @@ impl TuiApp {
             RequestTag::ChiefAccess => match chief_access_from_json(&result) {
                 Ok(access) => {
                     self.access = Some(access);
+                    self.access_error = None;
+                    self.access_dirty = false;
                     self.last_error = None;
                 }
                 Err(error) => {
-                    self.last_error = Some(error.0);
+                    self.access_error = Some(error.0);
+                }
+            },
+            RequestTag::UpdateChiefAccess => match chief_access_from_json(&result) {
+                Ok(access) => {
+                    self.access = Some(access);
+                    self.access_error = None;
+                    self.access_dirty = false;
+                    self.access_confirm = None;
+                    self.access_wizard = None;
+                    self.last_error = None;
+                }
+                Err(error) => {
+                    self.access_error = Some(error.0);
+                    self.access_dirty = true;
                 }
             },
             RequestTag::Answer { stream, request_id } => {
@@ -1629,6 +1695,12 @@ impl TuiApp {
         }
         if self.reasoning_overlay {
             return self.handle_reasoning_key(normalize_shortcut_key(key));
+        }
+        if self.access_confirm.is_some() {
+            return self.handle_access_confirm_key(normalize_shortcut_key(key));
+        }
+        if self.access_wizard.is_some() {
+            return self.handle_access_wizard_key(normalize_shortcut_key(key));
         }
         if self.access_overlay {
             return self.handle_access_key(normalize_shortcut_key(key));
@@ -1724,6 +1796,53 @@ impl TuiApp {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
                 self.access_overlay = false;
                 self.access_scroll = 0;
+                self.access_confirm = None;
+                self.access_wizard = None;
+                self.access_error = None;
+                self.access_dirty = false;
+            }
+            KeyCode::Char('p') => {
+                let Some(access) = &self.access else {
+                    self.access_error =
+                        Some("no chief access summary loaded yet — wait for /access to reply".to_owned());
+                    return None;
+                };
+                let next = if access.policy == "auto" { "ask" } else { "auto" };
+                self.access_confirm = Some(AccessConfirm::Policy(next.to_owned()));
+                self.access_error = None;
+            }
+            KeyCode::Char('a') => {
+                self.access_wizard = Some(AccessWizard {
+                    mode: AccessWizardMode::Add,
+                    step: AccessWizardStep::Kind,
+                    kind: None,
+                    action: None,
+                    pattern: InputEditor::default(),
+                    remove_cursor: 0,
+                    pending: false,
+                });
+                self.access_error = None;
+            }
+            KeyCode::Char('x') => {
+                self.access_wizard = Some(AccessWizard {
+                    mode: AccessWizardMode::Remove,
+                    step: AccessWizardStep::Kind,
+                    kind: None,
+                    action: None,
+                    pattern: InputEditor::default(),
+                    remove_cursor: 0,
+                    pending: false,
+                });
+                self.access_error = None;
+            }
+            KeyCode::Char('r') => {
+                if self.access.is_none() {
+                    self.access_error =
+                        Some("no chief access summary loaded yet — wait for /access to reply".to_owned());
+                    return None;
+                }
+                self.access_confirm = Some(AccessConfirm::ResetOverrides);
+                self.access_error = None;
             }
             KeyCode::PageDown => {
                 self.access_scroll = self.access_scroll.saturating_add(10).min(limit);
@@ -1748,6 +1867,244 @@ impl TuiApp {
             _ => {}
         }
         None
+    }
+
+    fn send_access_update(&mut self, fields: Vec<(String, Json)>) -> Option<Action> {
+        let mut object = vec![
+            ("command".to_owned(), Json::string("update_chief_access")),
+            ("actor".to_owned(), Json::string("person")),
+        ];
+        object.extend(fields);
+        self.access_dirty = true;
+        self.access_error = None;
+        Some(Action::Request { tag: RequestTag::UpdateChiefAccess, command: Json::Object(object) })
+    }
+
+    fn handle_access_confirm_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let confirm = self.access_confirm.take()?;
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => match confirm {
+                AccessConfirm::Policy(policy) => {
+                    self.send_access_update(vec![("policy".to_owned(), Json::string(policy))])
+                }
+                AccessConfirm::ResetOverrides => {
+                    let empty = PermissionRules::default();
+                    self.send_access_update(vec![("overrides".to_owned(), permission_rules_to_json(&empty))])
+                }
+            },
+            _ => {
+                self.access_error = None;
+                self.access_dirty = false;
+                None
+            }
+        }
+    }
+
+    fn override_patterns(&self, kind: &str, action: &str) -> Vec<String> {
+        let Some(access) = &self.access else {
+            return Vec::new();
+        };
+        match (kind, action) {
+            ("path", "allow") => access.overrides.allow_paths.clone(),
+            ("path", "deny") => access.overrides.deny_paths.clone(),
+            ("command", "allow") => access.overrides.allow_commands.clone(),
+            ("command", "deny") => access.overrides.deny_commands.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn handle_access_wizard_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let mut wizard = self.access_wizard.take()?;
+        if wizard.pending {
+            self.access_wizard = Some(wizard);
+            return None;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let submit = match wizard.step {
+            AccessWizardStep::Kind => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.access_error = None;
+                        self.access_dirty = false;
+                        return None;
+                    }
+                    KeyCode::Char('p') | KeyCode::Char('1') => {
+                        wizard.kind = Some("path".to_owned());
+                        wizard.step = AccessWizardStep::Action;
+                        self.access_error = None;
+                    }
+                    KeyCode::Char('c') | KeyCode::Char('2') => {
+                        wizard.kind = Some("command".to_owned());
+                        wizard.step = AccessWizardStep::Action;
+                        self.access_error = None;
+                    }
+                    _ => {}
+                }
+                None
+            }
+            AccessWizardStep::Action => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.access_error = None;
+                        self.access_dirty = false;
+                        return None;
+                    }
+                    KeyCode::Char('a') | KeyCode::Char('1') => {
+                        wizard.action = Some("allow".to_owned());
+                        wizard.step = AccessWizardStep::Pattern;
+                        wizard.remove_cursor = 0;
+                        self.access_error = None;
+                    }
+                    KeyCode::Char('d') | KeyCode::Char('2') => {
+                        wizard.action = Some("deny".to_owned());
+                        wizard.step = AccessWizardStep::Pattern;
+                        wizard.remove_cursor = 0;
+                        self.access_error = None;
+                    }
+                    _ => {}
+                }
+                None
+            }
+            AccessWizardStep::Pattern => match wizard.mode {
+                AccessWizardMode::Remove => {
+                    let kind = wizard.kind.clone().unwrap_or_default();
+                    let action = wizard.action.clone().unwrap_or_default();
+                    let patterns = self.override_patterns(&kind, &action);
+                    match key.code {
+                        KeyCode::Esc => {
+                            self.access_error = None;
+                            self.access_dirty = false;
+                            return None;
+                        }
+                        KeyCode::Char('j') | KeyCode::Down => {
+                            if !patterns.is_empty() {
+                                wizard.remove_cursor =
+                                    wizard.remove_cursor.saturating_add(1).min(patterns.len().saturating_sub(1));
+                            }
+                        }
+                        KeyCode::Char('k') | KeyCode::Up => {
+                            wizard.remove_cursor = wizard.remove_cursor.saturating_sub(1);
+                        }
+                        KeyCode::Char('g') => wizard.remove_cursor = 0,
+                        KeyCode::Char('G') => wizard.remove_cursor = patterns.len().saturating_sub(1),
+                        KeyCode::Enter => {
+                            let Some(pattern) =
+                                patterns.get(wizard.remove_cursor.min(patterns.len().saturating_sub(1)))
+                            else {
+                                self.access_error = Some(format!("no {action} {kind} override rules to remove"));
+                                self.access_wizard = Some(wizard);
+                                return None;
+                            };
+                            let pattern = pattern.clone();
+                            let Some(access) = &self.access else {
+                                self.access_error = Some("no chief access summary loaded yet".to_owned());
+                                self.access_wizard = Some(wizard);
+                                return None;
+                            };
+                            let mut overrides = access.overrides.clone();
+                            let list = match (kind.as_str(), action.as_str()) {
+                                ("path", "allow") => &mut overrides.allow_paths,
+                                ("path", "deny") => &mut overrides.deny_paths,
+                                ("command", "allow") => &mut overrides.allow_commands,
+                                ("command", "deny") => &mut overrides.deny_commands,
+                                _ => {
+                                    self.access_wizard = Some(wizard);
+                                    return None;
+                                }
+                            };
+                            if let Some(index) = list.iter().position(|item| item == &pattern) {
+                                list.remove(index);
+                            }
+                            wizard.pending = true;
+                            self.access_wizard = Some(wizard);
+                            return self.send_access_update(vec![(
+                                "overrides".to_owned(),
+                                permission_rules_to_json(&overrides),
+                            )]);
+                        }
+                        KeyCode::Char(ch) if !ctrl && !ch.is_control() => {
+                            let len = self.override_patterns(&kind, &action).len();
+                            if len > 0 {
+                                let filter = wizard.pattern.text();
+                                let _ = filter;
+                                wizard.pattern.insert_char(ch);
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.access_wizard = Some(wizard);
+                    return None;
+                }
+                AccessWizardMode::Add => {
+                    match key.code {
+                        KeyCode::Esc => {
+                            self.access_error = None;
+                            self.access_dirty = false;
+                            return None;
+                        }
+                        KeyCode::Backspace => wizard.pattern.backspace(),
+                        KeyCode::Delete => wizard.pattern.delete_forward(),
+                        KeyCode::Left => wizard.pattern.move_left(),
+                        KeyCode::Right => wizard.pattern.move_right(),
+                        KeyCode::Home => wizard.pattern.move_line_start(),
+                        KeyCode::End => wizard.pattern.move_line_end(),
+                        KeyCode::Char('u') if ctrl => wizard.pattern.clear(),
+                        KeyCode::Enter => {
+                            let pattern = wizard.pattern.text().trim().to_owned();
+                            if pattern.is_empty() {
+                                self.access_error = Some("pattern must not be empty".to_owned());
+                                self.access_wizard = Some(wizard);
+                                return None;
+                            }
+                            let kind = wizard.kind.clone().unwrap_or_default();
+                            let action = wizard.action.clone().unwrap_or_default();
+                            {
+                                let existing = self.override_patterns(&kind, &action);
+                                if existing.iter().any(|item| item == &pattern) {
+                                    self.access_error =
+                                        Some(format!("{action} {kind} rule `{pattern}` already exists"));
+                                    self.access_wizard = Some(wizard);
+                                    return None;
+                                }
+                            }
+                            let Some(access) = &self.access else {
+                                self.access_error = Some("no chief access summary loaded yet".to_owned());
+                                self.access_wizard = Some(wizard);
+                                return None;
+                            };
+                            let mut overrides = access.overrides.clone();
+                            let list = match (kind.as_str(), action.as_str()) {
+                                ("path", "allow") => &mut overrides.allow_paths,
+                                ("path", "deny") => &mut overrides.deny_paths,
+                                ("command", "allow") => &mut overrides.allow_commands,
+                                ("command", "deny") => &mut overrides.deny_commands,
+                                _ => {
+                                    self.access_wizard = Some(wizard);
+                                    return None;
+                                }
+                            };
+                            list.push(pattern);
+                            wizard.pending = true;
+                            self.access_wizard = Some(wizard);
+                            return self.send_access_update(vec![(
+                                "overrides".to_owned(),
+                                permission_rules_to_json(&overrides),
+                            )]);
+                        }
+                        KeyCode::Char(ch)
+                            if !ctrl && !ch.is_control() && wizard.pattern.text().chars().count() < 512 =>
+                        {
+                            wizard.pattern.insert_char(ch);
+                        }
+                        _ => {}
+                    }
+                    self.access_wizard = Some(wizard);
+                    return None;
+                }
+            },
+        };
+        self.access_wizard = Some(wizard);
+        submit
     }
 
     fn handle_permission_confirm(&mut self, key: KeyEvent) -> Option<Action> {
@@ -3420,6 +3777,12 @@ impl TuiApp {
         }
         if self.access_overlay {
             self.render_access_overlay(frame, area);
+            if self.access_wizard.is_some() {
+                self.render_access_wizard(frame, area);
+            }
+            if self.access_confirm.is_some() {
+                self.render_access_confirm(frame, area);
+            }
         }
         if self.help_overlay {
             self.render_help_overlay(frame, area);
@@ -4167,8 +4530,14 @@ impl TuiApp {
                 "no chief access summary loaded yet — run /access to query the supervisor",
                 Style::default().fg(self.palette.dim),
             ));
-            if let Some(error) = &self.last_error {
+            if let Some(error) = self.access_error.as_ref().or(self.last_error.as_ref()) {
                 raw.push(Line::styled(format!("error: {error}"), Style::default().fg(self.palette.red)));
+            }
+            if self.access_dirty {
+                raw.push(Line::styled(
+                    "dirty: changes pending or unsaved",
+                    Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+                ));
             }
             return raw.iter().flat_map(|line| wrap_styled_line(line, width)).collect();
         };
@@ -4198,6 +4567,18 @@ impl TuiApp {
                 Style::default().fg(self.palette.model),
             ),
         ]));
+        if self.access_dirty {
+            raw.push(Line::styled(
+                "dirty: changes pending or unsaved — Esc in a wizard or confirmation cancels the edit",
+                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+            ));
+        }
+        if let Some(error) = &self.access_error {
+            raw.push(Line::styled(
+                format!("error: {error}"),
+                Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD),
+            ));
+        }
         raw.push(Line::raw(""));
         if access.rules.is_empty() {
             raw.push(Line::styled("Guidance rules (chief.permission_rules): none", label));
@@ -4269,7 +4650,9 @@ impl TuiApp {
     fn render_access_overlay(&self, frame: &mut Frame, area: Rect) {
         frame.render_widget(Clear, area);
         let policy = self.access.as_ref().map(|access| access.policy.as_str()).unwrap_or("?");
-        let title = format!(" Chief access — policy {policy} · j/k/PgUp/PgDn scroll · Esc/q closes ");
+        let title = format!(
+            " Chief access — policy {policy} · p policy · a add · x remove · r reset · j/k scroll · Esc/q closes "
+        );
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD))
@@ -4286,6 +4669,222 @@ impl TuiApp {
         let scroll = self.access_scroll.min(max_scroll);
         let shown: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(visible).collect();
         frame.render_widget(Paragraph::new(Text::from(shown)), inner);
+    }
+
+    fn render_access_confirm(&self, frame: &mut Frame, area: Rect) {
+        let Some(confirm) = &self.access_confirm else {
+            return;
+        };
+        let width = area.width.saturating_sub(4).clamp(1, 80);
+        let height = area.height.saturating_sub(2).clamp(1, 10);
+        let popup = Rect {
+            x: area.x.saturating_add(area.width.saturating_sub(width) / 2),
+            y: area.y.saturating_add(area.height.saturating_sub(height) / 2),
+            width,
+            height,
+        };
+        let (title, lines) = match confirm {
+            AccessConfirm::Policy(policy) => {
+                let consequence = if policy == "auto" {
+                    "the chief may answer permission requests itself following its guidance rules"
+                } else {
+                    "the chief may not answer permission requests itself; it notifies the owner instead"
+                };
+                (
+                    " Confirm chief permission policy ",
+                    vec![
+                        Line::styled(
+                            format!("Change chief.permission_policy to `{policy}`?"),
+                            Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+                        ),
+                        Line::raw(""),
+                        Line::styled(format!("Consequence: {consequence}."), Style::default().fg(self.palette.text)),
+                        Line::styled(
+                            "The change is written to orch.json, reloaded live and journaled under person.",
+                            Style::default().fg(self.palette.dim),
+                        ),
+                        Line::raw(""),
+                        Line::styled(
+                            "Press y or Enter to confirm · Esc cancels",
+                            Style::default().fg(self.palette.cyan),
+                        ),
+                    ],
+                )
+            }
+            AccessConfirm::ResetOverrides => (
+                " Reset chief permission overrides ",
+                vec![
+                    Line::styled(
+                        "Reset all chief.permission allow/deny path and command overrides?",
+                        Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+                    ),
+                    Line::raw(""),
+                    Line::styled(
+                        "Only orch.json overrides are removed; backend built-in defaults stay in effect.",
+                        Style::default().fg(self.palette.text),
+                    ),
+                    Line::styled(
+                        "The change is written to orch.json, reloaded live and journaled under person.",
+                        Style::default().fg(self.palette.dim),
+                    ),
+                    Line::raw(""),
+                    Line::styled("Press y or Enter to confirm · Esc cancels", Style::default().fg(self.palette.cyan)),
+                ],
+            ),
+        };
+        frame.render_widget(Clear, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD))
+            .title(Line::styled(title, Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD)));
+        frame.render_widget(Paragraph::new(Text::from(lines)).block(block), popup);
+    }
+
+    fn render_access_wizard(&self, frame: &mut Frame, area: Rect) {
+        let Some(wizard) = &self.access_wizard else {
+            return;
+        };
+        let width = area.width.saturating_sub(4).clamp(1, 84);
+        let height = area.height.saturating_sub(2).clamp(1, 18);
+        let popup = Rect {
+            x: area.x.saturating_add(area.width.saturating_sub(width) / 2),
+            y: area.y.saturating_add(area.height.saturating_sub(height) / 2),
+            width,
+            height,
+        };
+        let mode = match wizard.mode {
+            AccessWizardMode::Add => "Add",
+            AccessWizardMode::Remove => "Remove",
+        };
+        let step_number = match wizard.step {
+            AccessWizardStep::Kind => 1,
+            AccessWizardStep::Action => 2,
+            AccessWizardStep::Pattern => 3,
+        };
+        let mut lines = vec![
+            Line::styled(
+                format!("{mode} chief override rule — step {step_number}/3"),
+                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+            ),
+            Line::raw(""),
+        ];
+        match wizard.step {
+            AccessWizardStep::Kind => {
+                lines.push(Line::styled("Choose the rule type:", Style::default().fg(self.palette.text)));
+                lines.push(Line::styled(
+                    "  [p] path     — filesystem glob, e.g. **/.ssh/**, /var/tmp/*",
+                    Style::default().fg(self.palette.cyan),
+                ));
+                lines.push(Line::styled(
+                    "  [c] command  — shell command glob, e.g. cargo *, sudo *, git push --force*",
+                    Style::default().fg(self.palette.cyan),
+                ));
+            }
+            AccessWizardStep::Action => {
+                lines.push(Line::styled(
+                    format!("Type: {}", wizard.kind.as_deref().unwrap_or("?")),
+                    Style::default().fg(self.palette.dim),
+                ));
+                lines.push(Line::styled("Choose allow or deny:", Style::default().fg(self.palette.text)));
+                lines.push(Line::styled(
+                    "  [a] allow  — permit matching targets",
+                    Style::default().fg(self.palette.green),
+                ));
+                lines.push(Line::styled(
+                    "  [d] deny   — forbid matching targets; deny wins on the same pattern",
+                    Style::default().fg(self.palette.red),
+                ));
+            }
+            AccessWizardStep::Pattern => {
+                let kind = wizard.kind.as_deref().unwrap_or("?");
+                let action = wizard.action.as_deref().unwrap_or("?");
+                lines.push(Line::styled(
+                    format!("Type: {kind} · Action: {action}"),
+                    Style::default().fg(self.palette.dim),
+                ));
+                match wizard.mode {
+                    AccessWizardMode::Add => {
+                        lines.push(Line::styled(
+                            format!("Pattern: {}_", wizard.pattern.text()),
+                            Style::default().fg(self.palette.text).add_modifier(Modifier::BOLD),
+                        ));
+                        let syntax = if kind == "path" {
+                            "syntax hint: path glob with * and **, e.g. **/secrets/**, /var/tmp/*, ~/.config/**"
+                        } else {
+                            "syntax hint: command glob with * wildcards, e.g. cargo *, npm test, git push --force*"
+                        };
+                        lines.push(Line::styled(syntax, Style::default().fg(self.palette.cyan)));
+                        if !wizard.pattern.is_empty() {
+                            lines.push(Line::styled(
+                                format!("dirty: add {action} {kind} rule `{}`", wizard.pattern.text().trim()),
+                                Style::default().fg(self.palette.yellow),
+                            ));
+                        }
+                        lines.push(Line::styled(
+                            "Type the pattern · Backspace edit · Ctrl+U clear · Enter save · Esc cancel",
+                            Style::default().fg(self.palette.dim),
+                        ));
+                    }
+                    AccessWizardMode::Remove => {
+                        let kind = wizard.kind.clone().unwrap_or_default();
+                        let action = wizard.action.clone().unwrap_or_default();
+                        let patterns = self.override_patterns(&kind, &action);
+                        if patterns.is_empty() {
+                            lines.push(Line::styled(
+                                format!("no {action} {kind} override rules to remove"),
+                                Style::default().fg(self.palette.dim),
+                            ));
+                        } else {
+                            let filter = wizard.pattern.text().to_lowercase();
+                            let filtered: Vec<(usize, &String)> = patterns
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, pattern)| filter.is_empty() || pattern.to_lowercase().contains(&filter))
+                                .collect();
+                            let cursor = wizard.remove_cursor.min(filtered.len().saturating_sub(1));
+                            for (row, (_, pattern)) in filtered.iter().enumerate() {
+                                let marker = if row == cursor { "> " } else { "  " };
+                                let style = if row == cursor {
+                                    Style::default()
+                                        .bg(self.palette.selected_bg)
+                                        .fg(self.palette.text)
+                                        .add_modifier(Modifier::BOLD)
+                                } else {
+                                    Style::default().fg(self.palette.text)
+                                };
+                                lines.push(Line::styled(format!("{marker}{pattern}"), style));
+                            }
+                            lines.push(Line::styled(
+                                "Type to filter · j/k or Up/Down select · Enter remove · Esc cancel",
+                                Style::default().fg(self.palette.dim),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if wizard.pending {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled("saving to orch.json and reloading…", Style::default().fg(self.palette.dim)));
+        }
+        if let Some(error) = &self.access_error {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                format!("error: {error}"),
+                Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD),
+            ));
+        }
+        let inner_width = usize::from(popup.width.saturating_sub(2)).max(1);
+        let wrapped: Vec<Line<'static>> = lines.iter().flat_map(|line| wrap_styled_line(line, inner_width)).collect();
+        frame.render_widget(Clear, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.palette.focus_border).add_modifier(Modifier::BOLD))
+            .title(Line::styled(
+                format!(" {mode} chief override rule "),
+                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+            ));
+        frame.render_widget(Paragraph::new(Text::from(wrapped)).block(block), popup);
     }
 
     fn help_lines(&self) -> Vec<Line<'static>> {
@@ -4355,7 +4954,7 @@ impl TuiApp {
             entry("/model [provider/model]", "open the model picker or switch the stream model"),
             entry("/thinking [level]", "open the thinking-level picker or set the level"),
             entry("/reasoning", "open the live model reasoning overlay like v"),
-            entry("/access", "show the chief effective access policy and permission rules"),
+            entry("/access", "show/edit chief access: p policy, a add rule, x remove rule, r reset overrides"),
             entry("/zoom", "toggle zoom like Z"),
             entry("/new, /abort, /wake, /sleep", "new session, abort turn, start or stop stream"),
             entry("/select, /refresh, /supervisor", "select/copy mode, refresh, Supervisor panel"),
@@ -8718,6 +9317,193 @@ mod tests {
         let _ = press(&mut app, KeyCode::Enter);
         let _ = press(&mut app, KeyCode::Char('q'));
         assert!(!app.access_overlay, "q closes the access overlay without quitting");
+        Ok(())
+    }
+
+    #[test]
+    fn access_overlay_edits_policy_and_rules_with_confirmation_inline_errors_and_cancel()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use orch_supervisor::protocol::chief_access_to_json;
+        use orch_supervisor::{ChiefAccess, ChiefAccessRule, PermissionRules};
+
+        let base = ChiefAccess {
+            chief: Some("chief".to_owned()),
+            policy: "ask".to_owned(),
+            rules: Vec::new(),
+            overrides: PermissionRules {
+                allow_paths: vec!["/var/tmp/*".to_owned()],
+                deny_paths: vec!["**/.ssh/**".to_owned()],
+                allow_commands: Vec::new(),
+                deny_commands: vec!["curl *".to_owned()],
+            },
+            builtin: PermissionRules {
+                allow_paths: vec!["*".to_owned()],
+                deny_paths: vec!["**/.ssh/**".to_owned()],
+                allow_commands: vec!["*".to_owned()],
+                deny_commands: vec!["sudo *".to_owned()],
+            },
+            effective: vec![
+                ChiefAccessRule {
+                    kind: "path".to_owned(),
+                    action: "allow".to_owned(),
+                    pattern: "/var/tmp/*".to_owned(),
+                    source: "orch.json".to_owned(),
+                    shadowed: false,
+                },
+                ChiefAccessRule {
+                    kind: "path".to_owned(),
+                    action: "deny".to_owned(),
+                    pattern: "**/.ssh/**".to_owned(),
+                    source: "orch.json".to_owned(),
+                    shadowed: false,
+                },
+            ],
+            config_path: Some("/work/orch.json".to_owned()),
+        };
+        let mut app = TuiApp::new();
+        app.streams = vec![tui_stream_view("chief")?];
+        app.access = Some(base.clone());
+        app.access_overlay = true;
+
+        let shown = snapshot(&app, 110, 30)?;
+        assert!(
+            shown.contains("p policy")
+                && shown.contains("a add")
+                && shown.contains("x remove")
+                && shown.contains("r reset"),
+            "the overlay lists its editing keys: {shown}"
+        );
+
+        // Policy toggle asks for confirmation of the consequence and Esc restores overlay focus.
+        let _ = press(&mut app, KeyCode::Char('p'));
+        let confirm = snapshot(&app, 110, 30)?;
+        assert!(
+            confirm.contains("Change chief.permission_policy to `auto`?")
+                && confirm.contains("may answer permission requests itself")
+                && confirm.contains("Press y or Enter to confirm"),
+            "policy confirmation shows the consequence: {confirm}"
+        );
+        assert!(press(&mut app, KeyCode::Esc).is_none());
+        assert!(app.access_confirm.is_none() && app.access_overlay, "Esc restores overlay focus");
+        let _ = press(&mut app, KeyCode::Char('p'));
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y confirms the policy change")?;
+        match action {
+            Action::Request { tag: RequestTag::UpdateChiefAccess, command } => {
+                assert_eq!(command.get("command").and_then(Json::as_str), Some("update_chief_access"));
+                assert_eq!(command.get("actor").and_then(Json::as_str), Some("person"));
+                assert_eq!(command.get("policy").and_then(Json::as_str), Some("auto"));
+                assert!(command.get("overrides").is_none(), "policy edit leaves overrides alone");
+            }
+            other => return Err(format!("expected update_chief_access request, got {other:?}").into()),
+        }
+        assert!(app.access_dirty, "pending update is dirty");
+        let dirty = snapshot(&app, 110, 30)?;
+        assert!(dirty.contains("dirty:"), "dirty state is shown inline: {dirty}");
+        app.apply_response(RequestTag::UpdateChiefAccess, Err("the supervisor refused the edit".to_owned()));
+        assert!(app.access_error.is_some() && app.access_dirty, "error keeps the edit dirty");
+        let error = snapshot(&app, 110, 30)?;
+        assert!(error.contains("error: the supervisor refused the edit"), "error is shown inline: {error}");
+        let mut updated = base.clone();
+        updated.policy = "auto".to_owned();
+        app.apply_response(RequestTag::UpdateChiefAccess, Ok(chief_access_to_json(&updated)));
+        assert!(!app.access_dirty && app.access_error.is_none(), "a successful save clears dirty and error");
+        assert!(snapshot(&app, 110, 30)?.contains("Chief access — policy auto"));
+
+        // Add-rule wizard walks type -> action -> pattern with syntax hints and keeps its draft on error.
+        let _ = press(&mut app, KeyCode::Char('a'));
+        let start = snapshot(&app, 110, 30)?;
+        assert!(
+            start.contains("Add chief override rule") && start.contains("step 1/3") && start.contains("[p] path"),
+            "add wizard starts at the type step: {start}"
+        );
+        let _ = press(&mut app, KeyCode::Char('p'));
+        let action_step = snapshot(&app, 110, 30)?;
+        assert!(action_step.contains("step 2/3") && action_step.contains("[a] allow"), "action step: {action_step}");
+        let _ = press(&mut app, KeyCode::Char('a'));
+        let pattern_step = snapshot(&app, 110, 30)?;
+        assert!(
+            pattern_step.contains("syntax hint: path glob") && pattern_step.contains("Pattern:"),
+            "pattern step shows syntax hints: {pattern_step}"
+        );
+        for ch in "/tmp/scratch/*".chars() {
+            let _ = press(&mut app, KeyCode::Char(ch));
+        }
+        let draft = snapshot(&app, 110, 30)?;
+        assert!(draft.contains("/tmp/scratch/*") && draft.contains("dirty: add allow path"), "draft is dirty: {draft}");
+        let action = press(&mut app, KeyCode::Enter).ok_or("Enter submits the new rule")?;
+        match action {
+            Action::Request { tag: RequestTag::UpdateChiefAccess, command } => {
+                let overrides = command.get("overrides").ok_or("override payload")?;
+                let paths = overrides
+                    .get("allow")
+                    .and_then(|allow| allow.get("paths"))
+                    .and_then(Json::as_array)
+                    .ok_or("allow paths array")?;
+                assert!(paths.iter().any(|item| item.as_str() == Some("/tmp/scratch/*")));
+            }
+            other => return Err(format!("expected update_chief_access request, got {other:?}").into()),
+        }
+        assert!(app.access_wizard.as_ref().is_some_and(|wizard| wizard.pending), "wizard waits for the reply");
+        app.apply_response(RequestTag::UpdateChiefAccess, Err("pattern is not allowed".to_owned()));
+        let rejected = snapshot(&app, 110, 30)?;
+        assert!(
+            rejected.contains("error: pattern is not allowed") && rejected.contains("/tmp/scratch/*"),
+            "the error stays inline without losing the draft: {rejected}"
+        );
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(app.access_wizard.is_none() && app.access_overlay, "cancelling the wizard restores overlay focus");
+        assert!(!app.access_dirty && app.access_error.is_none(), "cancel clears draft error and dirty state");
+
+        // Remove-rule wizard and reset use the same validated update path.
+        let _ = press(&mut app, KeyCode::Char('x'));
+        let _ = press(&mut app, KeyCode::Char('p'));
+        let _ = press(&mut app, KeyCode::Char('a'));
+        let remove = snapshot(&app, 110, 30)?;
+        assert!(
+            remove.contains("Remove chief override rule") && remove.contains("> /var/tmp/*"),
+            "remover lists rules: {remove}"
+        );
+        let action = press(&mut app, KeyCode::Enter).ok_or("Enter removes the selected override")?;
+        match action {
+            Action::Request { tag: RequestTag::UpdateChiefAccess, command } => {
+                let paths = command
+                    .get("overrides")
+                    .and_then(|overrides| overrides.get("allow"))
+                    .and_then(|allow| allow.get("paths"))
+                    .and_then(Json::as_array)
+                    .ok_or("allow paths array")?;
+                assert!(paths.is_empty(), "the selected override rule was removed");
+            }
+            other => return Err(format!("expected update_chief_access request, got {other:?}").into()),
+        }
+        let mut removed = updated.clone();
+        removed.overrides.allow_paths.clear();
+        app.apply_response(RequestTag::UpdateChiefAccess, Ok(chief_access_to_json(&removed)));
+        assert!(app.access_wizard.is_none(), "success closes the wizard");
+
+        let _ = press(&mut app, KeyCode::Char('r'));
+        let reset_confirm = snapshot(&app, 110, 30)?;
+        assert!(
+            reset_confirm.contains("Reset all chief.permission allow/deny"),
+            "reset asks confirmation: {reset_confirm}"
+        );
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y confirms reset")?;
+        match action {
+            Action::Request { tag: RequestTag::UpdateChiefAccess, command } => {
+                let overrides = command.get("overrides").ok_or("override payload")?;
+                for (side, field) in
+                    [("allow", "paths"), ("allow", "commands"), ("deny", "paths"), ("deny", "commands")]
+                {
+                    let list = overrides
+                        .get(side)
+                        .and_then(|value| value.get(field))
+                        .and_then(Json::as_array)
+                        .ok_or("override array")?;
+                    assert!(list.is_empty(), "reset clears {side}.{field}");
+                }
+            }
+            other => return Err(format!("expected update_chief_access request, got {other:?}").into()),
+        }
         Ok(())
     }
 

@@ -143,6 +143,17 @@ pub struct ChiefAccess {
     pub config_path: Option<String>,
 }
 
+/// A validated request to edit the chief's access settings in `orch.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChiefAccessUpdate {
+    /// New `chief.permission_policy`, when changing it.
+    pub policy: Option<ChiefPermissionPolicy>,
+    /// New `chief.permission_rules` guidance lines, when changing them.
+    pub permission_rules: Option<Vec<String>>,
+    /// New `chief.permission` path/command overrides, when changing them.
+    pub overrides: Option<PermissionRules>,
+}
+
 /// A command sent to one stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendCommand {
@@ -274,6 +285,7 @@ enum Command {
     AvailableModels(StreamKey),
     RecentEvents { key: StreamKey, limit: Option<usize> },
     ChiefAccess,
+    UpdateChiefAccess { actor: String, update: ChiefAccessUpdate },
     Subscribe,
 }
 
@@ -550,6 +562,22 @@ impl Supervisor {
         }
     }
 
+    /// Validates, atomically saves and applies an edit to the chief's access settings.
+    pub fn update_chief_access(
+        &self,
+        actor: impl Into<String>,
+        update: ChiefAccessUpdate,
+    ) -> Result<ChiefAccess, SupervisorError> {
+        let actor = actor.into();
+        if actor.trim().is_empty() {
+            return Err(SupervisorError::new("a chief access update needs a non-empty actor"));
+        }
+        match self.request(Command::UpdateChiefAccess { actor, update })? {
+            Response::ChiefAccess(access) => Ok(*access),
+            other => Err(wrong_reply("update_chief_access", &other)),
+        }
+    }
+
     /// Reloads the workspace config file, applying new streams, settings and removals live.
     pub fn reload(&self) -> Result<ReloadSummary, SupervisorError> {
         match self.request(Command::Reload)? {
@@ -799,27 +827,9 @@ impl LoopState {
                 let runtime = self.streams.get(&key).ok_or_else(|| unknown_stream(&key))?;
                 Ok(Response::Events(runtime.events.recent(limit)))
             }
-            Command::ChiefAccess => {
-                let chief = self.chief.clone();
-                let backend_name =
-                    chief.as_ref().and_then(|key| self.streams.get(key)).map(|runtime| runtime.spec.backend.clone());
-                let builtin = backend_name
-                    .as_deref()
-                    .and_then(|name| self.backends.get(name))
-                    .map(|backend| backend.chief_permission_defaults())
-                    .unwrap_or_default();
-                let builtin: PermissionRules = builtin.into();
-                let overrides = self.chief_permissions.clone();
-                let effective = effective_chief_rules(&builtin, &overrides);
-                Ok(Response::ChiefAccess(Box::new(ChiefAccess {
-                    chief: chief.map(|key| key.to_string()),
-                    policy: self.chief_permission_policy.word().to_owned(),
-                    rules: self.chief_permission_rules.clone(),
-                    overrides,
-                    builtin,
-                    effective,
-                    config_path: self.config_path.as_ref().map(|path| path.display().to_string()),
-                })))
+            Command::ChiefAccess => Ok(Response::ChiefAccess(Box::new(self.build_chief_access()))),
+            Command::UpdateChiefAccess { actor, update } => {
+                self.update_chief_access(&actor, update).map(|access| Response::ChiefAccess(Box::new(access)))
             }
             Command::Subscribe => {
                 let (sender, receiver) = mpsc::channel();
@@ -827,6 +837,80 @@ impl LoopState {
                 Ok(Response::Subscription(receiver))
             }
         }
+    }
+
+    fn build_chief_access(&self) -> ChiefAccess {
+        let chief = self.chief.clone();
+        let backend_name =
+            chief.as_ref().and_then(|key| self.streams.get(key)).map(|runtime| runtime.spec.backend.clone());
+        let builtin = backend_name
+            .as_deref()
+            .and_then(|name| self.backends.get(name))
+            .map(|backend| backend.chief_permission_defaults())
+            .unwrap_or_default();
+        let builtin: PermissionRules = builtin.into();
+        let overrides = self.chief_permissions.clone();
+        let effective = effective_chief_rules(&builtin, &overrides);
+        ChiefAccess {
+            chief: chief.map(|key| key.to_string()),
+            policy: self.chief_permission_policy.word().to_owned(),
+            rules: self.chief_permission_rules.clone(),
+            overrides,
+            builtin,
+            effective,
+            config_path: self.config_path.as_ref().map(|path| path.display().to_string()),
+        }
+    }
+
+    fn update_chief_access(&mut self, actor: &str, update: ChiefAccessUpdate) -> Result<ChiefAccess, SupervisorError> {
+        let Some(path) = self.config_path.clone() else {
+            return Err(SupervisorError::new(
+                "this supervisor has no config file to edit; start `orch serve --config <path>`",
+            ));
+        };
+        if let Some(chief) = &self.chief
+            && let Some(runtime) = self.streams.get(chief)
+            && is_busy_status(runtime.status)
+        {
+            return Err(SupervisorError::new(format!(
+                "cannot change chief access while stream `{chief}` is {}; finish or abort its turn first",
+                runtime.status.word()
+            )));
+        }
+        let mut workspace = WorkspaceConfig::load(&path).map_err(|error| {
+            SupervisorError::new(format!("cannot read config `{}` before editing: {}", path.display(), error.0))
+        })?;
+        if let Some(policy) = update.policy {
+            workspace.chief_permission_policy = policy;
+        }
+        if let Some(rules) = update.permission_rules {
+            if rules.iter().any(|rule| rule.trim().is_empty()) {
+                return Err(SupervisorError::new("every `chief.permission_rules` entry must be non-empty"));
+            }
+            workspace.chief_permission_rules = rules;
+        }
+        if let Some(overrides) = update.overrides {
+            workspace.chief_permissions = overrides;
+        }
+        // Round-trip through WorkspaceConfig::parse so the exact schema validation applies.
+        let text = workspace.to_json_string();
+        let validated = WorkspaceConfig::parse(&text)
+            .map_err(|error| SupervisorError::new(format!("chief access update is invalid: {}", error.0)))?;
+        validated.save(&path).map_err(|error| {
+            SupervisorError::new(format!("cannot save chief access to `{}`: {}", path.display(), error.0))
+        })?;
+        self.reload_config()?;
+        self.journal
+            .record_chief_access(
+                actor,
+                self.chief_permission_policy.word(),
+                &self.chief_permission_rules,
+                &self.chief_permissions,
+            )
+            .map_err(|error| {
+                SupervisorError::new(format!("chief access was saved but could not be journaled: {}", error.0))
+            })?;
+        Ok(self.build_chief_access())
     }
 
     fn add_stream(&mut self, spec: StreamSpec) -> Result<StreamView, SupervisorError> {

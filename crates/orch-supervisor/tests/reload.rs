@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use orch_core::{AgentEvent, AgentUsage, ModelChoice, Status, StreamKey};
 use orch_supervisor::fake::{FakeBackend, FakeCall};
-use orch_supervisor::{Supervisor, SupervisorConfig, WorkspaceConfig, chief_system_prompt};
+use orch_supervisor::{
+    ChiefAccessUpdate, ChiefPermissionPolicy, PermissionRules, Supervisor, SupervisorConfig, WorkspaceConfig,
+    chief_system_prompt,
+};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -473,5 +476,112 @@ fn reload_applies_changed_chief_permission_overrides_on_chief_relaunch() -> Test
     let launch = control.launches(&chief).last().cloned().ok_or("chief relaunched")?;
     assert_eq!(launch.permissions.allow_commands, vec!["cargo *".to_owned()]);
     assert_eq!(launch.permissions.deny_commands, vec!["curl *".to_owned()]);
+    Ok(())
+}
+
+#[test]
+fn update_chief_access_validates_saves_atomically_reloads_journals_and_refuses_busy_chief() -> TestResult {
+    let temp = TempRoot::new("access-edit")?;
+    let config_path = temp.path().join("orch.json");
+    let dev_dir = temp.path().join("dev");
+    let chief_dir = temp.path().join("chief");
+    for dir in [&dev_dir, &chief_dir] {
+        std::fs::create_dir_all(dir)?;
+    }
+    let initial = format!(
+        r#"{{ "streams": [
+        {{ "key": "dev", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m1" }} }},
+        {{ "key": "chief", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m3" }} }}
+    ], "chief": {{ "stream": "chief", "permission_policy": "ask", "instructions": "initial" }} }}"#,
+        dev_dir.display(),
+        chief_dir.display()
+    );
+    let (supervisor, control) = start_supervisor(&temp, &config_path, &initial, Duration::from_secs(1))?;
+    let chief = key("chief")?;
+    control.set_chief_permission_rules(PermissionRules {
+        allow_paths: vec!["*".to_owned()],
+        deny_paths: vec!["**/.ssh/**".to_owned()],
+        allow_commands: vec!["*".to_owned()],
+        deny_commands: vec!["sudo *".to_owned()],
+    });
+    let overrides = PermissionRules {
+        allow_paths: vec!["/var/tmp/*".to_owned(), "**/.ssh/**".to_owned()],
+        deny_paths: vec!["**/custom/**".to_owned()],
+        allow_commands: vec!["cargo *".to_owned()],
+        deny_commands: vec!["curl *".to_owned()],
+    };
+    let access = supervisor.update_chief_access(
+        "chief-agent",
+        ChiefAccessUpdate {
+            policy: Some(ChiefPermissionPolicy::Auto),
+            permission_rules: Some(vec!["never read .env files".to_owned()]),
+            overrides: Some(overrides.clone()),
+        },
+    )?;
+    assert_eq!(access.policy, "auto");
+    assert_eq!(access.rules, vec!["never read .env files".to_owned()]);
+    assert_eq!(access.overrides, overrides);
+    assert_eq!(access.builtin.deny_paths, vec!["**/.ssh/**".to_owned()]);
+    assert!(access.effective.iter().any(|rule| {
+        rule.kind == "path" && rule.action == "allow" && rule.pattern == "**/.ssh/**" && rule.shadowed
+    }));
+
+    // The saved file is valid config and no temporary file remains.
+    let saved = std::fs::read_to_string(&config_path)?;
+    let parsed = WorkspaceConfig::parse(&saved)?;
+    assert_eq!(parsed.chief_permission_policy, ChiefPermissionPolicy::Auto);
+    assert_eq!(parsed.chief_permission_rules, vec!["never read .env files".to_owned()]);
+    assert_eq!(parsed.chief_permissions, overrides);
+    assert!(!temp.path().join(".orch.json.tmp").exists(), "atomic save leaves no temporary file");
+
+    // The live supervisor and the next chief launch see the new policy and overrides.
+    let launch = control.launches(&chief).last().cloned().ok_or("chief relaunched")?;
+    assert_eq!(control.launches(&chief).len(), 2, "the idle chief is relaunched with the new settings");
+    assert_eq!(launch.permissions, overrides);
+    assert!(
+        launch.instructions.as_deref().is_some_and(|text| {
+            text.contains("never read .env files") && text.contains("Permission policy: you may answer")
+        }),
+        "the chief prompt carries the new policy and guidance rules"
+    );
+    let journal = std::fs::read_to_string(temp.path().join(".orch/journal.jsonl"))?;
+    assert!(
+        journal.contains("\"type\":\"chief_access\"")
+            && journal.contains("\"actor\":\"chief-agent\"")
+            && journal.contains("\"policy\":\"auto\""),
+        "the edit is journaled with its actor: {journal}"
+    );
+
+    // A busy chief refuses the edit before writing anything.
+    assert_eq!(
+        supervisor.send(&chief, orch_supervisor::SendCommand::Prompt("work".to_owned()))?,
+        orch_supervisor::SendOutcome::Started
+    );
+    let before = std::fs::read_to_string(&config_path)?;
+    let error = supervisor
+        .update_chief_access(
+            "person",
+            ChiefAccessUpdate { policy: Some(ChiefPermissionPolicy::Ask), ..ChiefAccessUpdate::default() },
+        )
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(
+        error.contains("cannot change chief access") && error.contains("working"),
+        "busy refusal is readable: {error}"
+    );
+    assert_eq!(std::fs::read_to_string(&config_path)?, before, "busy refusal leaves config untouched");
+
+    assert!(control.emit(&chief, AgentEvent::TurnEnded));
+    wait_for(|| supervisor.stream(&chief).is_ok_and(|view| view.status == Status::Idle), "chief idle")?;
+    let invalid = PermissionRules { allow_paths: vec!["  ".to_owned()], ..PermissionRules::default() };
+    let error = supervisor
+        .update_chief_access("person", ChiefAccessUpdate { overrides: Some(invalid), ..ChiefAccessUpdate::default() })
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(error.contains("invalid") || error.contains("non-empty"), "validation error is readable: {error}");
+    assert_eq!(std::fs::read_to_string(&config_path)?, before, "invalid edit leaves config untouched");
+    assert!(!temp.path().join(".orch.json.tmp").exists(), "failed save leaves no temporary file");
     Ok(())
 }

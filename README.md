@@ -328,13 +328,27 @@ full body.
   the input (the draft stays for that stream). Built-in commands: `/model [provider/model]` (open the picker or switch the selected
   stream), `/thinking [level]` (open the level picker or set the selected stream's level),
   `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/zoom`, `/refresh`, `/reasoning` (opens the live
-  reasoning overlay), `/help` (opens the keyboard help overlay), `/quit`; unknown `/text` is sent
-  to the agent as a prompt
+  reasoning overlay), `/access` (shows/edits the chief's effective access policy and permission
+  rules), `/help` (opens the keyboard help overlay), `/quit`; unknown `/text` is sent to the agent
+  as a prompt
 - `v` — open a scrollable live reasoning overlay for the selected stream (`j`/`k`, `PgUp`/`PgDn`,
   `g`/`G` scroll; `Esc`/`v`/`q` closes). While a stream is working its card shows a compact
   `thinking: <last line>` indicator. The bounded latest-reasoning buffer comes from the backend's
   thinking deltas and final thinking blocks, is never written to the journal or snapshots, is
   marked finished at turn end and cleared by a new session
+- `/access` (and in the slash menu) opens the Chief access overlay: policy mode `ask` or `auto`
+  with a one-line consequence, the chief stream and config file path, guidance rules from
+  `chief.permission_rules`, and grouped path/command allow/deny rules with `[built-in]` or
+  `[orch.json]` source badges, marking any allow shadowed by a same-pattern deny. The backend's
+  built-in chief defaults are reported through the supervisor's `chief_access` query; `j`/`k`,
+  `PgUp`/`PgDn`, `g`/`G` scroll and `Esc`/`q` closes. In the overlay, `p` toggles `ask`/`auto`
+  after a confirmation that names the consequence, `a` adds and `x` removes an override rule
+  through a type (path/command) → action (allow/deny) → pattern wizard with glob syntax hints,
+  and `r` resets all `orch.json` overrides after confirmation. Edits are validated and saved
+  atomically to `orch.json`, applied live (the next chief launch gets the new policy/rules and
+  the server tool gets the new policy), journaled with the actor, and refused with a readable
+  sentence while the chief is busy; dirty and error state stay inline, a rejected pattern keeps
+  the draft, and `Esc` cancels a wizard or confirmation back to the overlay
 - `x` — abort the selected stream's turn
 - `w` — wake/start the selected sleeping stream's agent process; `z` — stop an idle selected
   stream's process (the chief stream always runs and cannot be stopped; a busy stream must be
@@ -440,7 +454,11 @@ A `chief` object may name the default `chief` stream even when `streams` has no 
 (`orch serve` creates `.orch/chief` for it automatically); any other missing chief stream key is
 refused. `permission_policy` is `ask` by default (the chief may not answer permissions itself and must
 `notify_owner`) or `auto` (the chief answers following its generic safety rules plus
-`permission_rules`). `instructions` is project-specific text added to the chief's system prompt;
+`permission_rules`). `orch tui`'s `/access` overlay shows the active policy, guidance rules,
+effective path/command rules with `[built-in]`/`[orch.json]` sources, shadowed allows and the
+config file path, and can edit the policy and overrides (saved atomically to `orch.json`, applied
+live and journaled under the actor; refused while the chief is busy). `instructions` is
+project-specific text added to the chief's system prompt;
 the generic role/tool description is injected automatically through the backend's
 `--append-system-prompt`. On a `pi` backend the supervisor writes/updates the `orch` entry in
 `~/.pi/agent/mcp.json` when launching the chief stream, preserving other servers; ordinary streams

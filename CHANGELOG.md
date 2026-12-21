@@ -7,6 +7,11 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- The `orch tui` `/access` overlay can now edit the chief access policy: `p` toggles
+  `ask`/`auto` with a consequence confirmation, `a`/`x` open a type/action/pattern wizard to add
+  or remove path/command overrides with syntax hints, and `r` resets overrides after confirmation.
+  Edits are validated and saved atomically to `orch.json`, applied live, journaled with the actor,
+  refused while the chief is busy, and show dirty/error state inline without losing the draft (B27).
 - `orch tui` gains a `/access` overlay showing the chief's effective access policy (`ask` or
   `auto`) with its one-line consequence, guidance rules, the config file path, and grouped path
   and command allow/deny rules with built-in or `orch.json` source badges, shadowed allows and the
