@@ -483,8 +483,11 @@ supports it, and sleeping keeps the resume token.
   tokens/cost/context metrics . CPU 12.5% . RAM 128M
 .fi
 .PP
-Stream cards show each stream's thinking level when its backend reports one, and the chief stream
-shows a robot icon in its row and transcript title.  Sleeping rows are
+Stream cards show each stream's thinking level when its backend reports one.  The chief stream
+shows a robot icon to the left of its name in its row and at the left of its transcript title, and
+working streams animate a braille spinner before
+.B working
+like pi's working indicator.  Sleeping rows are
 dim gray; working is bright yellow, waiting bright red, crashed bright magenta, resuming bright
 cyan and idle bright green.  The chief stream row is pinned at the bottom of the stream list while
 the other streams scroll above it, and Space jumps to the chief or back to the last other stream

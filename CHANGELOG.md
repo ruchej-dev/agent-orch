@@ -7,8 +7,11 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
-- The chief stream shows a robot icon 🤖 in its stream row and transcript title so it stands out
-  in the console (B15).
+- The chief stream shows a robot icon 🤖 to the left of its name in its stream row and transcript
+  title so it stands out in the console (B15).
+- Working streams animate a braille spinner before `working` in their stream card and the selected
+  stream info line, like pi's working indicator, so the console shows when an agent is thinking
+  (B16).
 - The chief stream now gets broad built-in tool permissions in every project (path/write/edit,
   bash and external directories allowed, with critical secrets, privilege escalation and
   destructive commands still denied), and `chief.permission.allow`/`deny` path and command

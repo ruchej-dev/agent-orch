@@ -14,7 +14,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode,
@@ -804,6 +804,7 @@ pub enum Action {
 pub struct TuiApp {
     streams: Vec<StreamView>,
     last_activity: HashMap<StreamKey, String>,
+    spinner_frame: usize,
     logs: HashMap<StreamKey, Vec<LoggedEvent>>,
     permissions: Vec<OpenPermission>,
     selected: usize,
@@ -835,6 +836,7 @@ impl TuiApp {
         Self {
             streams: Vec::new(),
             last_activity: HashMap::new(),
+            spinner_frame: 0,
             logs: HashMap::new(),
             permissions: Vec::new(),
             selected: 0,
@@ -892,6 +894,23 @@ impl TuiApp {
     /// Whether the terminal should capture mouse clicks (false in select/copy mode).
     pub fn mouse_capture_enabled(&self) -> bool {
         !self.select_mode
+    }
+
+    /// Advances the working spinner one frame; the console loop calls this on a timer.
+    fn advance_spinner(&mut self) {
+        let next = self.spinner_frame.saturating_add(1);
+        self.spinner_frame = if next < SPINNER_FRAMES.len() { next } else { 0 };
+    }
+
+    fn spinner_frame(&self) -> &'static str {
+        SPINNER_FRAMES.get(self.spinner_frame).copied().unwrap_or("⠋")
+    }
+
+    fn status_label(&self, status: Status) -> String {
+        match status {
+            Status::Working => format!("{} {}", self.spinner_frame(), status.word()),
+            _ => status.word().to_owned(),
+        }
     }
 
     /// The currently selected stream key, when any stream exists.
@@ -2254,17 +2273,17 @@ impl TuiApp {
             Style::default()
         };
         let status_style = self.palette.status_color(view.status);
-        let head = Line::from(vec![
-            Span::styled(marker.to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
+        let mut head_spans = vec![Span::styled(marker.to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD))];
+        if is_chief_stream(&view.key) {
+            head_spans.push(Span::styled(format!("{CHIEF_ICON} "), base.fg(status_style).add_modifier(Modifier::BOLD)));
+        }
+        head_spans.extend([
             Span::styled(view.key.to_string(), base.fg(status_style).add_modifier(Modifier::BOLD)),
             Span::styled(label, base.fg(status_style)),
             Span::styled(" · ".to_owned(), base.fg(status_style)),
-            Span::styled(view.status.word().to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD)),
-            Span::styled(
-                if is_chief_stream(&view.key) { format!(" {CHIEF_ICON}") } else { String::new() },
-                base.fg(status_style),
-            ),
+            Span::styled(self.status_label(view.status), base.fg(status_style).add_modifier(Modifier::BOLD)),
         ]);
+        let head = Line::from(head_spans);
         let mut detail_spans = vec![Span::styled("   ".to_owned(), base.fg(status_style))];
         if let Some(level) = &view.thinking_level {
             detail_spans.push(Span::styled(format!("thinking {level}"), base.fg(self.palette.model)));
@@ -2363,10 +2382,10 @@ impl TuiApp {
             }
         }
         let shown: Vec<Line> = entries.into_iter().map(|(line, _)| line).collect();
-        let icon = if is_chief_stream(&view.key) { format!(" {CHIEF_ICON}") } else { String::new() };
+        let icon = if is_chief_stream(&view.key) { format!("{CHIEF_ICON} ") } else { String::new() };
         let title = match &view.label {
-            Some(label) => format!("Stream `{}` ({label}){icon} — transcript", view.key),
-            None => format!("Stream `{}`{icon} — transcript", view.key),
+            Some(label) => format!("{icon}Stream `{}` ({label}) — transcript", view.key),
+            None => format!("{icon}Stream `{}` — transcript", view.key),
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -2526,7 +2545,7 @@ impl TuiApp {
                             Span::styled(label, Style::default().fg(self.palette.dim)),
                             Span::styled(" · ".to_owned(), Style::default().fg(self.palette.muted)),
                             Span::styled(
-                                view.status.word().to_owned(),
+                                self.status_label(view.status),
                                 Style::default().fg(color).add_modifier(Modifier::BOLD),
                             ),
                             Span::styled(" · ".to_owned(), Style::default().fg(self.palette.muted)),
@@ -2949,6 +2968,8 @@ fn format_usage_summary(usage: &UsageSummary) -> String {
 }
 
 const CHIEF_ICON: &str = "🤖";
+const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPINNER_INTERVAL: Duration = Duration::from_millis(80);
 
 fn is_chief_stream(key: &StreamKey) -> bool {
     key.as_str() == "chief"
@@ -3403,6 +3424,7 @@ fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
     let mut client: Option<SocketClient> = None;
     let mut mouse_captured = true;
     refresh_from_supervisor(&mut app, &mut client, &socket);
+    let mut last_spinner = Instant::now();
     loop {
         while let Ok(message) = net_rx.try_recv() {
             match message {
@@ -3424,6 +3446,11 @@ fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
         }
         if app.take_refresh() {
             refresh_from_supervisor(&mut app, &mut client, &socket);
+        }
+        let working = app.streams.iter().any(|view| view.status == Status::Working);
+        if working && last_spinner.elapsed() >= SPINNER_INTERVAL {
+            app.advance_spinner();
+            last_spinner = Instant::now();
         }
         terminal.draw(|frame| app.render(frame)).map_err(|error| format!("cannot draw the console: {error}"))?;
         if event::poll(Duration::from_millis(50)).map_err(|error| format!("cannot poll the terminal: {error}"))? {
@@ -4156,14 +4183,58 @@ mod tests {
         let chief_row = lines.iter().position(|line| line.contains("chief ·")).ok_or("chief row")?;
         let divider_row = lines.get(chief_row.saturating_sub(1)).ok_or("divider row")?;
         assert!(divider_row.contains("────"), "a horizontal divider sits above chief: {snap}");
-        assert!(
-            lines.get(chief_row).is_some_and(|line| line.contains(CHIEF_ICON)),
-            "chief shows the robot icon: {snap}"
-        );
+        let chief_line = lines.get(chief_row).ok_or("chief row line")?;
+        let icon_at = chief_line.find(CHIEF_ICON).ok_or("chief icon")?;
+        let name_at = chief_line.find("chief").ok_or("chief name")?;
+        assert!(icon_at < name_at, "the robot icon sits to the left of the chief label: {snap}");
         assert!(
             lines.iter().filter(|line| line.contains("dev ·")).all(|line| !line.contains(CHIEF_ICON)),
             "ordinary streams do not get the robot icon: {snap}"
         );
+        Ok(())
+    }
+    #[test]
+    fn working_streams_animate_a_spinner_like_pi() -> Result<(), Box<dyn std::error::Error>> {
+        let view = |name: &str, status: Status| StreamView {
+            key: StreamKey::new(name).expect("valid key"),
+            workdir: PathBuf::from(format!("/tmp/{name}")),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+            thinking_level: None,
+            resources: None,
+        };
+        let mut app = TuiApp::new();
+        app.streams = vec![view("dev", Status::Working), view("quiet", Status::Idle)];
+        let frame0 = SPINNER_FRAMES.first().copied().unwrap_or("⠋");
+        let frame1 = SPINNER_FRAMES.get(1).copied().unwrap_or("");
+        let first = snapshot(&app, 80, 20)?;
+        assert!(first.contains(&format!("dev · {frame0} working")), "working row shows the spinner: {first}");
+        assert!(
+            first.lines().any(|line| line.contains(&format!("stream dev · {frame0} working"))),
+            "selected info line shows the spinner: {first}"
+        );
+        assert!(first.contains("quiet · idle"), "idle row keeps plain status: {first}");
+        let spinning_lines =
+            first.lines().filter(|line| SPINNER_FRAMES.iter().any(|frame| line.contains(frame))).count();
+        assert_eq!(spinning_lines, 2, "only the working stream card and info line spin: {first}");
+        app.advance_spinner();
+        let second = snapshot(&app, 80, 20)?;
+        assert!(second.contains(&format!("dev · {frame1} working")), "the next animation frame is shown: {second}");
+        assert!(
+            second.lines().any(|line| line.contains(&format!("stream dev · {frame1} working"))),
+            "the info line advances too: {second}"
+        );
+        for _ in 0..SPINNER_FRAMES.len().saturating_sub(1) {
+            app.advance_spinner();
+        }
+        let wrapped = snapshot(&app, 80, 20)?;
+        assert!(wrapped.contains(&format!("dev · {frame0} working")), "spinner frames wrap around: {wrapped}");
         Ok(())
     }
     #[test]
@@ -4217,10 +4288,17 @@ mod tests {
         assert!(app.take_refresh(), "jumping to the chief reloads its transcript");
         let jumped = snapshot(&app, 80, 24)?;
         let left = left_panel(&jumped);
-        assert!(left.contains("> chief"), "the chief row is selected after Space: {left}");
         assert!(
-            jumped.lines().any(|line| line.contains("Stream `chief`") && line.contains(CHIEF_ICON)),
-            "the chief transcript title carries the robot icon: {jumped}"
+            left.contains("> 🤖") && left.lines().any(|line| line.contains("> ") && line.contains("chief ·")),
+            "the chief row is selected after Space: {left}"
+        );
+        assert!(
+            jumped.lines().any(|line| {
+                let Some(icon_at) = line.find(CHIEF_ICON) else { return false };
+                let Some(title_at) = line.find("Stream `chief`") else { return false };
+                icon_at < title_at
+            }),
+            "the chief transcript title puts the robot icon left of its caption: {jumped}"
         );
         let _ = app.take_refresh();
         let _ = press(&mut app, KeyCode::Char(' '));

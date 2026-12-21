@@ -239,19 +239,21 @@ not edit pi settings, so a local model whose provider only exposes one level nee
 │   stream/agent · sleeping  ││ tool call bash: cargo test                                  │ │
 │   stream/catalog · sleeping││ tool result bash ok: 42 passed                               │ │
 │   ──────────────────────── ││ — turn ended —                                              │ │
-│   chief · working 🤖       ││ image: /tmp/shot.png                                        │ │
+│   🤖 chief · ⠋ working     ││ image: /tmp/shot.png                                        │ │
 └────────────────────────────┘└─────────────────────────────────────────────────────────────┘ │
 ┌ Permissions (0)────────────────────────────────────────────────────────────────────────────┐
 │ no open permission requests                                                                │
 └────────────────────────────────────────────────────────────────────────────┘
 Tab focus · j/k move/scroll · Space chief toggle · i prompt · x abort · w wake · z sleep · m models · t thinking · …
-stream stream/core (stream/core) · working · model opencode-go-2/deepseek-v4.1-flash · thinking high · /work/…
+stream stream/core (stream/core) · ⠋ working · model opencode-go-2/deepseek-v4.1-flash · thinking high · /work/…
 ↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto) · CPU 12.5% · RAM 128M
 ```
 
-The chief stream shows a robot icon 🤖 in its row and transcript title. Sleeping streams are dim
-gray; working is bright yellow, waiting for permission bright red, crashed bright magenta, resuming
-bright cyan and idle bright green. Long transcript lines wrap;
+The chief stream shows a robot icon 🤖 to the left of its name in its row and at the left of its
+transcript title. Working streams animate a braille spinner (⠋⠙⠹…) before `working` like pi's
+working indicator, so you can see an agent is thinking; sleeping streams are dim gray, working is
+bright yellow, waiting for permission bright red, crashed bright magenta, resuming bright cyan and
+idle bright green. Long transcript lines wrap;
 the input box grows with multi-line prompts and the model and thinking-level pickers have a search
 field.
 

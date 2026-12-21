@@ -19,6 +19,17 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
+- `[~]` **B16** Move the chief icon left and animate working streams
+  Why: The chief stream's robot icon sat to the right of the status word, and working streams
+   showed only static text even while pi is streaming the agent's thinking.
+  Shape: Put the chief icon to the left of the stream name in the card and at the left of the
+   transcript title; show an animated braille spinner (pi's frames) before working in cards and
+   the selected-stream info line, ticked by the console loop; tests cover both and
+   docs/CHANGELOG mention them.
+  Done: The chief icon is left of its caption, working streams animate a spinner like pi's
+   working indicator, tests cover icon placement and animation only for working streams, and
+   docs/CHANGELOG update.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Bugs
 
