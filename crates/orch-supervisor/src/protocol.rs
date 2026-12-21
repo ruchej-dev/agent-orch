@@ -265,6 +265,7 @@ pub fn stream_view_to_json(view: &StreamView) -> Json {
         ("key", Json::string(view.key.as_str())),
         ("workdir", Json::string(view.workdir.to_string_lossy().into_owned())),
         ("label", view.label.as_deref().map(Json::string).unwrap_or(Json::Null)),
+        ("group", view.group.as_deref().map(Json::string).unwrap_or(Json::Null)),
         ("backend", Json::string(view.backend.clone())),
         ("model", model_to_json(&view.model)),
         ("status", Json::string(view.status.word())),
@@ -316,6 +317,7 @@ pub fn stream_view_from_json(json: &Json) -> Result<StreamView, ProtocolError> {
         .map_err(|error| ProtocolError::new(format!("stream record has an invalid `key`: {error}")))?;
     let workdir = PathBuf::from(required_str(json, "workdir")?);
     let label = optional_str(json, "label")?;
+    let group = optional_str(json, "group")?;
     let backend = required_str(json, "backend")?.to_owned();
     let model_json = json.get("model").ok_or_else(|| ProtocolError::new("stream record is missing `model`"))?;
     let model = model_from_json(model_json)?;
@@ -362,6 +364,7 @@ pub fn stream_view_from_json(json: &Json) -> Result<StreamView, ProtocolError> {
         key,
         workdir,
         label,
+        group,
         backend,
         model,
         status,
@@ -971,6 +974,7 @@ mod tests {
             key: StreamKey::new("dev").map_err(|error| ProtocolError::new(error.0))?,
             workdir: PathBuf::from("/tmp/dev"),
             label: Some("development".to_owned()),
+            group: Some("core".to_owned()),
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Crashed,

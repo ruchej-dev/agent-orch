@@ -42,7 +42,7 @@ fn the_stream_row_has_no_project_fields() -> Result<(), Box<dyn std::error::Erro
         r#"{ "streams": [ { "key": "dev", "workdir": "/w", "backend": "fake", "model": { "provider": "p", "model": "m" } } ] }"#,
     )?;
     let spec = config.streams.first().ok_or("missing stream")?;
-    let StreamSpec { key: _, workdir: _, label: _, backend: _, model } = spec;
+    let StreamSpec { key: _, workdir: _, label: _, group: _, backend: _, model } = spec;
     let ModelChoice { provider: _, model: _ } = model;
     Ok(())
 }
@@ -217,6 +217,31 @@ fn chief_permission_overrides_parse_and_round_trip() -> Result<(), Box<dyn std::
     ] {
         let error = WorkspaceConfig::parse(bad).err().map(|error| error.0).unwrap_or_default();
         assert!(error.contains(needle), "expected `{needle}` in `{error}` for {bad}");
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_group_round_trips_and_empty_group_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"{
+        "streams": [
+            { "key": "dev", "workdir": "/tmp/dev", "group": "core", "backend": "fake", "model": { "model": "m" } },
+            { "key": "qa", "workdir": "/tmp/qa", "backend": "fake", "model": { "model": "m" } }
+        ]
+    }"#;
+    let config = WorkspaceConfig::parse(text)?;
+    assert_eq!(config.streams.first().and_then(|spec| spec.group.as_deref()), Some("core"));
+    assert_eq!(config.streams.get(1).and_then(|spec| spec.group.as_deref()), None);
+    let serialized = config.to_json_string();
+    assert!(serialized.contains("\"group\":\"core\""), "group serializes: {serialized}");
+    let reparsed = WorkspaceConfig::parse(&serialized)?;
+    assert_eq!(reparsed, config, "group round-trips through json");
+    for empty in ["", "   "] {
+        let bad = format!(
+            r#"{{ "streams": [ {{ "key": "dev", "workdir": "/w", "group": "{empty}", "backend": "fake", "model": {{ "model": "m" }} }} ] }}"#
+        );
+        let error = WorkspaceConfig::parse(&bad).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains("empty `group`"), "empty group is refused: {error}");
     }
     Ok(())
 }

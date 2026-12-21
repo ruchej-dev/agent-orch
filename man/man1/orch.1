@@ -21,7 +21,7 @@ permission queue in one supervisor, and serves it to a terminal console, a CLI a
 over a local Unix socket.
 .PP
 A stream is one config row: key, working directory (usually a git worktree), optional label,
-backend and model profile. The supervisor owns all agent processes and state; clients only talk
+optional group, backend and model profile. The supervisor owns all agent processes and state; clients only talk
 to it through the socket. Closing the console leaves the agents running, and restarting the
 supervisor restores streams, logs and permission decisions from
 .IR .orch/ .
@@ -354,6 +354,7 @@ Unknown fields are refused so a project-specific field cannot slip in.
       "key": "dev",
       "workdir": "/abs/path/to/worktree",
       "label": "development",
+      "group": "core",
       "backend": "pi",
       "model": { "provider": "opencode-go-2", "model": "deepseek-v4.1-flash" }
     }
@@ -404,10 +405,13 @@ and
 .I permission.deny
 entries extend those defaults with deny winning; other rules and fields are preserved and ordinary
 streams are untouched. Both policy and permission overrides are reloaded live. The
-.I label
+.I label,
+.I group
 and
 .I model.provider
-fields are optional; an absent optional provider is valid. A stream's unknown provider or model is
+fields are optional (a present
+.I group
+must be a non-empty string); an absent optional provider is valid. A stream's unknown provider or model is
 a config error naming the stream.  The optional root field
 .I idle_sleep_seconds
 sets how long an idle non-chief stream keeps its agent process before sleeping
@@ -450,12 +454,14 @@ Limits:
 .B init
 only discovers git worktrees of one repository, so list several projects with
 .BR \-\-workdir .
-There is no project tree/grouping beyond keys and labels.  The config file is picked up live: edit
+Streams are grouped only by the optional
+.I group
+field (besides keys and labels).  The config file is picked up live: edit
 .I orch.json
 or run
 .BR "orch reload" .
 New streams are added, removed streams are stopped and dropped from the board with their snapshot
-deleted, and changed models, workdirs, labels, chief instructions/rules, permission policy and
+deleted, and changed models, workdirs, labels, groups, chief instructions/rules, permission policy and
 .I idle_sleep_seconds
 apply without restarting
 .B serve
@@ -465,7 +471,7 @@ Changing
 .I chief.stream
 needs a restart.  An existing key is restored from
 .I .orch/streams/<key>.json
-which overrides a changed workdir/label/backend row until the next live reload; a reload updates
+which overrides a changed workdir/label/group/backend row until the next live reload; a reload updates
 the snapshot and applies changed rows to idle streams, while removing the row stops the stream and
 deletes its snapshot (the event log is kept).  The chief runs in
 .I .orch/chief
@@ -501,7 +507,9 @@ supports it, and sleeping keeps the resume token.
   tokens/cost/context metrics . CPU 12.5% . RAM 128M
 .fi
 .PP
-Stream cards show each stream's thinking level when its backend reports one, and while a stream
+Group headers show their member count and aggregated attention/unread badges, and Enter on a
+focused header folds or unfolds its rows without changing the transcript. Stream cards show each
+stream's thinking level when its backend reports one, and while a stream
 is working with live model reasoning they show a compact last-line thinking indicator.  The chief stream
 shows a robot icon to the left of its name in its row and at the left of its transcript title, and
 working streams animate a braille spinner before
@@ -560,8 +568,13 @@ tail, and the transcript follows new events only while at the bottom; when scrol
 visible rows anchored and the title shows how many new lines arrived below.  Long tool results
 and command-output blocks start collapsed as a summary row with their line count, and Enter on the
 selected message expands or collapses that block while cursor, yank and image hitboxes stay
-aligned.  The chief stream row stays pinned at the bottom of the stream pane while the other
-streams scroll above it to keep the selected card in view.
+aligned.  Named groups render as navigable header rows in first-seen order showing a collapse
+arrow, the group name, member count and aggregated permission, waiting/crashed and unread badges;
+ungrouped streams stay plain rows and the chief row stays pinned at the bottom of the stream pane
+while the other rows scroll to keep the selection in view.  Enter on a group header collapses or
+expands its member rows; collapsing hides them and keeps the header highlighted while the
+transcript stays on the last selected stream, and [ / ] attention jumps expand a collapsed target
+group before selecting its member.
 .TP
 .B /
 In normal mode, open transcript search outside the prompt input.  Type the query and press

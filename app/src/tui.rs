@@ -360,6 +360,12 @@ impl Focus {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StreamRow {
+    Group(String),
+    Stream(usize),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Normal,
@@ -890,6 +896,8 @@ pub struct TuiApp {
     last_seen: HashMap<StreamKey, u64>,
     permissions: Vec<OpenPermission>,
     selected: usize,
+    selected_group: Option<String>,
+    collapsed_groups: HashSet<String>,
     return_stream: Option<StreamKey>,
     permission_cursor: usize,
     permission_scroll: usize,
@@ -960,6 +968,8 @@ impl TuiApp {
             last_seen: HashMap::new(),
             permissions: Vec::new(),
             selected: 0,
+            selected_group: None,
+            collapsed_groups: HashSet::new(),
             return_stream: None,
             permission_cursor: 0,
             permission_scroll: 0,
@@ -1140,6 +1150,10 @@ impl TuiApp {
     fn select_stream(&mut self, index: usize) {
         if index >= self.streams.len() {
             return;
+        }
+        self.selected_group = None;
+        if let Some(group) = self.streams.get(index).and_then(|view| view.group.clone()) {
+            self.collapsed_groups.remove(&group);
         }
         let previous_key = self.selected_key();
         let new_key = self.streams.get(index).map(|view| view.key.clone());
@@ -1448,6 +1462,14 @@ impl TuiApp {
                     }
                 }
                 self.streams = streams;
+                if let Some(group) = self.selected_group.clone()
+                    && !self
+                        .streams
+                        .iter()
+                        .any(|view| !is_chief_stream(&view.key) && view.group.as_deref() == Some(group.as_str()))
+                {
+                    self.selected_group = None;
+                }
                 let mut selected = selected_key
                     .as_ref()
                     .and_then(|key| self.streams.iter().position(|view| &view.key == key))
@@ -2942,6 +2964,12 @@ impl TuiApp {
                 None
             }
             KeyCode::Enter if self.focus == Focus::Log && self.toggle_collapse_at_cursor() => None,
+            KeyCode::Enter if self.focus == Focus::Streams && self.selected_group.is_some() => {
+                if let Some(group) = self.selected_group.clone() {
+                    self.toggle_group_collapse(&group);
+                }
+                None
+            }
             KeyCode::Char('i') | KeyCode::Enter => {
                 if self.selected_key().is_none() {
                     self.last_error = Some("no stream is selected".to_owned());
@@ -3047,8 +3075,11 @@ impl TuiApp {
         let count = count.max(1);
         match self.focus {
             Focus::Streams => {
-                let order = self.display_order();
-                let Some(position) = order.iter().position(|index| *index == self.selected) else {
+                let order = self.navigation_rows();
+                let Some(current) = self.selected_row() else {
+                    return;
+                };
+                let Some(position) = order.iter().position(|row| *row == current) else {
                     return;
                 };
                 let next_pos = if forward {
@@ -3056,10 +3087,10 @@ impl TuiApp {
                 } else {
                     position.saturating_sub(count)
                 };
-                if let Some(index) = order.get(next_pos).copied()
-                    && index != self.selected
+                if let Some(row) = order.get(next_pos).cloned()
+                    && row != current
                 {
-                    self.select_stream(index);
+                    self.activate_row(row);
                 }
             }
             Focus::Inbox => {
@@ -3086,7 +3117,7 @@ impl TuiApp {
     fn motion_to_edge(&mut self, top: bool, count: Option<usize>) {
         match self.focus {
             Focus::Streams => {
-                let order = self.display_order();
+                let order = self.navigation_rows();
                 if order.is_empty() {
                     return;
                 }
@@ -3100,8 +3131,8 @@ impl TuiApp {
                         }
                     }
                 };
-                if let Some(index) = order.get(position).copied() {
-                    self.select_stream(index);
+                if let Some(row) = order.get(position).cloned() {
+                    self.activate_row(row);
                 }
             }
             Focus::Inbox => {
@@ -3396,6 +3427,66 @@ impl TuiApp {
         }
     }
 
+    fn top_rows(&self) -> Vec<StreamRow> {
+        let mut rows = Vec::new();
+        let mut seen_groups: HashSet<String> = HashSet::new();
+        for (index, view) in self.streams.iter().enumerate() {
+            if is_chief_stream(&view.key) {
+                continue;
+            }
+            if let Some(group) = view.group.as_deref().filter(|group| !group.trim().is_empty()) {
+                if seen_groups.insert(group.to_owned()) {
+                    rows.push(StreamRow::Group(group.to_owned()));
+                    if !self.collapsed_groups.contains(group) {
+                        for (member_index, member) in self.streams.iter().enumerate() {
+                            if !is_chief_stream(&member.key) && member.group.as_deref() == Some(group) {
+                                rows.push(StreamRow::Stream(member_index));
+                            }
+                        }
+                    }
+                }
+            } else {
+                rows.push(StreamRow::Stream(index));
+            }
+        }
+        rows
+    }
+
+    fn navigation_rows(&self) -> Vec<StreamRow> {
+        let mut rows = self.top_rows();
+        if let Some(index) = self.streams.iter().position(|view| is_chief_stream(&view.key)) {
+            rows.push(StreamRow::Stream(index));
+        }
+        rows
+    }
+
+    fn selected_row(&self) -> Option<StreamRow> {
+        if let Some(group) = &self.selected_group {
+            return Some(StreamRow::Group(group.clone()));
+        }
+        self.streams.get(self.selected).map(|_| StreamRow::Stream(self.selected))
+    }
+
+    fn activate_row(&mut self, row: StreamRow) {
+        match row {
+            StreamRow::Group(group) => {
+                self.selected_group = Some(group);
+                self.pending_count = None;
+                self.pending_g = false;
+            }
+            StreamRow::Stream(index) => self.select_stream(index),
+        }
+    }
+
+    fn toggle_group_collapse(&mut self, group: &str) {
+        if !self.collapsed_groups.remove(group) {
+            self.collapsed_groups.insert(group.to_owned());
+        }
+        self.selected_group = Some(group.to_owned());
+        self.pending_count = None;
+        self.pending_g = false;
+    }
+
     fn display_order(&self) -> Vec<usize> {
         let mut order: Vec<usize> = self
             .streams
@@ -3457,7 +3548,10 @@ impl TuiApp {
             if let Some(index) = order.get(pos).copied()
                 && self.streams.get(index).is_some_and(|view| self.needs_attention(view))
             {
-                if index == self.selected {
+                if let Some(group) = self.streams.get(index).and_then(|view| view.group.clone()) {
+                    self.collapsed_groups.remove(&group);
+                }
+                if index == self.selected && self.selected_group.is_none() {
                     self.notice = Some("this is the only stream that needs attention".to_owned());
                     return None;
                 }
@@ -3831,7 +3925,7 @@ impl TuiApp {
         let Some(view) = self.streams.get(index) else {
             return Vec::new();
         };
-        let selected = index == self.selected;
+        let selected = index == self.selected && self.selected_group.is_none();
         let marker = if selected { "> " } else { "  " };
         let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
         let activity = self.last_activity.get(&view.key).cloned().unwrap_or_default();
@@ -3898,6 +3992,51 @@ impl TuiApp {
         vec![head, detail]
     }
 
+    fn group_header_lines(&self, group: &str) -> Vec<Line<'static>> {
+        let members: Vec<&StreamView> = self
+            .streams
+            .iter()
+            .filter(|view| !is_chief_stream(&view.key) && view.group.as_deref() == Some(group))
+            .collect();
+        let selected = self.selected_group.as_deref() == Some(group);
+        let base = if selected {
+            Style::default().bg(self.palette.selected_bg).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        let marker = if selected { "> " } else { "  " };
+        let collapsed = self.collapsed_groups.contains(group);
+        let arrow = if collapsed { "▸" } else { "▾" };
+        let mut spans = vec![
+            Span::styled(marker.to_owned(), base.fg(self.palette.cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{arrow} {group} ({})", members.len()),
+                base.fg(self.palette.cyan).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        let permissions: usize = members.iter().map(|view| view.open_permissions.len()).sum();
+        let waiting = members.iter().filter(|view| view.status == Status::WaitingForPermission).count();
+        let crashed = members.iter().filter(|view| view.status == Status::Crashed).count();
+        if permissions > 0 {
+            spans.push(Span::styled(
+                format!(" · ! {permissions} perm"),
+                base.fg(self.palette.red).add_modifier(Modifier::BOLD),
+            ));
+        } else if waiting > 0 {
+            let badge = if waiting == 1 { "! waiting".to_owned() } else { format!("! {waiting} waiting") };
+            spans.push(Span::styled(format!(" · {badge}"), base.fg(self.palette.red).add_modifier(Modifier::BOLD)));
+        }
+        if crashed > 0 {
+            let badge = if crashed == 1 { "! crashed".to_owned() } else { format!("! {crashed} crashed") };
+            spans.push(Span::styled(format!(" · {badge}"), base.fg(self.palette.red).add_modifier(Modifier::BOLD)));
+        }
+        let unread: usize = members.iter().map(|view| self.unread_count(&view.key)).sum();
+        if unread > 0 {
+            spans.push(Span::styled(format!(" · ● {unread}"), base.fg(self.palette.cyan).add_modifier(Modifier::BOLD)));
+        }
+        vec![Line::from(spans)]
+    }
+
     fn render_streams(&self, frame: &mut Frame, area: Rect) {
         let inner_width = usize::from(area.width.saturating_sub(2)).max(1);
         let focused = self.focus == Focus::Streams;
@@ -3912,41 +4051,57 @@ impl TuiApp {
             return;
         }
         let chief_index = self.streams.iter().position(|view| is_chief_stream(&view.key));
-        let others: Vec<usize> = self
-            .streams
-            .iter()
-            .enumerate()
-            .filter(|(_, view)| !is_chief_stream(&view.key))
-            .map(|(index, _)| index)
-            .collect();
+        let top_rows = self.top_rows();
+        let has_others = !top_rows.is_empty();
         let chief_rows = match chief_index {
-            Some(_) if others.is_empty() => 2,
+            Some(_) if !has_others => 2,
             Some(_) => 3,
             None => 0,
         };
         let chief_height = u16::try_from(chief_rows).unwrap_or(0).min(inner.height);
         let top_height = inner.height.saturating_sub(chief_height);
         let top_area = Rect::new(inner.x, inner.y, inner.width, top_height);
-        if !others.is_empty() && top_height > 0 {
-            let visible_items = (usize::from(top_height) / 2).max(1);
-            let selected_position = others.iter().position(|index| *index == self.selected);
-            let start_item = match selected_position {
-                Some(position) if position >= visible_items => position.saturating_add(1).saturating_sub(visible_items),
-                _ => 0,
-            };
-            let visible_lines: Vec<Line<'static>> = others
+        if has_others && top_height > 0 {
+            let entries: Vec<(StreamRow, Vec<Line<'static>>)> = top_rows
                 .iter()
-                .skip(start_item)
-                .take(visible_items)
-                .flat_map(|index| self.stream_lines(*index))
+                .map(|row| match row {
+                    StreamRow::Group(group) => (row.clone(), self.group_header_lines(group)),
+                    StreamRow::Stream(index) => (row.clone(), self.stream_lines(*index)),
+                })
                 .collect();
+            let heights: Vec<usize> = entries.iter().map(|(_, lines)| lines.len().max(1)).collect();
+            let selected_row = self.selected_row();
+            let selected_position = selected_row
+                .as_ref()
+                .and_then(|row| top_rows.iter().position(|candidate| candidate == row))
+                .unwrap_or(0);
+            let available = usize::from(top_height);
+            let mut first = selected_position.min(entries.len().saturating_sub(1));
+            let mut used = heights.get(first).copied().unwrap_or(0);
+            while first > 0 && used.saturating_add(heights[first - 1]) <= available {
+                first -= 1;
+                used = used.saturating_add(heights[first]);
+            }
+            let mut last = first.saturating_add(1).min(entries.len());
+            if selected_position >= last {
+                last = selected_position.saturating_add(1).min(entries.len());
+            }
+            while last < entries.len() && used.saturating_add(heights[last]) <= available {
+                used = used.saturating_add(heights[last]);
+                last += 1;
+            }
+            let mut visible_lines: Vec<Line<'static>> = Vec::new();
+            for (_, lines) in entries.iter().skip(first).take(last.saturating_sub(first)) {
+                visible_lines.extend(lines.iter().cloned());
+            }
+            visible_lines.truncate(available.max(1));
             frame.render_widget(Paragraph::new(Text::from(visible_lines)), top_area);
         }
         if let Some(index) = chief_index
             && chief_height > 0
         {
             let mut lines = Vec::new();
-            if !others.is_empty() && chief_height >= 3 {
+            if has_others && chief_height >= 3 {
                 lines.push(Line::styled("─".repeat(inner_width), Style::default().fg(self.palette.muted)));
             }
             lines.extend(self.stream_lines(index));
@@ -4909,7 +5064,8 @@ impl TuiApp {
             entry("q", "quit the console (Ctrl+C in normal mode too)"),
             Line::raw(""),
             heading("Streams pane"),
-            entry("j / k, gg / G, count", "select streams; Space toggles chief"),
+            entry("j / k, gg / G, count", "select stream rows and group headers; Space toggles chief"),
+            entry("Enter (group header)", "collapse or expand a named group's member streams"),
             entry("[ / ]", "jump to the previous / next stream needing attention"),
             entry("i / Enter", "open the prompt input for the selected stream"),
             entry("m / t", "model picker / thinking-level picker"),
@@ -7116,6 +7272,7 @@ mod tests {
             key: StreamKey::new(name).expect("valid key"),
             workdir: PathBuf::from("/tmp/work"),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Idle,
@@ -7151,6 +7308,7 @@ mod tests {
             key: StreamKey::new(name).expect("valid key"),
             workdir: PathBuf::from(format!("/tmp/{name}")),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status,
@@ -7198,6 +7356,7 @@ mod tests {
             key: StreamKey::new(name).expect("valid key"),
             workdir: PathBuf::from(format!("/tmp/{name}")),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Idle,
@@ -7291,6 +7450,7 @@ mod tests {
             key: dev,
             workdir: PathBuf::from("/tmp/dev"),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Idle,
@@ -7348,6 +7508,7 @@ mod tests {
             key: dev,
             workdir: PathBuf::from("/tmp/dev"),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Idle,
@@ -7461,6 +7622,7 @@ mod tests {
             key: dev,
             workdir: PathBuf::from("/tmp/dev"),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Idle,
@@ -7513,6 +7675,7 @@ mod tests {
             key: dev,
             workdir: PathBuf::from("/tmp/dev"),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Idle,
@@ -7697,6 +7860,7 @@ mod tests {
             key: dev.clone(),
             workdir: PathBuf::from("/tmp/dev"),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Working,
@@ -8016,6 +8180,7 @@ mod tests {
             key: dev.clone(),
             workdir: PathBuf::from("/tmp/dev"),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Idle,
@@ -8061,6 +8226,7 @@ mod tests {
             key: StreamKey::new(name).expect("valid key"),
             workdir: PathBuf::from("/tmp/work"),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Idle,
@@ -8142,6 +8308,7 @@ mod tests {
             key: dev.clone(),
             workdir: PathBuf::from("/tmp/dev"),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Idle,
@@ -8191,6 +8358,7 @@ mod tests {
             key: dev,
             workdir: PathBuf::from("/tmp/dev"),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Sleeping,
@@ -8263,6 +8431,7 @@ mod tests {
             key: dev.clone(),
             workdir: PathBuf::from("/tmp/dev"),
             label: Some("development".to_owned()),
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Idle,
@@ -8302,6 +8471,7 @@ mod tests {
             key: StreamKey::new(name).expect("valid key"),
             workdir: PathBuf::from(format!("/tmp/{name}")),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status,
@@ -8421,6 +8591,7 @@ mod tests {
             key: StreamKey::new(name)?,
             workdir: PathBuf::from(format!("/tmp/{name}")),
             label: None,
+            group: None,
             backend: "fake".to_owned(),
             model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
             status: Status::Idle,
@@ -9504,6 +9675,126 @@ mod tests {
             }
             other => return Err(format!("expected update_chief_access request, got {other:?}").into()),
         }
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_streams_render_ordered_headers_collapse_navigate_badges_and_attention_jumps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev_key = key("dev")?;
+        let ops_key = key("ops")?;
+        let mut dev = tui_stream_view("dev")?;
+        dev.group = Some("core".to_owned());
+        dev.status = Status::WaitingForPermission;
+        dev.open_permissions = vec![PermissionRequest {
+            id: "r1".to_owned(),
+            title: "Run?".to_owned(),
+            detail: "cargo test".to_owned(),
+            options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+        }];
+        let qa = tui_stream_view("qa")?;
+        let mut feat = tui_stream_view("feat")?;
+        feat.group = Some("ui".to_owned());
+        feat.status = Status::Crashed;
+        let mut ops = tui_stream_view("ops")?;
+        ops.group = Some("core".to_owned());
+        let mut chief = tui_stream_view("chief")?;
+        chief.status = Status::Idle;
+        app.streams = vec![dev, qa, feat, ops, chief];
+        app.selected = 0;
+        app.logs.insert(
+            dev_key.clone(),
+            vec![LoggedEvent { seq: 1, event: AgentEvent::Message { text: "dev transcript".to_owned() } }],
+        );
+        app.logs.insert(
+            ops_key.clone(),
+            vec![
+                LoggedEvent { seq: 1, event: AgentEvent::Message { text: "one".to_owned() } },
+                LoggedEvent { seq: 2, event: AgentEvent::Message { text: "two".to_owned() } },
+            ],
+        );
+
+        let grouped = snapshot(&app, 120, 30)?;
+        let left = left_panel(&grouped);
+        let core_pos = left.find("core (2)").ok_or("core group header")?;
+        let dev_pos = left.find("dev ·").ok_or("dev card")?;
+        let ops_pos = left.find("ops ·").ok_or("ops card")?;
+        let qa_pos = left.find("qa ·").ok_or("qa card")?;
+        let ui_pos = left.find("ui (1)").ok_or("ui group header")?;
+        let feat_pos = left.find("feat ·").ok_or("feat card")?;
+        let chief_pos = left.find("chief ·").ok_or("chief card")?;
+        assert!(
+            core_pos < dev_pos
+                && dev_pos < ops_pos
+                && ops_pos < qa_pos
+                && qa_pos < ui_pos
+                && ui_pos < feat_pos
+                && feat_pos < chief_pos,
+            "groups follow first-seen order with ungrouped and chief distinct: {left}"
+        );
+        let core_header = left.lines().find(|line| line.contains("core (2)")).ok_or("core header line")?.to_owned();
+        assert!(
+            core_header.contains("! 1 perm") && core_header.contains("● 3"),
+            "the group header aggregates permissions and unread badges across members: {core_header}"
+        );
+        let ui_header = left.lines().find(|line| line.contains("ui (1)")).ok_or("ui header line")?;
+        assert!(ui_header.contains("! crashed"), "the group header aggregates crash attention: {ui_header}");
+
+        // A highlighted header keeps the transcript of the last selected stream.
+        let _ = press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.selected_group.as_deref(), Some("core"));
+        assert_eq!(app.selected_key(), Some(dev_key.clone()));
+        let header_selected = snapshot(&app, 120, 30)?;
+        assert!(
+            header_selected.contains("Stream `dev`") && header_selected.contains("dev transcript"),
+            "the transcript stays on the last selected stream: {header_selected}"
+        );
+
+        // Enter collapses the group, hides members, keeps badges and does not open the prompt.
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert_eq!(app.mode, Mode::Normal, "Enter on a header toggles the group, not the prompt");
+        let collapsed = snapshot(&app, 120, 30)?;
+        let collapsed_left = left_panel(&collapsed);
+        assert!(
+            collapsed_left.contains("▸ core (2)")
+                && !collapsed_left.contains("dev ·")
+                && !collapsed_left.contains("ops ·"),
+            "collapsing hides member rows: {collapsed_left}"
+        );
+        let collapsed_header =
+            collapsed_left.lines().find(|line| line.contains("core (2)")).ok_or("collapsed header")?;
+        assert!(
+            collapsed_header.contains("! 1 perm") && collapsed_header.contains("● 3"),
+            "collapsed headers keep aggregated badges: {collapsed_header}"
+        );
+
+        // Enter expands again; j moves from the header into the first member; Russian layout works.
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert_eq!(app.selected_group.as_deref(), Some("core"), "expanding keeps the header selected");
+        let expanded = snapshot(&app, 120, 30)?;
+        let expanded_left = left_panel(&expanded);
+        assert!(expanded_left.contains("▾ core (2)") && expanded_left.contains("dev ·"), "expanding shows members");
+        let _ = press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.selected_group, None, "moving down enters the first member stream");
+        assert_eq!(app.selected_key(), Some(dev_key.clone()));
+        let _ = press(&mut app, KeyCode::Char('л'));
+        assert_eq!(app.selected_group.as_deref(), Some("core"), "Russian л moves back to the header like k");
+
+        // Attention jump from qa expands a collapsed core group before selecting dev.
+        app.streams[2].status = Status::Idle;
+        app.last_seen.insert(ops_key.clone(), 2);
+        let _ = press(&mut app, KeyCode::Enter);
+        assert!(app.collapsed_groups.contains("core"));
+        let _ = press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.selected_key(), Some(key("qa")?), "after a collapsed core header, j reaches qa");
+        assert_eq!(app.selected_group, None);
+        let _ = press(&mut app, KeyCode::Char(']'));
+        assert!(!app.collapsed_groups.contains("core"), "attention jump expands the target group");
+        assert_eq!(app.selected_group, None);
+        assert_eq!(app.selected_key(), Some(dev_key.clone()), "attention jump selects the hidden member");
+        let jumped = snapshot(&app, 120, 30)?;
+        assert!(left_panel(&jumped).contains("▾ core (2)"), "the target group is visible after the jump");
         Ok(())
     }
 

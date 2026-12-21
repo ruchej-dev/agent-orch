@@ -1309,7 +1309,8 @@ impl LoopState {
                 let relaunch = old_spec.workdir != spec.workdir || old_spec.backend != spec.backend;
                 let model_changed = old_spec.model != spec.model;
                 let label_changed = old_spec.label != spec.label;
-                if !relaunch && !model_changed && !label_changed {
+                let group_changed = old_spec.group != spec.group;
+                if !relaunch && !model_changed && !label_changed && !group_changed {
                     continue;
                 }
                 let mut updated = false;
@@ -1328,6 +1329,10 @@ impl LoopState {
                 }
                 if label_changed {
                     runtime.spec.label = spec.label.clone();
+                    updated = true;
+                }
+                if group_changed {
+                    runtime.spec.group = spec.group.clone();
                     updated = true;
                 }
                 if relaunch {

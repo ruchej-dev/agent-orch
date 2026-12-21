@@ -220,6 +220,9 @@ fn run_status(args: &[String]) -> Result<(), String> {
         if let Some(label) = &view.label {
             line.push_str(&format!("  ({label})"));
         }
+        if let Some(group) = &view.group {
+            line.push_str(&format!("  [{group}]"));
+        }
         line.push_str(&format!("  {}", view.workdir.display()));
         if let Some(code) = view.exit_code {
             line.push_str(&format!("  exit {code}"));

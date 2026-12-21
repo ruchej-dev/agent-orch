@@ -585,3 +585,47 @@ fn update_chief_access_validates_saves_atomically_reloads_journals_and_refuses_b
     assert!(!temp.path().join(".orch.json.tmp").exists(), "failed save leaves no temporary file");
     Ok(())
 }
+
+#[test]
+fn reload_updates_stream_group_live_and_persists_it_in_the_snapshot() -> TestResult {
+    let temp = TempRoot::new("group")?;
+    let config_path = temp.path().join("orch.json");
+    let dev_dir = temp.path().join("dev");
+    let chief_dir = temp.path().join("chief");
+    for dir in [&dev_dir, &chief_dir] {
+        std::fs::create_dir_all(dir)?;
+    }
+    let config_with = |group: Option<&str>| {
+        let group_field = group.map(|group| format!(r#", "group": "{group}""#)).unwrap_or_default();
+        format!(
+            r#"{{ "streams": [
+        {{ "key": "dev", "workdir": "{}", "label": "development"{group_field}, "backend": "fake", "model": {{ "provider": "p", "model": "m1" }} }},
+        {{ "key": "chief", "workdir": "{}", "label": "chief agent", "backend": "fake", "model": {{ "provider": "p", "model": "m3" }} }}
+    ], "chief": {{ "stream": "chief", "permission_policy": "ask", "instructions": "initial" }} }}"#,
+            dev_dir.display(),
+            chief_dir.display()
+        )
+    };
+    let (supervisor, control) = start_supervisor(&temp, &config_path, &config_with(None), Duration::from_secs(1))?;
+    let dev = key("dev")?;
+    let chief = key("chief")?;
+    wait_for(|| supervisor.stream(&dev).is_ok(), "dev restored")?;
+    let launches_before = control.launches(&dev).len();
+    assert_eq!(supervisor.stream(&dev)?.group, None);
+
+    write_config(&config_path, &config_with(Some("core")))?;
+    let summary = supervisor.reload()?;
+    assert!(summary.updated.contains(&dev), "group change is reported as an update");
+    let view = supervisor.stream(&dev)?;
+    assert_eq!(view.group.as_deref(), Some("core"), "the live stream carries the new group");
+    assert_eq!(control.launches(&dev).len(), launches_before, "changing a group does not relaunch the stream");
+    let snapshot = std::fs::read_to_string(temp.path().join(".orch/streams/dev.json"))?;
+    assert!(snapshot.contains("\"group\":\"core\""), "the group is persisted in the snapshot: {snapshot}");
+    let chief_launches = control.launches(&chief).len();
+    write_config(&config_path, &config_with(None))?;
+    supervisor.reload()?;
+    assert_eq!(supervisor.stream(&dev)?.group, None, "removing a group updates the live stream");
+    assert_eq!(control.launches(&dev).len(), launches_before, "group removal does not relaunch the stream");
+    assert_eq!(control.launches(&chief).len(), chief_launches, "chief is unaffected by a group reload");
+    Ok(())
+}

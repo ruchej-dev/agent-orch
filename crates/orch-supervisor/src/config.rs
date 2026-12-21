@@ -70,6 +70,8 @@ pub struct StreamSpec {
     pub workdir: PathBuf,
     /// Optional free text the console shows beside the key.
     pub label: Option<String>,
+    /// Optional group name the console uses to fold streams into collapsible lists.
+    pub group: Option<String>,
     /// The registered backend that runs this stream's agent.
     pub backend: String,
     /// The provider and model profile the stream starts with.
@@ -79,12 +81,18 @@ pub struct StreamSpec {
 impl StreamSpec {
     /// Builds a stream row without a label.
     pub fn new(key: StreamKey, workdir: impl Into<PathBuf>, backend: impl Into<String>, model: ModelChoice) -> Self {
-        Self { key, workdir: workdir.into(), label: None, backend: backend.into(), model }
+        Self { key, workdir: workdir.into(), label: None, group: None, backend: backend.into(), model }
     }
 
     /// Attaches the optional free-text label.
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Attaches the optional group name.
+    pub fn with_group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
         self
     }
 }
@@ -368,6 +376,9 @@ pub(crate) fn stream_spec_to_json(spec: &StreamSpec) -> Json {
     if let Some(label) = &spec.label {
         fields.push(("label", Json::string(label.clone())));
     }
+    if let Some(group) = &spec.group {
+        fields.push(("group", Json::string(group.clone())));
+    }
     fields.push(("backend", Json::string(spec.backend.clone())));
     fields.push(("model", model_to_json(&spec.model)));
     Json::object(fields)
@@ -398,6 +409,7 @@ fn parse_stream(json: Json) -> Result<StreamSpec, ConfigError> {
     let mut key = None;
     let mut workdir = None;
     let mut label = None;
+    let mut group = None;
     let mut backend = None;
     let mut model = None;
     for (name, value) in fields {
@@ -405,11 +417,12 @@ fn parse_stream(json: Json) -> Result<StreamSpec, ConfigError> {
             "key" => key = Some(expect_string(value, "a stream `key`")?),
             "workdir" => workdir = Some(expect_string(value, "a stream `workdir`")?),
             "label" => label = Some(expect_string(value, "a stream `label`")?),
+            "group" => group = Some(expect_string(value, "a stream `group`")?),
             "backend" => backend = Some(expect_string(value, "a stream `backend`")?),
             "model" => model = Some(parse_model(value)?),
             other => {
                 return Err(ConfigError::new(format!(
-                    "unknown field `{other}` in a stream entry (allowed: backend, key, label, model, workdir)"
+                    "unknown field `{other}` in a stream entry (allowed: backend, group, key, label, model, workdir)"
                 )));
             }
         }
@@ -421,12 +434,17 @@ fn parse_stream(json: Json) -> Result<StreamSpec, ConfigError> {
     if workdir_text.is_empty() {
         return Err(ConfigError::new(format!("stream `{key}` has an empty `workdir`")));
     }
+    if let Some(group_text) = &group
+        && group_text.trim().is_empty()
+    {
+        return Err(ConfigError::new(format!("stream `{key}` has an empty `group`")));
+    }
     let backend_text = backend.ok_or_else(|| ConfigError::new(format!("stream `{key}` is missing `backend`")))?;
     if backend_text.is_empty() {
         return Err(ConfigError::new(format!("stream `{key}` has an empty `backend`")));
     }
     let model = model.ok_or_else(|| ConfigError::new(format!("stream `{key}` is missing `model`")))?;
-    Ok(StreamSpec { key, workdir: PathBuf::from(workdir_text), label, backend: backend_text, model })
+    Ok(StreamSpec { key, workdir: PathBuf::from(workdir_text), label, group, backend: backend_text, model })
 }
 
 fn parse_model(json: Json) -> Result<ModelChoice, ConfigError> {

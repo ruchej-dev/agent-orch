@@ -112,8 +112,9 @@ cd ~/orch-workspace && orch tui
 What you get: one board/TUI, one chief, one permission inbox and one journal for all projects;
 `!command` runs in the selected stream's own directory; workdirs are canonicalized by `init` and
 should be absolute (a relative `workdir` in a hand-written config resolves against the `serve`
-working directory, not the config directory). Give keys a project prefix (`proj-a-dev`) and set
-`label` in `orch.json` to a readable name.
+working directory, not the config directory). Give keys a project prefix (`proj-a-dev`), set
+`label` in `orch.json` to a readable name, and optionally set a non-empty `group` such as
+`"proj-a"` on each row to collect streams into collapsible named groups in the console.
 
 The alternative is **one supervisor per project** (each project has its own `.orch/orch.sock`,
 chief and journal): stronger isolation, but a TUI or chief sees only one supervisor at a time.
@@ -125,15 +126,16 @@ Current limits to know:
   fatal reader error ends the session and marks the stream crashed instead of leaving it working.
 - `orch init` discovers git worktrees of only one repository; for several projects enumerate
   `--workdir key=path` rows (a small shell script can collect `git worktree list` per repo).
-- There is no project tree/grouping beyond stream keys and labels, but the supervisor picks up
-  `orch.json` changes live: edit the file or run `orch reload` (the file is also polled). New
-  streams are added, removed streams are stopped and dropped from the board and their snapshot is
-  deleted, and changed models, labels, workdirs, chief instructions/rules, permission policy and
-  `idle_sleep_seconds` apply without restarting the supervisor or interrupting unchanged streams.
+- Streams are grouped only by their optional `group` field (plus keys and labels); the supervisor
+  picks up `orch.json` changes live: edit the file or run `orch reload` (the file is also polled).
+  New streams are added, removed streams are stopped and dropped from the board and their snapshot
+  is deleted, and changed models, labels, groups, workdirs, chief instructions/rules, permission
+  policy and `idle_sleep_seconds` apply without restarting the supervisor or interrupting unchanged
+  streams.
   Changing a stream's workdir/backend or removing it is refused with a sentence while that stream
   is working or waiting for permission; changing chief settings is refused while the chief is busy.
 - Existing keys are restored on `orch serve` from their snapshot in `.orch/streams/<key>.json`,
-  which wins over an edited `workdir`/`label`/`backend` row until the next live reload; a reload
+  which wins over an edited `workdir`/`label`/`group`/`backend` row until the next live reload; a reload
   updates the runtime and snapshot, and a removed row deletes its snapshot (the event log is kept).
 - The chief runs in `.orch/chief`; on a pi backend it gets broad built-in permissions for every
   project (path/write/edit/bash and external directories allowed, with critical secrets and
@@ -287,7 +289,12 @@ full body.
 - `j` / `k` — move in the focused list, or scroll the log by a line; a count prefix repeats the
   motion (`5j`, `3k`) while no permission request is waiting (digits answer options when one is
   open). `gg` / `G` jump to the first/last stream, permission or transcript edge; `N G` jumps to
-  the N-th item or event. `Ctrl+U` / `Ctrl+D` move half a page. In the transcript, `J` / `K` move
+  the N-th item or event. `Ctrl+U` / `Ctrl+D` move half a page. Named groups render as navigable
+  header rows in first-seen order (`▾ group (N)` / `▸ group (N)`) with aggregated permission,
+  waiting/crashed and unread badges; ungrouped streams stay plain rows and the chief stays pinned
+  at the bottom. Move onto a header and press `Enter` to collapse or expand its members; collapsing
+  hides them and keeps the highlight on the header while the transcript stays on the last selected
+  stream. `[` / `]` attention jumps expand a collapsed target group before selecting its member. In the transcript, `J` / `K` move
   a highlighted message cursor between logged events and `G` returns to the tail; the transcript
   only follows new events while at the bottom, keeps the scrolled rows anchored otherwise and
   shows `↓ N new line(s) below` in the title. `Enter` on the cursor expands or collapses a long
@@ -397,7 +404,10 @@ prompts from the chief or the supervisor carry that sender's name. Thinking-leve
 by the backend or made from the console are logged in the transcript as
 `— thinking level: <level> —`.
 
-Stream cards on the left show key, label, status, a compact `thinking: <last line>` indicator while
+Stream groups on the left render navigable named headers in first-seen order with member counts
+and aggregated attention/unread badges; `Enter` on a header folds or unfolds its rows, and
+ungrouped streams and the pinned chief remain distinct. Stream cards show key, label, status, a
+compact `thinking: <last line>` indicator while
 working when the backend streams reasoning, thinking level (when the backend reports one),
 unread and attention badges and last activity without repeating the provider/model: a stream waiting
 for permission or crashed shows `! N perm` or `! crashed`, and events that arrived on another stream

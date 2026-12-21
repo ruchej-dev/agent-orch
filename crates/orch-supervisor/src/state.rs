@@ -239,7 +239,7 @@ fn parse_record(json: &Json) -> Result<StreamRecord, String> {
     let mut order = 0usize;
     for (name, value) in fields {
         match name.as_str() {
-            "key" | "workdir" | "label" | "backend" | "model" => {
+            "key" | "workdir" | "label" | "group" | "backend" | "model" => {
                 spec_fields.push((name.clone(), value.clone()));
             }
             "status" => {

@@ -60,6 +60,8 @@ pub struct StreamView {
     pub workdir: PathBuf,
     /// Optional free-text label.
     pub label: Option<String>,
+    /// Optional group name for collapsible lists in the console.
+    pub group: Option<String>,
     /// The backend that runs the stream's agent.
     pub backend: String,
     /// The provider and model the stream currently uses.
@@ -301,6 +303,7 @@ impl StreamRuntime {
             key: self.spec.key.clone(),
             workdir: self.spec.workdir.clone(),
             label: self.spec.label.clone(),
+            group: self.spec.group.clone(),
             backend: self.spec.backend.clone(),
             model: self.spec.model.clone(),
             status: self.status,

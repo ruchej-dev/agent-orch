@@ -150,6 +150,7 @@ fn two_streams_move_independently_through_idle_working_waiting_and_idle() -> Tes
         key: _,
         workdir: _,
         label: _,
+        group: _,
         backend: _,
         model: _,
         status: _,

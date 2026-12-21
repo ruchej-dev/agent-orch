@@ -7,6 +7,13 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- Streams can be assigned to named `group` lists in `orch.json`; the supervisor carries the
+  group through snapshots and StreamView and updates it on live reload without restarting the
+  stream, while `orch tui` renders navigable group headers (counts, aggregated attention/unread
+  badges) in first-seen order with ungrouped rows and the pinned chief distinct. `Enter` on a
+  header collapses/expands its members, collapsing moves selection to the header while keeping the
+  last stream's transcript, and `[`/`]` attention jumps expand a collapsed target group before
+  selecting its stream (B28).
 - The `orch tui` `/access` overlay can now edit the chief access policy: `p` toggles
   `ask`/`auto` with a consequence confirmation, `a`/`x` open a type/action/pattern wizard to add
   or remove path/command overrides with syntax hints, and `r` resets overrides after confirmation.
