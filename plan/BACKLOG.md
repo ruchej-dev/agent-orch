@@ -23,7 +23,9 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **B28** Group streams into named collapsible lists
+
+## Done
+- `[x]` **B28** Group streams into named collapsible lists
   Why: The stream list is flat apart from the pinned chief, so with many streams across
    projects the owner scrolls one long list and cannot fold away streams that are not relevant
    right now.
@@ -43,9 +45,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    reloads the group live, the console shows navigable named group headers with counts and
    attention/unread badges, Enter collapses and expands a group with sensible selection and
    attention-jump behavior, tests and docs/CHANGELOG cover it.
-  `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+  `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `61c9d00`
 
-## Done
 - `[x]` **B27** Edit the chief access policy from the console
   Why: After seeing the chief effective access in /access, changing the mode or a path or
    command override still means hand-editing orch.json and guessing the schema and validation
