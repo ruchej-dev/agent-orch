@@ -1,16 +1,19 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=b89cd08 updated=2026-12-21
+STATE: milestone=M1 phase=A task=- state=idle base=b9e54d9 updated=2026-12-21
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
 ## Where we are
 
-Orch 0.4.0: the supervisor owns stream state and agents over a Unix socket, the TUI shows the board,
-scrolling stream list with a pinned chief row, transcript with person prompts, a separate
-green-framed ANSI-colored block for local terminal commands, split permission popup, searchable
-model and thinking-level pickers, and Space toggling between the chief and the last stream, pi
-runs as the first backend, the chief watches through MCP, and streams survive a supervisor restart.
+Orch 0.5.0: the supervisor owns stream state and agents over a Unix socket, reloads orch.json
+live without interrupting unchanged streams, and restores streams, logs and journals after a
+restart. The TUI shows the board with a pinned chief row and robot icon, an animated working
+spinner, transcript with person prompts, green-framed ANSI terminal-command blocks, a split
+permission popup, searchable model and thinking-level pickers, and Space toggling to the chief.
+pi is the first backend and streams carry model, thinking level, usage and CPU/RAM figures; the
+chief coordinates through MCP with broad built-in permissions and configurable path/command
+overrides.
 
 ## Next
 
