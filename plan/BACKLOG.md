@@ -23,22 +23,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **B27** Edit the chief access policy from the console
-  Why: After seeing the chief effective access in /access, changing the mode or a path or
-   command override still means hand-editing orch.json and guessing the schema and validation
-   rules.
-  Shape: Add a validated supervisor write command for chief access that edits policy, rules and
-   permission allow/deny overrides through WorkspaceConfig, saves atomically, reloads live and
-   journals the actor, refusing while the chief is busy with a readable sentence; let /access
-   toggle ask/auto with confirmation of the consequence, add and remove override rules via a
-   type/action/pattern wizard with syntax hints, reset overrides, show dirty and error state
-   inline and restore focus on cancel; tests cover validation, refusals, reload, journal and
-   rendered interactions.
-  Done: The owner can change permission_policy and add, remove or reset chief permission
-   overrides in /access, writes are validated and persist as valid orch.json, live reload
-   applies them and reports refusals while the chief is busy, changes are journaled with the
-   actor, errors stay inline without losing the draft, and tests/docs/CHANGELOG cover it.
-  `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 - `[ ]` **B28** Group streams into named collapsible lists
   Why: The stream list is flat apart from the pinned chief, so with many streams across
    projects the owner scrolls one long list and cannot fold away streams that are not relevant
@@ -62,6 +46,23 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B27** Edit the chief access policy from the console
+  Why: After seeing the chief effective access in /access, changing the mode or a path or
+   command override still means hand-editing orch.json and guessing the schema and validation
+   rules.
+  Shape: Add a validated supervisor write command for chief access that edits policy, rules and
+   permission allow/deny overrides through WorkspaceConfig, saves atomically, reloads live and
+   journals the actor, refusing while the chief is busy with a readable sentence; let /access
+   toggle ask/auto with confirmation of the consequence, add and remove override rules via a
+   type/action/pattern wizard with syntax hints, reset overrides, show dirty and error state
+   inline and restore focus on cancel; tests cover validation, refusals, reload, journal and
+   rendered interactions.
+  Done: The owner can change permission_policy and add, remove or reset chief permission
+   overrides in /access, writes are validated and persist as valid orch.json, live reload
+   applies them and reports refusals while the chief is busy, changes are journaled with the
+   actor, errors stay inline without losing the draft, and tests/docs/CHANGELOG cover it.
+  `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `99a7eee`
+
 - `[x]` **B26** Show the chief effective access policy in the console
   Why: Chief access settings exist only in orch.json and the pi permission config, so the owner
    cannot see from the TUI which policy is active, which built-in permissions the chief has or
