@@ -518,7 +518,10 @@ the header summarizes working, waiting, crashed, unread and chief counts.  The c
 the other streams scroll above it, and Space jumps to the chief or back to the last other stream
 selected before it.  Long transcript lines wrap, the
 prompt input wraps and grows with a cursor and history, and the model and thinking-level pickers
-have live search.  Prompts and steering messages are logged in the stream transcript and survive a
+have live search.  On terminals narrower than 80 columns the board switches to a single-pane layout
+that shows only the focused pane while Tab cycles streams, transcript and permissions.  The
+permissions inbox grows with the number of open requests up to a cap of eight content rows and
+shows a +N more row when requests overflow.  Prompts and steering messages are logged in the stream transcript and survive a
 restart: the person's lines are labeled
 .I you:
 while chief or supervisor prompts carry that sender's name.  Thinking-level changes reported by
@@ -530,7 +533,12 @@ leaves the old level in place.
 .SH TUI KEYS
 .TP
 .B Tab / h / l
-Cycle focus between streams, log and permissions; h and l move to the previous or next pane.
+Cycle focus between streams, log and permissions; h and l move to the previous or next pane.  On
+terminals narrower than 80 columns only the focused pane is drawn, and Tab reaches all three.
+.TP
+.B Z
+Toggle zoom: expand the focused pane, such as the transcript, to the full body and hide the other
+panes; press Z again to restore the split layout.
 .TP
 .B j / k
 Move in the focused list; when the log is focused, scroll it by a line.  A count prefix repeats

@@ -260,7 +260,10 @@ working indicator, so you can see an agent is thinking; sleeping streams are dim
 bright yellow, waiting for permission bright red, crashed bright magenta, resuming bright cyan and
 idle bright green. Long transcript lines wrap;
 the input box grows with multi-line prompts and the model and thinking-level pickers have a search
-field.
+field. The permissions inbox grows with the number of open requests up to a cap of eight content
+rows and ends with a `+N more` row when requests overflow; on terminals narrower than 80 columns
+the board becomes a single-pane layout reachable with `Tab`, and `Z` zooms the focused pane to the
+full body.
 
 ## TUI keys
 
@@ -273,7 +276,10 @@ field.
   streams alive and the next TUI reconnects to them.
 - `Tab` — cycle focus: streams / log / permissions; `h` / `l` move to the previous / next pane.
   The focused pane has a bright yellow bold border and a `* ` title marker (`* Streams`,
-  `* Stream ... — transcript`, `* Permissions (N)`)
+  `* Stream ... — transcript`, `* Permissions (N)`). On terminals narrower than 80 columns the
+  console switches to a single-pane layout that shows only the focused pane while `Tab` reaches
+  all three. `Z` toggles zoom: the focused pane (for example the transcript) fills the whole body
+  and the other panes are hidden until `Z` restores them.
 - `j` / `k` — move in the focused list, or scroll the log by a line; a count prefix repeats the
   motion (`5j`, `3k`) while no permission request is waiting (digits answer options when one is
   open). `gg` / `G` jump to the first/last stream, permission or transcript edge; `N G` jumps to

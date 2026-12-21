@@ -69,6 +69,8 @@ const INPUT_MAX_ROWS: usize = 8;
 const SLASH_MENU_MAX_ROWS: usize = 6;
 const CLIPBOARD_CHAR_LIMIT: usize = 1_000_000;
 const COLLAPSE_LINE_THRESHOLD: usize = 6;
+const NARROW_TERMINAL_WIDTH: u16 = 80;
+const INBOX_MAX_CONTENT_ROWS: usize = 8;
 
 struct SlashCommand {
     name: &'static str,
@@ -868,6 +870,7 @@ pub struct TuiApp {
     pending_notification: bool,
     refresh_needed: bool,
     select_mode: bool,
+    zoom: bool,
     confirm_new_session: Option<StreamKey>,
     palette: Palette,
     image_hits: RefCell<Vec<(Rect, String)>>,
@@ -920,6 +923,7 @@ impl TuiApp {
             pending_notification: false,
             refresh_needed: false,
             select_mode: false,
+            zoom: false,
             confirm_new_session: None,
             palette: Palette::truecolor(),
             image_hits: RefCell::new(Vec::new()),
@@ -2375,6 +2379,10 @@ impl TuiApp {
                 self.select_mode = !self.select_mode;
                 None
             }
+            KeyCode::Char('Z') => {
+                self.zoom = !self.zoom;
+                None
+            }
             KeyCode::Char('p') => {
                 self.supervisor_panel = true;
                 None
@@ -3060,34 +3068,73 @@ impl TuiApp {
         })
     }
 
+    fn inbox_height(&self, height: u16, input_height: u16) -> u16 {
+        let content = if self.permissions.len() > INBOX_MAX_CONTENT_ROWS {
+            INBOX_MAX_CONTENT_ROWS
+        } else {
+            self.permissions.len().max(1)
+        };
+        let desired = u16::try_from(content.saturating_add(2)).unwrap_or(u16::MAX);
+        let cap = height.saturating_sub(1).saturating_sub(input_height).saturating_sub(5).max(3);
+        desired.min(cap)
+    }
+
     /// Draws the whole console into `frame`.
     pub fn render(&self, frame: &mut Frame) {
         self.image_hits.borrow_mut().clear();
         let area = frame.area();
         let input_height = self.input_height(area.width, area.height);
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Min(5),
-                Constraint::Length(5),
-                Constraint::Length(input_height),
-            ])
-            .split(area);
-        let banner = chunks.first().copied().unwrap_or(area);
-        let body = chunks.get(1).copied().unwrap_or(area);
-        let inbox = chunks.get(2).copied().unwrap_or(area);
-        let input = chunks.get(3).copied().unwrap_or(area);
+        let narrow = area.width < NARROW_TERMINAL_WIDTH;
+        let single_pane = narrow || self.zoom;
+        let (banner, body, inbox, input) = if single_pane {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(1), Constraint::Min(5), Constraint::Length(input_height)])
+                .split(area);
+            (
+                chunks.first().copied().unwrap_or(area),
+                chunks.get(1).copied().unwrap_or(area),
+                None,
+                chunks.get(2).copied().unwrap_or(area),
+            )
+        } else {
+            let inbox_height = self.inbox_height(area.height, input_height);
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(1),
+                    Constraint::Min(5),
+                    Constraint::Length(inbox_height),
+                    Constraint::Length(input_height),
+                ])
+                .split(area);
+            (
+                chunks.first().copied().unwrap_or(area),
+                chunks.get(1).copied().unwrap_or(area),
+                chunks.get(2).copied(),
+                chunks.get(3).copied().unwrap_or(area),
+            )
+        };
         self.render_banner(frame, banner);
-        let columns = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(32), Constraint::Percentage(68)])
-            .split(body);
-        let left = columns.first().copied().unwrap_or(body);
-        let right = columns.get(1).copied().unwrap_or(body);
-        self.render_streams(frame, left);
-        self.render_transcript(frame, right);
-        self.render_inbox(frame, inbox);
+        if single_pane {
+            match self.focus {
+                Focus::Streams => self.render_streams(frame, body),
+                Focus::Log => self.render_transcript(frame, body),
+                Focus::Inbox => self.render_inbox(frame, body),
+            }
+        } else {
+            let columns = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Percentage(32), Constraint::Percentage(68)])
+                .split(body);
+            let left = columns.first().copied().unwrap_or(body);
+            let right = columns.get(1).copied().unwrap_or(body);
+            self.render_streams(frame, left);
+            self.render_transcript(frame, right);
+            if let Some(inbox) = inbox {
+                self.render_inbox(frame, inbox);
+            }
+        }
         self.render_input(frame, input);
         if self.mode == Mode::ModelPicker {
             self.render_picker(frame, area);
@@ -3351,11 +3398,16 @@ impl TuiApp {
     }
 
     fn render_inbox(&self, frame: &mut Frame, area: Rect) {
+        let inner_rows = usize::from(area.height.saturating_sub(2)).clamp(1, INBOX_MAX_CONTENT_ROWS);
         let items: Vec<ListItem> = if self.permissions.is_empty() {
             vec![ListItem::new(Line::styled("no open permission requests", Style::default().fg(self.palette.dim)))]
         } else {
-            self.permissions
+            let visible =
+                if self.permissions.len() > inner_rows { inner_rows.saturating_sub(1) } else { self.permissions.len() };
+            let mut items: Vec<ListItem> = self
+                .permissions
                 .iter()
+                .take(visible)
                 .enumerate()
                 .map(|(index, open)| {
                     let selected = index == self.permission_cursor;
@@ -3380,7 +3432,15 @@ impl TuiApp {
                     ]);
                     ListItem::new(line)
                 })
-                .collect()
+                .collect();
+            let hidden = self.permissions.len().saturating_sub(visible);
+            if hidden > 0 {
+                items.push(ListItem::new(Line::styled(
+                    format!("  +{hidden} more"),
+                    Style::default().fg(self.palette.dim),
+                )));
+            }
+            items
         };
         let focused = self.focus == Focus::Inbox;
         let title = format!("Permissions ({})", self.permissions.len());
@@ -3510,7 +3570,7 @@ impl TuiApp {
                 let hint = if self.select_mode {
                     "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
                 } else {
-                    "Tab/h/l focus · j/k move/scroll · gg/G top/tail · Enter collapse/expand · Ctrl+U/D page · J/K message · y/Y copy · / search · Ctrl+N/P next/prev · [ / ] attention · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
+                    "Tab/h/l focus · j/k move/scroll · gg/G top/tail · Enter collapse/expand · Ctrl+U/D page · J/K message · y/Y copy · / search · Ctrl+N/P next/prev · [ / ] attention · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · Z zoom · r refresh · q quit"
                 };
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
@@ -7392,6 +7452,106 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn narrow_terminal_cycles_single_panes_and_zoom_expands_the_transcript() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams = vec![tui_stream_view("dev")?];
+        app.logs.insert(
+            dev.clone(),
+            vec![LoggedEvent { seq: 1, event: AgentEvent::Message { text: "hello from agent".to_owned() } }],
+        );
+
+        let narrow_streams = snapshot(&app, 60, 20)?;
+        assert!(narrow_streams.contains("* Streams"), "narrow layout starts on the streams pane: {narrow_streams}");
+        assert!(
+            !narrow_streams.contains("Stream `dev`") && !narrow_streams.contains("hello from agent"),
+            "narrow layout renders one pane at a time: {narrow_streams}"
+        );
+        assert!(!narrow_streams.contains("Permissions ("), "the inbox is not a separate band in narrow layout");
+
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Log);
+        let narrow_log = snapshot(&app, 60, 20)?;
+        assert!(
+            narrow_log.contains("* Stream `dev` — transcript") && narrow_log.contains("hello from agent"),
+            "Tab reaches the transcript pane: {narrow_log}"
+        );
+        assert!(
+            !narrow_log.contains("* Streams") && !narrow_log.contains("Permissions ("),
+            "other panes stay hidden: {narrow_log}"
+        );
+
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Inbox);
+        let narrow_inbox = snapshot(&app, 60, 20)?;
+        assert!(narrow_inbox.contains("* Permissions (0)"), "Tab reaches the inbox pane: {narrow_inbox}");
+        assert!(
+            !narrow_inbox.contains("hello from agent"),
+            "the transcript is hidden on the inbox pane: {narrow_inbox}"
+        );
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Streams, "Tab cycles back to streams");
+
+        let wide = snapshot(&app, 100, 30)?;
+        assert!(
+            wide.contains("* Streams")
+                && wide.contains("Stream `dev` — transcript")
+                && wide.contains("Permissions (0)")
+        );
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Log);
+        let _ = press(&mut app, KeyCode::Char('Z'));
+        let zoomed = snapshot(&app, 100, 30)?;
+        let title = zoomed.lines().find(|line| line.contains("Stream `dev` — transcript")).ok_or("zoomed title")?;
+        assert!(title.starts_with('┌'), "zoomed transcript spans the full width: {zoomed}");
+        assert!(
+            !zoomed.contains("* Streams") && !zoomed.contains("Permissions ("),
+            "zoom hides the other panes: {zoomed}"
+        );
+        let _ = press(&mut app, KeyCode::Char('Z'));
+        let restored = snapshot(&app, 100, 30)?;
+        assert!(
+            restored.contains("┌Streams")
+                && restored.contains("* Stream `dev` — transcript")
+                && restored.contains("Permissions (0)"),
+            "zoom restores the split layout: {restored}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn inbox_grows_with_open_requests_up_to_a_cap_with_overflow() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        app.streams = vec![tui_stream_view("dev")?];
+        app.mode = Mode::Search;
+        let permission = |index: usize| OpenPermission {
+            stream: key("dev").expect("valid key"),
+            request: PermissionRequest {
+                id: format!("r{index}"),
+                title: format!("question-{index}"),
+                detail: "details".to_owned(),
+                options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+            },
+        };
+        for index in 1..=4 {
+            app.permissions.push(permission(index));
+        }
+        let grown = snapshot(&app, 100, 30)?;
+        assert!(
+            grown.contains("Permissions (4)") && grown.contains("question-4"),
+            "the inbox grows to show every open request: {grown}"
+        );
+        for index in 5..=10 {
+            app.permissions.push(permission(index));
+        }
+        let capped = snapshot(&app, 100, 30)?;
+        assert!(capped.contains("+3 more"), "overflow names how many requests are hidden: {capped}");
+        assert!(capped.contains("question-7"), "requests up to the cap stay visible: {capped}");
+        assert!(!capped.contains("question-8"), "requests past the cap are hidden: {capped}");
+        Ok(())
+    }
+
     #[test]
     fn supervisor_panel_shows_status_log_and_confirms_restart() -> Result<(), Box<dyn std::error::Error>> {
         let temp = TempDir::new("supervisor-panel")?;

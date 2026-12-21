@@ -19,11 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-
-## Bugs
-
-## Next
-- `[ ]` **B21** Add a narrow-terminal layout and transcript zoom
+- `[~]` **B21** Add a narrow-terminal layout and transcript zoom
   Why: The fixed 32/68 split and fixed 5-line inbox squeeze the transcript and clip the footer
    on small terminals, and reading a long reply benefits from a full-width view.
   Shape: When the terminal is narrower than a threshold, switch to a single-pane layout with
@@ -34,6 +30,10 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    and restores the transcript, the inbox grows up to a cap and shows overflow, snapshot tests
    cover narrow/zoomed layouts, and README/man/CHANGELOG describe the behavior.
   `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
+## Bugs
+
+## Next
 - `[ ]` **B22** Show focus-aware key hints and a full help overlay
   Why: The single footer spells every shortcut at once, overflows on narrow terminals and does
    not tell the owner which keys act on the focused pane or mode.
