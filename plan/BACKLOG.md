@@ -19,20 +19,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **B17** Show which stream needs the owner and jump to it
-  Why: With several streams the board shows status per card, but nothing steers the eye to a
-   stream that is waiting for a permission, crashed or produced events since the owner last
-   read it, so the owner scans every card and can miss a stalled permission.
-  Shape: Track the last seen sequence per stream in the TUI and mark cards with unread and
-   attention badges (open permissions, crashed, waiting); show a short header summary of
-   working/waiting/chief mode; add next/previous attention keys that select and load the next
-   stream needing attention; allow an optional terminal bell or OSC notification for attention
-   events behind a flag; tests cover badges, navigation and summary; README/man/CHANGELOG name
-   the keys and badge.
-  Done: Cards show unread/attention state, the header summarizes counts, the attention jump
-   keys select the next/previous waiting or crashed stream and load its log, optional terminal
-   notification works behind a flag, and tests/docs/CHANGELOG cover it.
-  `files: app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Bugs
 
@@ -176,6 +162,21 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/src/client.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B17** Show which stream needs the owner and jump to it
+  Why: With several streams the board shows status per card, but nothing steers the eye to a
+   stream that is waiting for a permission, crashed or produced events since the owner last
+   read it, so the owner scans every card and can miss a stalled permission.
+  Shape: Track the last seen sequence per stream in the TUI and mark cards with unread and
+   attention badges (open permissions, crashed, waiting); show a short header summary of
+   working/waiting/chief mode; add next/previous attention keys that select and load the next
+   stream needing attention; allow an optional terminal bell or OSC notification for attention
+   events behind a flag; tests cover badges, navigation and summary; README/man/CHANGELOG name
+   the keys and badge.
+  Done: Cards show unread/attention state, the header summarizes counts, the attention jump
+   keys select the next/previous waiting or crashed stream and load its log, optional terminal
+   notification works behind a flag, and tests/docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `3873648`
+
 - `[x]` **B16** Move the chief icon left and animate working streams
   Why: The chief stream's robot icon sat to the right of the status word, and working streams
    showed only static text even while pi is streaming the agent's thinking.
