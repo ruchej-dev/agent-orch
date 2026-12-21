@@ -20,19 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B25** Keep the transcript reading position and collapse long tool output
-  Why: New events shift the transcript while the owner reads history, and long tool results
-   flood the pane with raw text that pushes messages far apart.
-  Shape: Anchor the viewport to the current rows when scrolled away from the bottom and
-   auto-follow only when at the bottom; add a per-event collapse toggle for long tool results
-   and command output (summary row with line count and Enter to expand or collapse), keeping
-   message cursor, yank and image hitboxes aligned with collapsed or expanded rows; tests cover
-   anchored scroll, collapse state and re-render.
-  Done: Scrolled-away history stays put when new events arrive while the bottom follows new
-   events, long tool and command outputs collapse to a summary row and expand on demand, yank
-   and image clicks still target the right content, tests/docs/CHANGELOG cover it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 
 ## Next
@@ -161,6 +148,19 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: app/src/tui.rs,app/src/main.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/supervisor.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B25** Keep the transcript reading position and collapse long tool output
+  Why: New events shift the transcript while the owner reads history, and long tool results
+   flood the pane with raw text that pushes messages far apart.
+  Shape: Anchor the viewport to the current rows when scrolled away from the bottom and
+   auto-follow only when at the bottom; add a per-event collapse toggle for long tool results
+   and command output (summary row with line count and Enter to expand or collapse), keeping
+   message cursor, yank and image hitboxes aligned with collapsed or expanded rows; tests cover
+   anchored scroll, collapse state and re-render.
+  Done: Scrolled-away history stays put when new events arrive while the bottom follows new
+   events, long tool and command outputs collapse to a summary row and expand on demand, yank
+   and image clicks still target the right content, tests/docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `fdb5750`
+
 - `[x]` **B20** Keep input drafts and history per stream with an explicit target
   Why: The input line is shared by every stream, so switching streams can send text to the
    wrong agent or lose a half-written prompt, and the editor does not clearly say which stream
