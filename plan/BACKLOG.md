@@ -25,6 +25,21 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Next
 
 ## Done
+- `[x]` **D6** Chief agent can power off the host when all tasks finish
+  Why: The chief agent can coordinate streams and answer permissions but has no way to power
+   the machine off after all work is finished, so an unattended batch still needs the owner to
+   shut the host down.
+  Shape: Add a confirmed MCP tool shutdown_host that maps to a journaled supervisor command,
+   executes a configurable or default OS poweroff command (systemctl poweroff, falling back to
+   shutdown -h now), refuses without confirmed: true, and tell the chief in its system prompt
+   to use it only after the owner asked for automatic shutdown and all streams are idle with no
+   open permissions and project tasks are complete; cover tool listing, confirmation,
+   journaling and a fake poweroff command in tests.
+  Done: The chief can call shutdown_host(confirmed: true), the request is journaled under its
+   actor and triggers the configured/default poweroff command, missing confirmation is refused
+   with a readable sentence, and README/man/CHANGELOG/tests cover the behavior.
+  `files: crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/journal.rs,crates/orch-supervisor/src/chief.rs,crates/orch-supervisor/tests/socket.rs,crates/orch-mcp/src/lib.rs,crates/orch-mcp/tests/mcp.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `3413e87`
+
 - `[x]` **X21** Shift+Enter submits the prompt instead of inserting a newline
   Why: The help and footer promise Shift+Enter for a new input line, but the console never
    enables the terminal keyboard enhancement protocol, so most terminals send plain Enter and

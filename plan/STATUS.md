@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=7255e07 updated=2026-12-22
+STATE: milestone=M1 phase=A task=- state=idle base=3413e87 updated=2026-12-22
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -15,7 +15,8 @@ single-pane layout and zoom, per-stream drafts, transcript search, yank, anchore
 collapsible outputs, a live reasoning overlay and thinking indicator, a chief access overlay that
 edits policy and overrides, and an auto-started detached supervisor panel. pi is the first backend
 and streams carry model, thinking level, usage and CPU/RAM figures; the chief coordinates through
-MCP with broad built-in permissions and configurable path/command overrides.
+MCP with broad built-in permissions, configurable path/command overrides and a confirmed
+journaled shutdown_host tool for powering off the host when the work is done.
 
 ## Next
 
