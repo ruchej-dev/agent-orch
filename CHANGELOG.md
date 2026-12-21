@@ -7,6 +7,10 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- The chief stream now gets broad built-in tool permissions in every project (path/write/edit,
+  bash and external directories allowed, with critical secrets, privilege escalation and
+  destructive commands still denied), and `chief.permission.allow`/`deny` path and command
+  patterns in `orch.json` extend those defaults live without restarting (X19).
 - The running supervisor reloads `orch.json` live (automatically when the file changes and on
   `orch reload`): it adds new streams, stops and removes dropped streams, and applies changed
   models, workdirs, labels, chief instructions/rules, permission policy and `idle_sleep_seconds`

@@ -368,9 +368,26 @@ the generic role/tool description is injected automatically through the backend'
 `--append-system-prompt`. On a `pi` backend the supervisor writes/updates the `orch` entry in
 `~/.pi/agent/mcp.json` when launching the chief stream, preserving other servers; ordinary streams
 get `--exclude-tools mcp__orch__*`. It also writes/updates the chief workdir's pi permission config
-(`<workdir>/.pi/extensions/pi-permission-system/config.json`) allowing the `orch` MCP server and
-launches the chief with `--approve`, so the chief's own tool calls do not ask the owner once per
-tool; other permission rules and fields are preserved, and ordinary streams are untouched.
+(`<workdir>/.pi/extensions/pi-permission-system/config.json`) and launches the chief with
+`--approve`: the chief gets broad built-in permissions for every project (path/write/edit/bash and
+external directories allowed) while critical paths and commands stay denied (`~/.ssh`, `.env`,
+keys, credentials, `sudo`, `rm -rf /` or `~`, `git push --force`, `git reset --hard`), and the
+`orch` MCP server is allowed. Other permission rules and fields are preserved, and ordinary
+streams are untouched.
+
+Project overrides can extend those defaults under `chief.permission` (deny wins on a collision):
+
+```json
+"chief": {
+  "permission": {
+    "allow": { "paths": ["/var/tmp/*"], "commands": ["cargo *"] },
+    "deny": { "paths": ["**/custom-secret/**"], "commands": ["curl *"] }
+  }
+}
+```
+
+`paths` apply to file reads, writes, edits and external-directory access; `commands` are bash
+patterns. The overrides are carried by the backend launch and apply live on reload.
 
 ### Permissions and chief wake flow
 

@@ -155,6 +155,7 @@ fn run_serve(args: &[String]) -> Result<(), String> {
         chief: Some(chief_key),
         tool_server: Some(tool_server),
         chief_instructions: Some(chief_instructions),
+        chief_permissions: workspace.chief_permissions.clone(),
         stream_idle_sleep,
         config_path: Some(config_abs),
         ..SupervisorConfig::default()

@@ -197,3 +197,26 @@ fn idle_sleep_seconds_round_trips_and_refuses_bad_values() -> Result<(), Box<dyn
     }
     Ok(())
 }
+
+#[test]
+fn chief_permission_overrides_parse_and_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"{ "streams": [], "chief": { "stream": null, "permission": { "allow": { "paths": ["/var/tmp/*"], "commands": ["cargo *"] }, "deny": { "paths": ["**/custom-secret/**"], "commands": ["curl *"] } } } }"#;
+    let config = WorkspaceConfig::parse(text)?;
+    assert_eq!(config.chief_permissions.allow_paths, vec!["/var/tmp/*".to_owned()]);
+    assert_eq!(config.chief_permissions.allow_commands, vec!["cargo *".to_owned()]);
+    assert_eq!(config.chief_permissions.deny_paths, vec!["**/custom-secret/**".to_owned()]);
+    assert_eq!(config.chief_permissions.deny_commands, vec!["curl *".to_owned()]);
+    let reparsed = WorkspaceConfig::parse(&config.to_json_string())?;
+    assert_eq!(reparsed, config);
+    for (bad, needle) in [
+        (r#"{ "streams": [], "chief": { "permission": [] } }"#, "must be a JSON object"),
+        (r#"{ "streams": [], "chief": { "permission": { "allow": [] } } }"#, "must be a JSON object"),
+        (r#"{ "streams": [], "chief": { "permission": { "allow": { "ports": ["80"] } } } }"#, "unknown field `ports`"),
+        (r#"{ "streams": [], "chief": { "permission": { "deny": { "paths": [""] } } } }"#, "non-empty string"),
+        (r#"{ "streams": [], "chief": { "permission": { "deny": { "paths": "x" } } } }"#, "must be an array"),
+    ] {
+        let error = WorkspaceConfig::parse(bad).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains(needle), "expected `{needle}` in `{error}` for {bad}");
+    }
+    Ok(())
+}

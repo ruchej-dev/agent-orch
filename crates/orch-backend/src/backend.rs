@@ -43,6 +43,32 @@ pub struct ToolServer {
     pub args: Vec<String>,
 }
 
+/// Extra allow/deny rules the person configured for a stream's own tool permissions.
+///
+/// Paths are glob patterns matching filesystem targets; commands are glob patterns matching shell
+/// commands. A backend merges them with its built-in defaults, with deny winning on a collision.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PermissionRules {
+    /// Extra filesystem paths the stream may read, write, edit or reach outside its workdir.
+    pub allow_paths: Vec<String>,
+    /// Filesystem paths the stream must not read, write, edit or reach.
+    pub deny_paths: Vec<String>,
+    /// Extra shell command patterns the stream may run.
+    pub allow_commands: Vec<String>,
+    /// Shell command patterns the stream must not run.
+    pub deny_commands: Vec<String>,
+}
+
+impl PermissionRules {
+    /// Whether no override rule was configured.
+    pub fn is_empty(&self) -> bool {
+        self.allow_paths.is_empty()
+            && self.deny_paths.is_empty()
+            && self.allow_commands.is_empty()
+            && self.deny_commands.is_empty()
+    }
+}
+
 /// What a backend needs to launch one stream's agent session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -58,6 +84,8 @@ pub struct LaunchSpec {
     pub tool_server: Option<ToolServer>,
     /// Extra role/system instructions for this session, when the stream needs them.
     pub instructions: Option<String>,
+    /// Extra tool permission rules for this session, when the stream needs them.
+    pub permissions: PermissionRules,
 }
 
 /// Where a backend reports the events of one session.

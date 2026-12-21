@@ -35,7 +35,8 @@ pub use chief::{chief_system_prompt, ensure_chief};
 pub use client::{ClientError, SocketClient};
 pub use config::{ChiefPermissionPolicy, ConfigError, StreamSpec, WorkspaceConfig};
 pub use orch_backend::{
-    AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog, TOOL_SERVER_NAME, ToolServer, fake,
+    AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog, PermissionRules, TOOL_SERVER_NAME,
+    ToolServer, fake,
 };
 pub use runtime::{LoggedEvent, StreamView};
 pub use server::{ServerError, SocketServer};

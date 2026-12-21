@@ -363,15 +363,39 @@ may be a stream key string (legacy) or an object with
 .IR permission_policy
 .RI ( ask " or " auto ),
 and
-.IR permission_rules ;
+.IR permission_rules ,
+and an optional
+.I permission
+object with
+.I allow
+and
+.I deny
+maps holding
+.I paths
+and
+.I commands
+arrays;
 the chief stream's system prompt is built from the object and passed to the backend. When the
 chief runs on a pi install with the permission-system extension, the backend writes the chief
-workdir's project permission config allowing the
+workdir's project permission config with broad built-in permissions for every project (path,
+write, edit, bash and external directories allowed; critical secrets and commands such as
+.IR ~/.ssh ,
+.IR .env ,
+.IR sudo ,
+.IR "rm -rf /" ,
+.IR "git push \-\-force"
+and
+.I git reset \-\-hard
+denied) plus the
 .I orch
-MCP server and launches the chief with
-.IR \-\-approve ,
-so its own MCP tool calls do not ask the owner one by one; other rules and fields are preserved
-and ordinary streams are untouched. The
+MCP server, and launches the chief with
+.IR \-\-approve .
+Configured
+.I permission.allow
+and
+.I permission.deny
+entries extend those defaults with deny winning; other rules and fields are preserved and ordinary
+streams are untouched. Both policy and permission overrides are reloaded live. The
 .I label
 and
 .I model.provider

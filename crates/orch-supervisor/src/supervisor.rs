@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec, ModelCatalog, ToolServer};
+use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec, ModelCatalog, PermissionRules, ToolServer};
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, ResourceUsage, Status, StreamKey};
 
 use crate::chief::{chief_system_prompt, ensure_chief};
@@ -56,6 +56,8 @@ pub struct SupervisorConfig {
     pub tool_server: Option<ToolServer>,
     /// Role/system instructions handed to the chief stream's backend launch.
     pub chief_instructions: Option<String>,
+    /// Extra tool permission rules handed to the chief stream's backend launch.
+    pub chief_permissions: PermissionRules,
     /// How often the supervisor samples each stream's CPU and memory.
     pub resource_sample_interval: Duration,
     /// How long an idle non-chief stream keeps its agent process before it sleeps.
@@ -73,6 +75,7 @@ impl Default for SupervisorConfig {
             chief: None,
             tool_server: None,
             chief_instructions: None,
+            chief_permissions: PermissionRules::default(),
             resource_sample_interval: Duration::from_secs(1),
             stream_idle_sleep: Duration::from_secs(30 * 60),
             config_path: None,
@@ -552,6 +555,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         chief,
         tool_server,
         chief_instructions,
+        chief_permissions,
         resource_sample_interval,
         stream_idle_sleep,
         config_path,
@@ -584,6 +588,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         pending_wakes: Vec::new(),
         tool_server,
         chief_instructions,
+        chief_permissions,
         stream_idle_sleep,
         config_path,
         config_modified,
@@ -623,6 +628,7 @@ struct LoopState {
     pending_wakes: Vec<String>,
     tool_server: Option<ToolServer>,
     chief_instructions: Option<String>,
+    chief_permissions: PermissionRules,
     stream_idle_sleep: Duration,
     config_path: Option<PathBuf>,
     config_modified: Option<SystemTime>,
@@ -760,9 +766,16 @@ impl LoopState {
         } else {
             let tool_server = self.tool_server_for(&spec.key);
             let instructions = self.instructions_for(&spec.key);
+            let permissions = self.permissions_for(&spec.key);
             let generation = self.next_generation();
             runtime.generation = generation;
-            match launch_session(&self.backends, &self.tx, &spec, None, tool_server, instructions, generation) {
+            match launch_session(
+                &self.backends,
+                &self.tx,
+                &spec,
+                None,
+                LaunchOptions { tool_server, instructions, permissions, generation },
+            ) {
                 Ok(session) => {
                     let token = session.session_token();
                     runtime.session = Some(session);
@@ -806,6 +819,10 @@ impl LoopState {
         if self.chief.as_ref() == Some(key) { self.chief_instructions.clone() } else { None }
     }
 
+    fn permissions_for(&self, key: &StreamKey) -> PermissionRules {
+        if self.chief.as_ref() == Some(key) { self.chief_permissions.clone() } else { PermissionRules::default() }
+    }
+
     fn uses_sleep(&self) -> bool {
         self.chief.is_some()
     }
@@ -823,6 +840,7 @@ impl LoopState {
     fn launch_runtime_session(&mut self, key: &StreamKey) -> Result<(), SupervisorError> {
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
+        let permissions = self.permissions_for(key);
         let generation = self.next_generation();
         let mut out = Vec::new();
         let mut logged_for_disk = Vec::new();
@@ -835,7 +853,13 @@ impl LoopState {
             let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
             let resume = if supports_resume { runtime.resume_token() } else { None };
             runtime.generation = generation;
-            match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions, generation) {
+            match launch_session(
+                &self.backends,
+                &self.tx,
+                &spec,
+                resume,
+                LaunchOptions { tool_server, instructions, permissions, generation },
+            ) {
                 Ok(session) => {
                     let token = session.session_token();
                     runtime.session = Some(session);
@@ -997,11 +1021,12 @@ impl LoopState {
         }
         let new_instructions = Some(chief_system_prompt(&workspace));
         let new_policy = workspace.chief_permission_policy;
+        let new_permissions = workspace.chief_permissions.clone();
         let new_idle_sleep = workspace
             .idle_sleep_seconds
             .map(Duration::from_secs)
             .unwrap_or_else(|| SupervisorConfig::default().stream_idle_sleep);
-        let chief_changed = new_instructions != self.chief_instructions;
+        let chief_changed = new_instructions != self.chief_instructions || new_permissions != self.chief_permissions;
         if chief_changed
             && let Some(runtime) = self.streams.get(&new_chief)
             && is_busy_status(runtime.status)
@@ -1066,6 +1091,7 @@ impl LoopState {
         let mut summary = ReloadSummary::default();
         if chief_changed {
             self.chief_instructions = new_instructions;
+            self.chief_permissions = new_permissions;
             update_tool_server_policy(&mut self.tool_server, new_policy);
         }
         self.stream_idle_sleep = new_idle_sleep;
@@ -1086,6 +1112,7 @@ impl LoopState {
             let generation = self.next_generation();
             let tool_server = self.tool_server_for(&spec.key);
             let instructions = self.instructions_for(&spec.key);
+            let permissions = self.permissions_for(&spec.key);
             let mut out_events = Vec::new();
             let mut logged_failed = None;
             {
@@ -1140,9 +1167,7 @@ impl LoopState {
                             &self.tx,
                             spec,
                             resume,
-                            tool_server,
-                            instructions,
-                            generation,
+                            LaunchOptions { tool_server, instructions, permissions, generation },
                         ) {
                             Ok(session) => {
                                 let token = session.session_token();
@@ -1195,6 +1220,7 @@ impl LoopState {
             let generation = self.next_generation();
             let tool_server = self.tool_server_for(&key);
             let instructions = self.instructions_for(&key);
+            let permissions = self.permissions_for(&key);
             let mut out_events = Vec::new();
             let mut logged_failed = None;
             if let Some(runtime) = self.streams.get_mut(&key)
@@ -1209,7 +1235,13 @@ impl LoopState {
                 let resume = if supports_resume { runtime.resume_token() } else { None };
                 let spec = runtime.spec.clone();
                 runtime.generation = generation;
-                match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions, generation) {
+                match launch_session(
+                    &self.backends,
+                    &self.tx,
+                    &spec,
+                    resume,
+                    LaunchOptions { tool_server, instructions, permissions, generation },
+                ) {
                     Ok(session) => {
                         let token = session.session_token();
                         runtime.session = Some(session);
@@ -1435,6 +1467,7 @@ impl LoopState {
         let mut logged_for_disk = Vec::new();
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
+        let permissions = self.permissions_for(key);
         let generation = self.next_generation();
         {
             let Some(runtime) = self.streams.get_mut(key) else {
@@ -1458,7 +1491,13 @@ impl LoopState {
             } else {
                 let resume = if supports_resume { runtime.resume_token() } else { None };
                 runtime.generation = generation;
-                match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions, generation) {
+                match launch_session(
+                    &self.backends,
+                    &self.tx,
+                    &spec,
+                    resume,
+                    LaunchOptions { tool_server, instructions, permissions, generation },
+                ) {
                     Ok(session) => {
                         let token = session.session_token();
                         runtime.session = Some(session);
@@ -1736,6 +1775,7 @@ impl LoopState {
         let mut out = Vec::new();
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
+        let permissions = self.permissions_for(key);
         let generation = self.next_generation();
         let view = {
             let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
@@ -1749,8 +1789,13 @@ impl LoopState {
             let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
             let resume = if supports_resume { runtime.resume_token() } else { None };
             runtime.generation = generation;
-            let session =
-                launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions, generation)?;
+            let session = launch_session(
+                &self.backends,
+                &self.tx,
+                &spec,
+                resume,
+                LaunchOptions { tool_server, instructions, permissions, generation },
+            )?;
             let token = session.session_token();
             runtime.session = Some(session);
             if token.is_some() {
@@ -1998,14 +2043,19 @@ impl EventSink for SupervisorSink {
     }
 }
 
+struct LaunchOptions {
+    tool_server: Option<ToolServer>,
+    instructions: Option<String>,
+    permissions: PermissionRules,
+    generation: u64,
+}
+
 fn launch_session(
     backends: &HashMap<String, Box<dyn AgentBackend>>,
     tx: &Sender<Message>,
     spec: &StreamSpec,
     resume: Option<String>,
-    tool_server: Option<ToolServer>,
-    instructions: Option<String>,
-    generation: u64,
+    options: LaunchOptions,
 ) -> Result<Box<dyn AgentSession>, SupervisorError> {
     let backend = backends
         .get(&spec.backend)
@@ -2015,10 +2065,12 @@ fn launch_session(
         workdir: spec.workdir.clone(),
         model: spec.model.clone(),
         resume,
-        tool_server,
-        instructions,
+        tool_server: options.tool_server,
+        instructions: options.instructions,
+        permissions: options.permissions,
     };
-    let sink = Arc::new(SupervisorSink { key: spec.key.clone(), generation, tx: Mutex::new(tx.clone()) });
+    let sink =
+        Arc::new(SupervisorSink { key: spec.key.clone(), generation: options.generation, tx: Mutex::new(tx.clone()) });
     backend.launch(launch_spec, sink).map_err(|error| {
         SupervisorError::new(format!("could not start backend `{}` for stream `{}`: {error}", spec.backend, spec.key))
     })

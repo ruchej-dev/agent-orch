@@ -439,3 +439,39 @@ fn reload_applies_a_changed_chief_permission_policy_to_the_next_chief_launch() -
     );
     Ok(())
 }
+
+#[test]
+fn reload_applies_changed_chief_permission_overrides_on_chief_relaunch() -> TestResult {
+    let temp = TempRoot::new("chief-permissions")?;
+    let config_path = temp.path().join("orch.json");
+    let dev_dir = temp.path().join("dev");
+    let chief_dir = temp.path().join("chief");
+    for dir in [&dev_dir, &chief_dir] {
+        std::fs::create_dir_all(dir)?;
+    }
+    let initial = format!(
+        r#"{{ "streams": [
+        {{ "key": "dev", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m1" }} }},
+        {{ "key": "chief", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m3" }} }}
+    ], "chief": {{ "stream": "chief", "instructions": "initial" }} }}"#,
+        dev_dir.display(),
+        chief_dir.display()
+    );
+    let (supervisor, control) = start_supervisor(&temp, &config_path, &initial, Duration::from_secs(1))?;
+    let chief = key("chief")?;
+    let changed = format!(
+        r#"{{ "streams": [
+        {{ "key": "dev", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m1" }} }},
+        {{ "key": "chief", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m3" }} }}
+    ], "chief": {{ "stream": "chief", "instructions": "initial", "permission": {{ "allow": {{ "commands": ["cargo *"] }}, "deny": {{ "commands": ["curl *"] }} }} }} }}"#,
+        dev_dir.display(),
+        chief_dir.display()
+    );
+    write_config(&config_path, &changed)?;
+    let summary = supervisor.reload()?;
+    assert!(summary.updated.contains(&chief), "chief permission change is reported");
+    let launch = control.launches(&chief).last().cloned().ok_or("chief relaunched")?;
+    assert_eq!(launch.permissions.allow_commands, vec!["cargo *".to_owned()]);
+    assert_eq!(launch.permissions.deny_commands, vec!["curl *".to_owned()]);
+    Ok(())
+}

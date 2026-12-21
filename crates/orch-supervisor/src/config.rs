@@ -7,6 +7,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use orch_backend::PermissionRules;
 use orch_core::json::Json;
 use orch_core::{ModelChoice, StreamKey};
 
@@ -101,6 +102,8 @@ pub struct WorkspaceConfig {
     pub chief_permission_policy: ChiefPermissionPolicy,
     /// Project-supplied guidance lines for the chief's permission decisions.
     pub chief_permission_rules: Vec<String>,
+    /// Extra path and command rules merged with the backend's built-in chief permissions.
+    pub chief_permissions: PermissionRules,
     /// Seconds an idle non-chief stream keeps its process before sleeping; `None` means the default
     /// 30 minutes and `Some(0)` disables idle sleeping.
     pub idle_sleep_seconds: Option<u64>,
@@ -174,6 +177,7 @@ impl WorkspaceConfig {
         let mut chief_instructions = None;
         let mut chief_permission_policy = ChiefPermissionPolicy::Ask;
         let mut chief_permission_rules = Vec::new();
+        let mut chief_permissions = PermissionRules::default();
         match chief_value {
             None | Some(Json::Null) => {}
             Some(Json::String(text)) => {
@@ -187,6 +191,7 @@ impl WorkspaceConfig {
                 let mut instructions_value = None;
                 let mut policy_value = None;
                 let mut rules_value = None;
+                let mut permission_value = None;
                 for (name, value) in fields {
                     match name.as_str() {
                         "stream" => match value {
@@ -236,9 +241,12 @@ impl WorkspaceConfig {
                                 )));
                             }
                         },
+                        "permission" => {
+                            permission_value = Some(parse_permission_overrides(value)?);
+                        }
                         other => {
                             return Err(ConfigError::new(format!(
-                                "unknown field `{other}` in `chief` (allowed: instructions, permission_policy, permission_rules, stream)"
+                                "unknown field `{other}` in `chief` (allowed: instructions, permission, permission_policy, permission_rules, stream)"
                             )));
                         }
                     }
@@ -262,6 +270,9 @@ impl WorkspaceConfig {
                 if let Some(rules) = rules_value {
                     chief_permission_rules = rules;
                 }
+                if let Some(rules) = permission_value {
+                    chief_permissions = rules;
+                }
             }
             Some(other) => {
                 return Err(ConfigError::new(format!(
@@ -284,6 +295,7 @@ impl WorkspaceConfig {
             chief_instructions,
             chief_permission_policy,
             chief_permission_rules,
+            chief_permissions,
             idle_sleep_seconds: idle_sleep_value.flatten(),
         })
     }
@@ -300,6 +312,7 @@ impl WorkspaceConfig {
             || self.chief_instructions.is_some()
             || self.chief_permission_policy != ChiefPermissionPolicy::Ask
             || !self.chief_permission_rules.is_empty()
+            || !self.chief_permissions.is_empty()
         {
             let mut chief_fields = Vec::new();
             match &self.chief {
@@ -313,6 +326,9 @@ impl WorkspaceConfig {
             if !self.chief_permission_rules.is_empty() {
                 let rules = self.chief_permission_rules.iter().cloned().map(Json::string).collect();
                 chief_fields.push(("permission_rules", Json::array(rules)));
+            }
+            if !self.chief_permissions.is_empty() {
+                chief_fields.push(("permission", permission_overrides_to_json(&self.chief_permissions)));
             }
             fields.push(("chief", Json::object(chief_fields)));
         }
@@ -429,6 +445,119 @@ fn parse_model(json: Json) -> Result<ModelChoice, ConfigError> {
         return Err(ConfigError::new("a stream `model.provider` is empty; omit it when the backend has no provider"));
     }
     Ok(ModelChoice { provider, model })
+}
+
+fn parse_permission_overrides(json: Json) -> Result<PermissionRules, ConfigError> {
+    let fields = match json {
+        Json::Object(fields) => fields,
+        other => {
+            return Err(ConfigError::new(format!("`chief.permission` must be a JSON object, found {}", other.kind())));
+        }
+    };
+    let mut rules = PermissionRules::default();
+    for (name, value) in fields {
+        match name.as_str() {
+            "allow" => parse_permission_side(value, &mut rules, true)?,
+            "deny" => parse_permission_side(value, &mut rules, false)?,
+            other => {
+                return Err(ConfigError::new(format!(
+                    "unknown field `{other}` in `chief.permission` (allowed: allow, deny)"
+                )));
+            }
+        }
+    }
+    Ok(rules)
+}
+
+fn parse_permission_side(json: Json, rules: &mut PermissionRules, allow: bool) -> Result<(), ConfigError> {
+    let fields = match json {
+        Json::Object(fields) => fields,
+        other => {
+            return Err(ConfigError::new(format!(
+                "`chief.permission.{}` must be a JSON object, found {}",
+                if allow { "allow" } else { "deny" },
+                other.kind()
+            )));
+        }
+    };
+    for (name, value) in fields {
+        let target = match name.as_str() {
+            "paths" => {
+                if allow {
+                    &mut rules.allow_paths
+                } else {
+                    &mut rules.deny_paths
+                }
+            }
+            "commands" => {
+                if allow {
+                    &mut rules.allow_commands
+                } else {
+                    &mut rules.deny_commands
+                }
+            }
+            other => {
+                return Err(ConfigError::new(format!(
+                    "unknown field `{other}` in `chief.permission.{}` (allowed: commands, paths)",
+                    if allow { "allow" } else { "deny" }
+                )));
+            }
+        };
+        let items = match value {
+            Json::Array(items) => items,
+            other => {
+                return Err(ConfigError::new(format!(
+                    "`chief.permission.{}.{name}` must be an array of strings, found {}",
+                    if allow { "allow" } else { "deny" },
+                    other.kind()
+                )));
+            }
+        };
+        for item in items {
+            let pattern = item.as_str().ok_or_else(|| {
+                ConfigError::new(format!(
+                    "every `chief.permission.{}.{name}` entry must be a non-empty string",
+                    if allow { "allow" } else { "deny" }
+                ))
+            })?;
+            if pattern.trim().is_empty() {
+                return Err(ConfigError::new(format!(
+                    "every `chief.permission.{}.{name}` entry must be a non-empty string",
+                    if allow { "allow" } else { "deny" }
+                )));
+            }
+            target.push(pattern.to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn permission_overrides_to_json(rules: &PermissionRules) -> Json {
+    let mut fields = Vec::new();
+    let allow = permission_side_to_json(&rules.allow_paths, &rules.allow_commands);
+    if let Json::Object(items) = allow
+        && !items.is_empty()
+    {
+        fields.push(("allow", Json::Object(items)));
+    }
+    let deny = permission_side_to_json(&rules.deny_paths, &rules.deny_commands);
+    if let Json::Object(items) = deny
+        && !items.is_empty()
+    {
+        fields.push(("deny", Json::Object(items)));
+    }
+    Json::object(fields)
+}
+
+fn permission_side_to_json(paths: &[String], commands: &[String]) -> Json {
+    let mut fields = Vec::new();
+    if !paths.is_empty() {
+        fields.push(("paths", Json::array(paths.iter().cloned().map(Json::string).collect())));
+    }
+    if !commands.is_empty() {
+        fields.push(("commands", Json::array(commands.iter().cloned().map(Json::string).collect())));
+    }
+    Json::object(fields)
 }
 
 fn expect_string(json: Json, what: &str) -> Result<String, ConfigError> {
