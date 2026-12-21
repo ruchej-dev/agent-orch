@@ -3070,15 +3070,16 @@ impl TuiApp {
     }
 
     fn scroll_log_by(&mut self, down: bool, lines: usize) {
+        let max_scroll = self.transcript_max_scroll.get();
         if down {
-            self.scroll = self.scroll.saturating_sub(lines);
+            self.scroll = self.scroll.saturating_sub(lines).min(max_scroll);
             if self.scroll == 0
                 && let Some(key) = self.selected_key()
             {
                 self.mark_seen(&key);
             }
         } else {
-            self.scroll = self.scroll.saturating_add(lines);
+            self.scroll = self.scroll.saturating_add(lines).min(max_scroll);
         }
     }
 
@@ -4153,8 +4154,10 @@ impl TuiApp {
         let lines = self.transcript_entries(&view.key, width);
         let visible = usize::from(area.height).saturating_sub(3).max(1);
         let total = lines.len();
+        let max_scroll = total.saturating_sub(visible);
+        let scroll = self.scroll.min(max_scroll);
         let seen = self.last_seen.get(&view.key).copied().unwrap_or(0);
-        let new_below = if self.scroll > 0 {
+        let new_below = if scroll > 0 {
             let events = self.logs.get(&view.key);
             lines
                 .iter()
@@ -4170,9 +4173,9 @@ impl TuiApp {
         };
         self.transcript_width.set(width);
         self.transcript_height.set(visible);
-        self.transcript_max_scroll.set(total.saturating_sub(visible));
+        self.transcript_max_scroll.set(max_scroll);
         self.transcript_total_lines.set(total);
-        let end = total.saturating_sub(self.scroll.min(total));
+        let end = total.saturating_sub(scroll);
         let start = end.saturating_sub(visible);
         let entries = lines.get(start..end).map(<[(Line, Option<String>, Option<usize>)]>::to_vec).unwrap_or_default();
         let inner_x = area.x.saturating_add(1);
@@ -4220,7 +4223,7 @@ impl TuiApp {
         };
         let follow_suffix = if new_below > 0 {
             format!(" · ↓ {new_below} new line{} below", if new_below == 1 { "" } else { "s" })
-        } else if self.scroll > 0 {
+        } else if scroll > 0 {
             " · scrolled (G tail)".to_owned()
         } else {
             String::new()
@@ -7184,6 +7187,15 @@ mod tests {
         let log_focus = snapshot(&app, 100, 30)?;
         assert!(log_focus.contains("* Stream `dev`"), "the focused transcript title is marked: {log_focus}");
         assert!(!log_focus.contains("* Streams"), "the streams pane is unfocused: {log_focus}");
+        if let Some(events) = app.logs.get_mut(&dev) {
+            for index in 0..40 {
+                events.push(LoggedEvent {
+                    seq: 10_000 + index,
+                    event: AgentEvent::Message { text: format!("scroll filler {index}") },
+                });
+            }
+        }
+        let _ = snapshot(&app, 100, 18)?;
         let _ = press(&mut app, KeyCode::Char('k'));
         assert!(app.scroll > 0, "k scrolls back through the log");
         let _ = press(&mut app, KeyCode::Char('j'));
@@ -8749,6 +8761,18 @@ mod tests {
         let _ = press(&mut app, KeyCode::Char('l'));
         assert_eq!(app.focus, Focus::Log);
 
+        if let Some(selected) = app.selected_key() {
+            app.logs.insert(
+                selected,
+                (1..=40)
+                    .map(|index| LoggedEvent {
+                        seq: index,
+                        event: AgentEvent::Message { text: format!("vim scroll line {index:02}") },
+                    })
+                    .collect(),
+            );
+        }
+        let _ = snapshot(&app, 100, 16)?;
         let _ = press(&mut app, KeyCode::Char('k'));
         assert_eq!(app.scroll, 1, "k still scrolls the transcript");
         let _ = app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
@@ -8757,7 +8781,13 @@ mod tests {
         assert_eq!(app.scroll, 1, "Ctrl+D scrolls half a page down");
         let _ = press(&mut app, KeyCode::Char('g'));
         let _ = press(&mut app, KeyCode::Char('g'));
-        assert_eq!(app.scroll, 0, "gg returns the transcript to the top");
+        assert_eq!(
+            app.scroll,
+            app.transcript_max_scroll.get(),
+            "gg returns the transcript to the oldest line at the top"
+        );
+        let _ = press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.scroll, 0, "G returns the transcript to the tail");
 
         app.permissions = (0..5)
             .map(|index| OpenPermission {
@@ -8877,6 +8907,55 @@ mod tests {
             app.notice.as_deref().is_some_and(|notice| notice.contains("no transcript match")),
             "a missing match is named"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn scrolling_a_short_transcript_or_a_resized_pane_never_clips_bottom_lines()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams.push(tui_stream_view("dev")?);
+        app.logs.insert(
+            dev.clone(),
+            vec![
+                LoggedEvent { seq: 1, event: AgentEvent::Message { text: "first line".to_owned() } },
+                LoggedEvent { seq: 2, event: AgentEvent::Message { text: "middle line".to_owned() } },
+                LoggedEvent { seq: 3, event: AgentEvent::Message { text: "last line".to_owned() } },
+            ],
+        );
+        let _ = snapshot(&app, 100, 30)?;
+        let _ = press(&mut app, KeyCode::Tab);
+        for _ in 0..5 {
+            let _ = press(&mut app, KeyCode::Char('k'));
+        }
+        assert_eq!(app.scroll, 0, "a transcript shorter than the pane cannot scroll up");
+        let short = snapshot(&app, 100, 30)?;
+        assert!(
+            short.contains("first line") && short.contains("middle line") && short.contains("last line"),
+            "scrolling up in a short transcript keeps every line: {short}"
+        );
+        assert!(!short.contains("scrolled (G tail)"), "short transcript is not marked scrolled: {short}");
+
+        // A transcript scrolled up in a small terminal shows everything once the pane grows taller.
+        let mut long = TuiApp::new();
+        long.streams.push(tui_stream_view("dev")?);
+        let events: Vec<LoggedEvent> = (1..=30)
+            .map(|index| LoggedEvent { seq: index, event: AgentEvent::Message { text: format!("line {index:02}") } })
+            .collect();
+        long.logs.insert(dev, events);
+        let _ = snapshot(&long, 100, 12)?;
+        let _ = press(&mut long, KeyCode::Tab);
+        for _ in 0..5 {
+            let _ = press(&mut long, KeyCode::Char('k'));
+        }
+        assert!(long.scroll > 0, "the long transcript scrolls up");
+        let grown = snapshot(&long, 100, 50)?;
+        assert!(
+            grown.contains("line 01") && grown.contains("line 30"),
+            "growing past the content height shows both top and bottom without clipping: {grown}"
+        );
+        assert!(!grown.contains("scrolled (G tail)"), "a clamped view is not marked scrolled: {grown}");
         Ok(())
     }
 

@@ -64,6 +64,12 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
   previous/next stream needing the owner, and `--notify` rings the terminal bell when a stream
   starts waiting for permission or crashes (B17).
 
+### Fixed
+
+- Scrolling up in the `orch tui` transcript no longer clips the bottom lines when the transcript
+  is shorter than the pane or the terminal grows taller; the scroll position clamps to the real
+  line overflow.
+
 ### Changed
 
 - `orch tui` toggles zoom with `o` instead of `Z` so it cannot be confused with `z` sleep, queues
