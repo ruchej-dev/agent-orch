@@ -19,17 +19,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **B21** Add a narrow-terminal layout and transcript zoom
-  Why: The fixed 32/68 split and fixed 5-line inbox squeeze the transcript and clip the footer
-   on small terminals, and reading a long reply benefits from a full-width view.
-  Shape: When the terminal is narrower than a threshold, switch to a single-pane layout with
-   Tab cycling streams/transcript/inbox and clear pane titles; add a zoom toggle that expands
-   the transcript or focused pane to the full body and restores it; size the inbox from open
-   requests up to a cap with a +N more row; tests render narrow and zoomed snapshots.
-  Done: Narrow terminals show one focused pane at a time with all panes reachable, zoom expands
-   and restores the transcript, the inbox grows up to a cap and shows overflow, snapshot tests
-   cover narrow/zoomed layouts, and README/man/CHANGELOG describe the behavior.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Bugs
 
@@ -128,6 +117,18 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B21** Add a narrow-terminal layout and transcript zoom
+  Why: The fixed 32/68 split and fixed 5-line inbox squeeze the transcript and clip the footer
+   on small terminals, and reading a long reply benefits from a full-width view.
+  Shape: When the terminal is narrower than a threshold, switch to a single-pane layout with
+   Tab cycling streams/transcript/inbox and clear pane titles; add a zoom toggle that expands
+   the transcript or focused pane to the full body and restores it; size the inbox from open
+   requests up to a cap with a +N more row; tests render narrow and zoomed snapshots.
+  Done: Narrow terminals show one focused pane at a time with all panes reachable, zoom expands
+   and restores the transcript, the inbox grows up to a cap and shows overflow, snapshot tests
+   cover narrow/zoomed layouts, and README/man/CHANGELOG describe the behavior.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `5b876ed`
+
 - `[x]` **B29** Control and auto-start the supervisor from the TUI
   Why: TUI cannot start or restart the supervisor, so the owner needs a second terminal to run
    orch serve and must kill/relaunch it by hand; the supervisor must stay alive across TUI exit
