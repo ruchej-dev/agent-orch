@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=B16 state=doing base=fb8b861 updated=2026-12-21
+STATE: milestone=M1 phase=A task=- state=idle base=b89cd08 updated=2026-12-21
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -14,7 +14,7 @@ runs as the first backend, the chief watches through MCP, and streams survive a 
 
 ## Next
 
-B16 is next: Move the chief icon left and animate working streams
+Nothing is scheduled: the backlog holds no open task.
 
 ## Index
 
