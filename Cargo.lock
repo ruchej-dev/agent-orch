@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "orch"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "crossterm",
  "orch-backend-pi",
@@ -258,14 +258,14 @@ dependencies = [
 
 [[package]]
 name = "orch-backend"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "orch-core",
 ]
 
 [[package]]
 name = "orch-backend-pi"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "orch-backend",
  "orch-core",
@@ -273,11 +273,11 @@ dependencies = [
 
 [[package]]
 name = "orch-core"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "orch-mcp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "orch-core",
  "orch-supervisor",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "orch-supervisor"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "orch-backend",
  "orch-core",
@@ -649,7 +649,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "state-contract",
 ]

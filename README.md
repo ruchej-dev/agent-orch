@@ -135,8 +135,10 @@ Current limits to know:
 - Existing keys are restored on `orch serve` from their snapshot in `.orch/streams/<key>.json`,
   which wins over an edited `workdir`/`label`/`backend` row until the next live reload; a reload
   updates the runtime and snapshot, and a removed row deletes its snapshot (the event log is kept).
-- The chief runs in `.orch/chief`; reading other project directories may hit the pi permission
-  system and land in the shared inbox — approve it or configure its rules.
+- The chief runs in `.orch/chief`; on a pi backend it gets broad built-in permissions for every
+  project (path/write/edit/bash and external directories allowed, with critical secrets and
+  destructive commands denied) and `chief.permission.allow`/`deny` overrides by path or command
+  pattern; the overrides reload live and deny wins.
 
 ## Run
 
@@ -212,6 +214,9 @@ session. Sleeping rows are dim gray in the TUI and show no CPU/RAM sample.
 ```sh
 orch status                              # stream cards: key, status, model, thinking level, label, workdir
 orch prompt <stream> <text>              # send a prompt and print its events until turn end
+orch steer <stream> <text>               # send a steering message to the running turn
+orch abort <stream>                      # abort the running turn
+orch reload                              # reload orch.json live in the running supervisor
 orch permissions                         # open permission requests across all streams
 orch answer <stream> <id> <choice>       # answer one request
 orch new-session <stream>                # start a fresh session (like pi /new): reset context/log/usage

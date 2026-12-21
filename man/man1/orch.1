@@ -1,4 +1,4 @@
-.TH ORCH 1 "2026-12-20" "orch 0.4.0" "User Commands"
+.TH ORCH 1 "2026-12-21" "orch 0.5.0" "User Commands"
 .SH NAME
 orch \- terminal orchestrator for parallel coding agents
 .SH SYNOPSIS
@@ -442,18 +442,28 @@ Limits:
 .B init
 only discovers git worktrees of one repository, so list several projects with
 .BR \-\-workdir .
-There is no project tree/grouping beyond keys and labels, and no live add/remove-stream command
-(edit
+There is no project tree/grouping beyond keys and labels.  The config file is picked up live: edit
 .I orch.json
-and restart
-.BR serve ).
-An existing key is restored from
+or run
+.BR "orch reload" .
+New streams are added, removed streams are stopped and dropped from the board with their snapshot
+deleted, and changed models, workdirs, labels, chief instructions/rules, permission policy and
+.I idle_sleep_seconds
+apply without restarting
+.B serve
+or interrupting unchanged streams.  Changing or removing a stream that is working or waiting for
+permission, or changing chief settings while the chief is busy, is refused with a sentence.
+Changing
+.I chief.stream
+needs a restart.  An existing key is restored from
 .I .orch/streams/<key>.json
 which overrides a changed workdir/label/backend row until the next live reload; a reload updates
 the snapshot and applies changed rows to idle streams, while removing the row stops the stream and
 deletes its snapshot (the event log is kept).  The chief runs in
 .I .orch/chief
-so reading other project folders may ask for pi external-path permission.
+and on a pi backend gets broad built-in permissions for every project (critical secrets and
+destructive commands still denied), extendable through
+.IR chief.permission .
 .SH STREAM STATES
 .nf
   chief:     resuming -> idle <-> working <-> waiting -> idle ...
@@ -664,10 +674,9 @@ event when it tries to start (the chief on restore) while other streams keep wor
 existing key is restored from its
 .I streams/<key>.json
 snapshot, which overrides a changed workdir/label/backend row in
-.I orch.json ;
-delete that snapshot while
-.B serve
-is stopped to apply such a change or to remove the stream.
+.I orch.json
+until the next live reload; a reload updates the snapshot and applies changed rows to idle
+streams, and removing the row stops the stream and deletes its snapshot (the event log is kept).
 .SH FILES
 .TP
 .I orch.json
