@@ -2006,7 +2006,7 @@ mod tests {
         assert!(std::fs::write(&mcp_path, r#"{"mcpServers":{"z3l":{"command":"python3","args":["x"]}}}"#).is_ok());
         let script = dir.join("fake-pi");
         let body = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{{\"id\":\"orch-1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{{\"sessionId\":\"sess-chief\"}}}}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nIFS= read -r _ || exit 1\nprintf '%s\\n' '{{\"id\":\"orch-1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{{\"sessionId\":\"sess-chief\"}}}}'\n",
             args_file.display()
         );
         assert!(std::fs::write(&script, body).is_ok());
@@ -2229,7 +2229,7 @@ mod tests {
         let args_file = dir.join("args.txt");
         let script = dir.join("fake-pi");
         let body = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{{\"id\":\"orch-1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{{\"sessionId\":\"sess-42\"}}}}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nIFS= read -r _ || exit 1\nprintf '%s\\n' '{{\"id\":\"orch-1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{{\"sessionId\":\"sess-42\"}}}}'\n",
             args_file.display()
         );
         assert!(std::fs::write(&script, body).is_ok());
