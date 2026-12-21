@@ -224,7 +224,7 @@ orch models <stream>                     # providers and models the backend repo
 orch model <stream> <model> [--provider <name>]  # switch a stream's model profile
 orch thinking <stream> <level>           # set a stream's thinking level (off/minimal/low/medium/high/xhigh/max)
 orch mcp [--socket <path>] [--actor <name>]      # MCP stdio server for the chief agent
-orch tui [--socket <path>]               # terminal console
+orch tui [--system-colors] [--notify] [--socket <path>]   # terminal console
 orch man [--print]                       # manual page via man -l, or raw roff with --print
 orch help
 ```
@@ -238,7 +238,7 @@ not edit pi settings, so a local model whose provider only exposes one level nee
 ## The console at a glance
 
 ```text
-┌─ connected · focus: streams (Tab switches) · q quit ───────────────────────────────────────┐
+┌─ connected · 2 working · 1 waiting · chief idle · focus: streams (Tab switches) · q quit ───┐
 │ * Streams──────────────────┐┌ Stream `stream/core` — transcript ──────────────────────────┐ │
 │ > dev (development) · idle ││ agent: Задача T22 выполнена и закрыта.                      │ │
 │   stream/agent · sleeping  ││ tool call bash: cargo test                                  │ │
@@ -249,7 +249,7 @@ not edit pi settings, so a local model whose provider only exposes one level nee
 ┌ Permissions (0)────────────────────────────────────────────────────────────────────────────┐
 │ no open permission requests                                                                │
 └────────────────────────────────────────────────────────────────────────────┘
-Tab focus · j/k move/scroll · Space chief toggle · i prompt · x abort · w wake · z sleep · m models · t thinking · …
+Tab focus · j/k move/scroll · [ / ] stream attention · Space chief toggle · i prompt · x abort · w wake · z sleep · m models · t thinking · …
 stream stream/core (stream/core) · ⠋ working · model opencode-go-2/deepseek-v4.1-flash · thinking high · /work/…
 ↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto) · CPU 12.5% · RAM 128M
 ```
@@ -265,10 +265,14 @@ field.
 ## TUI keys
 
 - `orch tui` uses an explicit truecolor RGB palette by default; pass `--system-colors` to follow the
-  terminal theme's own ANSI colors instead.
+  terminal theme's own ANSI colors instead. Pass `--notify` to ring the terminal bell when a stream
+  starts waiting for permission or crashes.
 - `Tab` — cycle focus: streams / log / permissions; the focused pane has a bright yellow bold
   border and a `* ` title marker (`* Streams`, `* Stream ... — transcript`, `* Permissions (N)`)
 - `j` / `k` — move in the focused list, or scroll the log
+- `[` / `]` — jump to the previous / next stream that needs the owner (a waiting permission, a
+  crash or unread events), wrapping around the board and loading its transcript; Russian `х`/`ъ`
+  work too
 - `Space` — toggle between the chief stream and the last other stream selected before jumping
   to the chief, loading the selected transcript
 - `i` or `Enter` — prompt input: the box wraps and grows with multi-line text and has a real
@@ -322,8 +326,11 @@ own lines are labeled `you:`, while prompts from the chief or the supervisor car
 name. Thinking-level changes reported by the backend or made from the console are logged in the
 transcript as `— thinking level: <level> —`.
 
-Stream cards on the left show key, label, status, thinking level (when the backend reports one) and
-last activity without repeating the provider/model; the `chief` stream row is pinned at the bottom
+Stream cards on the left show key, label, status, thinking level (when the backend reports one),
+unread and attention badges and last activity without repeating the provider/model: a stream waiting
+for permission or crashed shows `! N perm` or `! crashed`, and events that arrived on another stream
+since it was last viewed show `● N`. The header summarizes the board (`2 working · 1 waiting ·
+chief idle`, adding crashed and unread counts when present); the `chief` stream row is pinned at the bottom
 of the pane under a horizontal divider, while the other streams form a scrolling list above it
 that keeps the selected card in view (and `Space` toggles between the chief and the last other
 stream selected before it), and `started:` lines use

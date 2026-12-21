@@ -51,7 +51,7 @@ commands:
   model [--socket <path>] <stream> <model> [--provider <name>]   switch the stream's model profile
   thinking [--socket <path>] <stream> <level>  set the stream's thinking level
   mcp [--socket <path>] [--actor <name>] [--permission-policy ask|auto]   serve the supervisor commands as MCP tools for the chief agent
-  tui [--system-colors] [--socket <path>]     open the terminal console against a running supervisor
+  tui [--system-colors] [--notify] [--socket <path>]   open the terminal console against a running supervisor
   man [--print]                               show the manual page through man (--print prints it raw)
   help                                        print this text
 ";
@@ -512,6 +512,7 @@ fn run_thinking(args: &[String]) -> Result<(), String> {
 fn run_tui(args: &[String]) -> Result<(), String> {
     let mut socket_path = None;
     let mut system_colors = false;
+    let mut notify = false;
     let mut index = 0;
     while index < args.len() {
         match args.get(index).map(String::as_str) {
@@ -524,12 +525,16 @@ fn run_tui(args: &[String]) -> Result<(), String> {
                 system_colors = true;
                 index += 1;
             }
+            Some("--notify") => {
+                notify = true;
+                index += 1;
+            }
             Some(other) => return Err(format!("`tui` does not take `{other}`\n\n{USAGE}")),
             None => break,
         }
     }
     let socket_path = socket_path.unwrap_or_else(default_socket);
-    tui::run(socket_path, system_colors)
+    tui::run(socket_path, system_colors, notify)
 }
 
 fn run_mcp(args: &[String]) -> Result<(), String> {

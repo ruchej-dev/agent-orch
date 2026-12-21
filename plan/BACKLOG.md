@@ -19,11 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-
-## Bugs
-
-## Next
-- `[ ]` **B17** Show which stream needs the owner and jump to it
+- `[~]` **B17** Show which stream needs the owner and jump to it
   Why: With several streams the board shows status per card, but nothing steers the eye to a
    stream that is waiting for a permission, crashed or produced events since the owner last
    read it, so the owner scans every card and can miss a stalled permission.
@@ -36,7 +32,11 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: Cards show unread/attention state, the header summarizes counts, the attention jump
    keys select the next/previous waiting or crashed stream and load its log, optional terminal
    notification works behind a flag, and tests/docs/CHANGELOG cover it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+  `files: app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
+## Bugs
+
+## Next
 - `[ ]` **B18** Add vim-like motions, transcript search and a message cursor to the console
   Why: The console only supports j/k, Space and PgUp/PgDn; owners used to vim/tmux expect g/G,
    counts, pane motions, search and a cursor over transcript messages rather than only line

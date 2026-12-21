@@ -3,6 +3,15 @@
 What a person using Orch notices, newest first. One line per change with its task id. Groups per
 release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edits add no line.
 
+## Unreleased
+
+### Added
+
+- Stream cards in `orch tui` show unread and attention badges (`● N`, `! N perm`, `! crashed`), the
+  header summarizes working/waiting/crashed/unread and the chief's state, `[` and `]` jump to the
+  previous/next stream needing the owner, and `--notify` rings the terminal bell when a stream
+  starts waiting for permission or crashes (B17).
+
 ## 0.5.0 - 2026-12-21
 
 ### Added

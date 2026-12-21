@@ -229,12 +229,15 @@ in pi's settings to offer more.
 .TP
 .B tui
 .RB [ \-\-system-colors ]
+.RB [ \-\-notify ]
 .RB [ \-\-socket
 .IR path ]
 Open the terminal console against a running supervisor. By default it uses an explicit truecolor
-RGB palette; 
+RGB palette;
 .B \-\-system-colors
 makes it use the terminal theme's ANSI colors instead.
+.B \-\-notify
+rings the terminal bell when a stream starts waiting for permission or crashes.
 .TP
 .B mcp
 .RB [ \-\-socket
@@ -477,7 +480,7 @@ an agent process (dim gray in the TUI); waking resumes the saved session when th
 supports it, and sleeping keeps the resume token.
 .SH TUI OVERVIEW
 .nf
-  +- connected . focus: streams (Tab switches) . q quit -------------------+
+  +- connected . 2 working . 1 waiting . chief idle . focus: streams . q quit --+
   | * Streams------------------+ + Stream `dev` - transcript -----------+ |
   | > dev (development) . idle | | agent: task finished                 | |
   |   stream/agent . sleeping  | | tool call bash: cargo test          | |
@@ -488,7 +491,7 @@ supports it, and sleeping keeps the resume token.
   + Permissions (0)--------------------------------------------------------+
   | no open permission requests                                           |
   +-----------------------------------------------------------------------+
-  Tab focus . j/k move/scroll . Space chief toggle . i prompt . x abort . w wake ...
+  Tab focus . j/k move/scroll . [ / ] stream attention . Space chief toggle . i prompt . x abort ...
   stream dev (development) . idle . model provider/model . thinking high . /work/dir
   tokens/cost/context metrics . CPU 12.5% . RAM 128M
 .fi
@@ -499,7 +502,14 @@ working streams animate a braille spinner before
 .B working
 like pi's working indicator.  Sleeping rows are
 dim gray; working is bright yellow, waiting bright red, crashed bright magenta, resuming bright
-cyan and idle bright green.  The chief stream row is pinned at the bottom of the stream list while
+cyan and idle bright green.  A stream waiting for permission or crashed shows an attention badge
+such as
+.IR "! 1 perm"
+or
+.IR "! crashed" ,
+and unread events on another stream show
+.IR "\[bu N" ;
+the header summarizes working, waiting, crashed, unread and chief counts.  The chief stream row is pinned at the bottom of the stream list while
 the other streams scroll above it, and Space jumps to the chief or back to the last other stream
 selected before it.  Long transcript lines wrap, the
 prompt input wraps and grows with a cursor and history, and the model and thinking-level pickers
@@ -525,6 +535,12 @@ card in view.
 .B Space
 Jump to the chief stream, or when the chief is already selected, return to the last other stream
 selected before jumping to it; the selected transcript is loaded either way.
+.TP
+.B [ / ]
+Jump to the previous or next stream that needs the owner (a waiting permission, a crash or unread
+events), wrapping around the board and loading its transcript; Russian
+.BR х / ъ
+press the same keys.
 .TP
 .B i / Enter
 Open the prompt input: it wraps and grows with multi-line text and has a cursor.  Enter sends a

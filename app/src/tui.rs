@@ -806,6 +806,7 @@ pub struct TuiApp {
     last_activity: HashMap<StreamKey, String>,
     spinner_frame: usize,
     logs: HashMap<StreamKey, Vec<LoggedEvent>>,
+    last_seen: HashMap<StreamKey, u64>,
     permissions: Vec<OpenPermission>,
     selected: usize,
     return_stream: Option<StreamKey>,
@@ -823,6 +824,8 @@ pub struct TuiApp {
     reconnect: bool,
     last_error: Option<String>,
     notice: Option<String>,
+    notify: bool,
+    pending_notification: bool,
     refresh_needed: bool,
     select_mode: bool,
     confirm_new_session: Option<StreamKey>,
@@ -838,6 +841,7 @@ impl TuiApp {
             last_activity: HashMap::new(),
             spinner_frame: 0,
             logs: HashMap::new(),
+            last_seen: HashMap::new(),
             permissions: Vec::new(),
             selected: 0,
             return_stream: None,
@@ -855,6 +859,8 @@ impl TuiApp {
             reconnect: false,
             last_error: None,
             notice: None,
+            notify: false,
+            pending_notification: false,
             refresh_needed: false,
             select_mode: false,
             confirm_new_session: None,
@@ -870,6 +876,19 @@ impl TuiApp {
             app.palette = Palette::system();
         }
         app
+    }
+
+    /// Enables the optional terminal bell when a stream starts needing the owner.
+    pub fn with_notify(mut self, notify: bool) -> Self {
+        self.notify = notify;
+        self
+    }
+
+    /// Takes whether the terminal should ring the bell for an attention event.
+    pub fn take_notification(&mut self) -> bool {
+        let pending = self.pending_notification;
+        self.pending_notification = false;
+        pending
     }
 
     /// Marks the supervisor connection absent and shows the reconnect banner.
@@ -918,6 +937,68 @@ impl TuiApp {
         self.streams.get(self.selected).map(|view| view.key.clone())
     }
 
+    /// How many events of one stream the owner has not seen yet.
+    fn unread_count(&self, key: &StreamKey) -> usize {
+        let seen = self.last_seen.get(key).copied().unwrap_or(0);
+        self.logs.get(key).map(|events| events.iter().filter(|logged| logged.seq > seen).count()).unwrap_or(0)
+    }
+
+    /// Marks every event currently loaded for a stream as seen.
+    fn mark_seen(&mut self, key: &StreamKey) {
+        let latest = self.logs.get(key).and_then(|events| events.last()).map(|logged| logged.seq).unwrap_or(0);
+        let seen = self.last_seen.entry(key.clone()).or_insert(0);
+        *seen = (*seen).max(latest);
+    }
+
+    /// Whether a stream needs the owner: an open permission, a crash or unread events.
+    fn needs_attention(&self, view: &StreamView) -> bool {
+        !view.open_permissions.is_empty()
+            || matches!(view.status, Status::WaitingForPermission | Status::Crashed)
+            || self.unread_count(&view.key) > 0
+    }
+
+    /// A short board summary for the header: working, waiting and the chief's state.
+    fn header_summary(&self) -> String {
+        if self.streams.is_empty() {
+            return "no streams".to_owned();
+        }
+        let working = self.streams.iter().filter(|view| view.status == Status::Working).count();
+        let waiting = self
+            .streams
+            .iter()
+            .filter(|view| view.status == Status::WaitingForPermission || !view.open_permissions.is_empty())
+            .count();
+        let crashed = self.streams.iter().filter(|view| view.status == Status::Crashed).count();
+        let unread = self.streams.iter().filter(|view| self.unread_count(&view.key) > 0).count();
+        let mut parts = vec![format!("{working} working"), format!("{waiting} waiting")];
+        if crashed > 0 {
+            parts.push(format!("{crashed} crashed"));
+        }
+        if unread > 0 {
+            parts.push(format!("{unread} unread"));
+        }
+        let chief = match self.streams.iter().find(|view| is_chief_stream(&view.key)) {
+            Some(view) => format!("chief {}", view.status.word()),
+            None => "chief none".to_owned(),
+        };
+        parts.push(chief);
+        parts.join(" · ")
+    }
+
+    /// Selects one stream, marks it seen and reloads its transcript.
+    fn select_stream(&mut self, index: usize) {
+        if index >= self.streams.len() {
+            return;
+        }
+        self.selected = index;
+        self.scroll = 0;
+        if let Some(key) = self.selected_key() {
+            self.mark_seen(&key);
+        }
+        self.refresh_needed = true;
+        self.remember_selection();
+    }
+
     /// Feeds one pushed supervisor event record into the board.
     pub fn apply_event(&mut self, record: &Json) {
         let Some(kind) = record.get("kind").and_then(Json::as_str) else {
@@ -938,11 +1019,17 @@ impl TuiApp {
         match kind {
             "status" => {
                 let word = record.get("status").and_then(Json::as_str).unwrap_or("unknown");
-                let status = status_from_word(word);
-                if let Some(status) = status
-                    && let Some(view) = self.streams.iter_mut().find(|view| view.key == key)
-                {
-                    view.status = status;
+                if let Some(status) = status_from_word(word) {
+                    let mut entered_attention = false;
+                    if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
+                        let before = view.status;
+                        view.status = status;
+                        entered_attention = !matches!(before, Status::WaitingForPermission | Status::Crashed)
+                            && matches!(status, Status::WaitingForPermission | Status::Crashed);
+                    }
+                    if entered_attention && self.notify {
+                        self.pending_notification = true;
+                    }
                 }
                 self.last_activity.insert(key, format!("status {word}"));
             }
@@ -962,6 +1049,7 @@ impl TuiApp {
                 let event = logged.event.clone();
                 let summary = event_summary(&event);
                 self.last_activity.insert(key.clone(), summary);
+                let mut new_permission = false;
                 match &event {
                     AgentEvent::Permission(request) => {
                         let open = OpenPermission { stream: key.clone(), request: request.clone() };
@@ -974,6 +1062,7 @@ impl TuiApp {
                                 self.reset_permission_scroll();
                             }
                             self.permissions.push(open);
+                            new_permission = true;
                         }
                         if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
                             if !view.open_permissions.iter().any(|existing| existing.id == request.id) {
@@ -1000,10 +1089,18 @@ impl TuiApp {
                     }
                     _ => {}
                 }
-                let log = self.logs.entry(key).or_default();
-                log.push(logged);
-                if log.len() > 1000 {
-                    log.drain(..log.len().saturating_sub(1000));
+                if new_permission && self.notify {
+                    self.pending_notification = true;
+                }
+                {
+                    let log = self.logs.entry(key.clone()).or_default();
+                    log.push(logged);
+                    if log.len() > 1000 {
+                        log.drain(..log.len().saturating_sub(1000));
+                    }
+                }
+                if self.selected_key().as_ref() == Some(&key) && self.scroll == 0 {
+                    self.mark_seen(&key);
                 }
             }
             "model" => {
@@ -1025,6 +1122,7 @@ impl TuiApp {
             }
             "session_reset" => {
                 self.logs.insert(key.clone(), Vec::new());
+                self.last_seen.remove(&key);
                 self.permissions.retain(|open| open.stream != key);
                 self.last_activity.insert(key.clone(), "new session".to_owned());
                 if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
@@ -1147,6 +1245,7 @@ impl TuiApp {
                 self.logs.insert(key.clone(), events);
                 if self.selected_key().as_ref() == Some(&key) {
                     self.scroll = 0;
+                    self.mark_seen(&key);
                 }
                 self.last_error = None;
             }
@@ -1906,6 +2005,8 @@ impl TuiApp {
                 None
             }
             KeyCode::Char(' ') => self.toggle_chief(),
+            KeyCode::Char(']') => self.jump_attention(true),
+            KeyCode::Char('[') => self.jump_attention(false),
             KeyCode::PageDown => {
                 if self.permissions.is_empty() {
                     self.scroll = self.scroll.saturating_sub(10);
@@ -1983,9 +2084,7 @@ impl TuiApp {
             let index = previous
                 .and_then(|key| self.streams.iter().position(|view| view.key == key && !is_chief_stream(&view.key)));
             if let Some(index) = index {
-                self.selected = index;
-                self.scroll = 0;
-                self.refresh_needed = true;
+                self.select_stream(index);
             }
             return None;
         }
@@ -1995,9 +2094,7 @@ impl TuiApp {
                     self.return_stream = Some(key);
                 }
                 if self.selected != index {
-                    self.selected = index;
-                    self.scroll = 0;
-                    self.refresh_needed = true;
+                    self.select_stream(index);
                 }
                 None
             }
@@ -2006,6 +2103,35 @@ impl TuiApp {
                 None
             }
         }
+    }
+
+    /// Selects the next or previous stream needing the owner, wrapping around the board.
+    fn jump_attention(&mut self, forward: bool) -> Option<Action> {
+        let order = self.display_order();
+        if order.is_empty() || !self.streams.iter().any(|view| self.needs_attention(view)) {
+            self.notice = Some("no stream needs attention".to_owned());
+            return None;
+        }
+        let current = order.iter().position(|index| *index == self.selected).unwrap_or(0);
+        let len = order.len();
+        for step in 1..=len {
+            let pos = if forward {
+                current.saturating_add(step) % len
+            } else {
+                current.saturating_add(len).saturating_sub(step % len) % len
+            };
+            if let Some(index) = order.get(pos).copied()
+                && self.streams.get(index).is_some_and(|view| self.needs_attention(view))
+            {
+                if index == self.selected {
+                    self.notice = Some("this is the only stream that needs attention".to_owned());
+                    return None;
+                }
+                self.select_stream(index);
+                return None;
+            }
+        }
+        None
     }
 
     /// Remembers the selected non-chief stream as Space's return target after the chief.
@@ -2022,12 +2148,9 @@ impl TuiApp {
             Focus::Streams => {
                 let order = self.display_order();
                 if let Some(position) = order.iter().position(|index| *index == self.selected)
-                    && let Some(next) = order.get(position.saturating_add(1))
+                    && let Some(next) = order.get(position.saturating_add(1)).copied()
                 {
-                    self.selected = *next;
-                    self.scroll = 0;
-                    self.refresh_needed = true;
-                    self.remember_selection();
+                    self.select_stream(next);
                 }
             }
             Focus::Inbox => {
@@ -2048,12 +2171,9 @@ impl TuiApp {
                 let order = self.display_order();
                 if let Some(position) = order.iter().position(|index| *index == self.selected)
                     && position > 0
-                    && let Some(previous) = order.get(position - 1)
+                    && let Some(previous) = order.get(position - 1).copied()
                 {
-                    self.selected = *previous;
-                    self.scroll = 0;
-                    self.refresh_needed = true;
-                    self.remember_selection();
+                    self.select_stream(previous);
                 }
             }
             Focus::Inbox => {
@@ -2243,16 +2363,16 @@ impl TuiApp {
         } else if let Some(notice) = &self.notice {
             (notice.clone(), Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD))
         } else if !self.permissions.is_empty() {
-            (
-                format!(
-                    "{} permission request(s) waiting — a allow once · f session · d deny · 1..9 option (Tab inbox)",
-                    self.permissions.len()
-                ),
-                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
-            )
+            let base = format!(
+                "{} permission request(s) waiting — a allow once · f session · d deny · 1..9 option (Tab inbox)",
+                self.permissions.len()
+            );
+            let full = format!("{} · {base}", self.header_summary());
+            let text = if full.chars().count() <= usize::from(area.width) { full } else { base };
+            (text, Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD))
         } else {
             (
-                format!("connected · focus: {} (Tab switches) · q quit", self.focus.word()),
+                format!("connected · {} · focus: {} (Tab switches) · q quit", self.header_summary(), self.focus.word()),
                 Style::default().fg(self.palette.green),
             )
         };
@@ -2283,6 +2403,24 @@ impl TuiApp {
             Span::styled(" · ".to_owned(), base.fg(status_style)),
             Span::styled(self.status_label(view.status), base.fg(status_style).add_modifier(Modifier::BOLD)),
         ]);
+        let attention = if !view.open_permissions.is_empty() {
+            Some(format!("! {} perm", view.open_permissions.len()))
+        } else if view.status == Status::WaitingForPermission {
+            Some("! waiting".to_owned())
+        } else if view.status == Status::Crashed {
+            Some("! crashed".to_owned())
+        } else {
+            None
+        };
+        if let Some(badge) = attention {
+            head_spans
+                .push(Span::styled(format!(" · {badge}"), base.fg(self.palette.red).add_modifier(Modifier::BOLD)));
+        }
+        let unread = self.unread_count(&view.key);
+        if unread > 0 {
+            head_spans
+                .push(Span::styled(format!(" · ● {unread}"), base.fg(self.palette.cyan).add_modifier(Modifier::BOLD)));
+        }
         let head = Line::from(head_spans);
         let mut detail_spans = vec![Span::styled("   ".to_owned(), base.fg(status_style))];
         if let Some(level) = &view.thinking_level {
@@ -2533,7 +2671,7 @@ impl TuiApp {
                 let hint = if self.select_mode {
                     "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
                 } else {
-                    "Tab focus · j/k move/scroll · Space chief toggle · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
+                    "Tab focus · j/k move/scroll · [ / ] stream attention · Space chief toggle · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
                 };
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
@@ -3392,8 +3530,8 @@ enum NetMsg {
 }
 
 /// Runs the terminal console against the supervisor socket until the person quits.
-pub fn run(socket: PathBuf, system_colors: bool) -> Result<(), String> {
-    let result = run_inner(socket, system_colors);
+pub fn run(socket: PathBuf, system_colors: bool, notify: bool) -> Result<(), String> {
+    let result = run_inner(socket, system_colors, notify);
     let _ = disable_raw_mode();
     let mut stdout = std::io::stdout();
     let _ = execute!(stdout, DisableMouseCapture, DisableBracketedPaste, LeaveAlternateScreen, crossterm::cursor::Show);
@@ -3401,7 +3539,7 @@ pub fn run(socket: PathBuf, system_colors: bool) -> Result<(), String> {
     result
 }
 
-fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
+fn run_inner(socket: PathBuf, system_colors: bool, notify: bool) -> Result<(), String> {
     enable_raw_mode().map_err(|error| format!("cannot put the terminal in raw mode: {error}"))?;
     let mut stdout = std::io::stdout();
     if let Err(error) =
@@ -3420,7 +3558,7 @@ fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
     let _ = std::thread::Builder::new()
         .name("orch-tui-events".to_owned())
         .spawn(move || event_thread(thread_socket, thread_tx, thread_stop));
-    let mut app = TuiApp::with_system_colors(system_colors);
+    let mut app = TuiApp::with_system_colors(system_colors).with_notify(notify);
     let mut client: Option<SocketClient> = None;
     let mut mouse_captured = true;
     refresh_from_supervisor(&mut app, &mut client, &socket);
@@ -3435,7 +3573,8 @@ fn run_inner(socket: PathBuf, system_colors: bool) -> Result<(), String> {
                 NetMsg::Event(record) => {
                     let is_notice = record.get("kind").and_then(Json::as_str) == Some("notice");
                     app.apply_event(&record);
-                    if is_notice {
+                    let notified = app.take_notification();
+                    if is_notice || notified {
                         let mut stdout = std::io::stdout();
                         let _ = stdout.write_all(b"\x07");
                         let _ = stdout.flush();
@@ -5186,6 +5325,124 @@ mod tests {
             other => return Err(format!("expected a new_session request, got {other:?}").into()),
         }
         assert!(!snapshot(&app, 100, 24)?.contains("New session?"), "confirming closes the popup");
+        Ok(())
+    }
+    #[test]
+    fn attention_badges_header_summary_jump_keys_and_notify() -> Result<(), Box<dyn std::error::Error>> {
+        let view = |name: &str, status: Status| StreamView {
+            key: StreamKey::new(name).expect("valid key"),
+            workdir: PathBuf::from(format!("/tmp/{name}")),
+            label: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+            thinking_level: None,
+            resources: None,
+        };
+        let agent_record = |key: &StreamKey, seq: u64, event: &AgentEvent| {
+            let seq = i64::try_from(seq).unwrap_or(i64::MAX);
+            Json::object(vec![
+                ("kind", Json::string("agent")),
+                ("stream", Json::string(key.as_str())),
+                ("seq", Json::integer(seq)),
+                ("event", orch_supervisor::protocol::agent_event_to_json(event)),
+            ])
+        };
+        let text = |line: &Line| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>();
+        let dev = key("dev")?;
+        let qa = key("qa")?;
+        let chief = key("chief")?;
+        let mut app = TuiApp::new().with_notify(true);
+        app.streams = vec![view("dev", Status::Working), view("qa", Status::Idle), view("chief", Status::Idle)];
+
+        // Selected stream events are seen; another stream accumulates unread events.
+        app.apply_event(&agent_record(&dev, 1, &AgentEvent::Message { text: "dev reply".to_owned() }));
+        app.apply_event(&agent_record(&qa, 1, &AgentEvent::Message { text: "qa reply".to_owned() }));
+        assert_eq!(app.unread_count(&dev), 0, "events on the selected stream are seen");
+        assert_eq!(app.unread_count(&qa), 1, "background stream events are unread");
+        let qa_card = app.stream_lines(1).into_iter().map(|line| text(&line)).collect::<Vec<_>>().join("\n");
+        assert!(qa_card.contains("● 1"), "the card shows the unread badge: {qa_card}");
+
+        // A permission request marks the card and triggers the optional notification once.
+        let permission = AgentEvent::Permission(PermissionRequest {
+            id: "r1".to_owned(),
+            title: "Run a command?".to_owned(),
+            detail: "cargo test".to_owned(),
+            options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+        });
+        app.apply_event(&agent_record(&qa, 2, &permission));
+        assert!(app.take_notification(), "a new permission request rings the bell when --notify is on");
+        assert!(!app.take_notification(), "the notification is consumed once");
+        app.apply_event(&agent_record(&qa, 3, &permission));
+        assert!(!app.take_notification(), "a duplicate permission request does not ring again");
+        let qa_card = app.stream_lines(1).into_iter().map(|line| text(&line)).collect::<Vec<_>>().join("\n");
+        assert!(qa_card.contains("· waiting ·") && qa_card.contains("! 1 perm"), "card shows attention: {qa_card}");
+        assert!(qa_card.contains("● 3"), "unread count grows with new events: {qa_card}");
+
+        // A status transition into crashed also notifies and shows the badge.
+        app.apply_event(&Json::object(vec![
+            ("kind", Json::string("status")),
+            ("stream", Json::string("chief")),
+            ("status", Json::string("crashed")),
+        ]));
+        assert!(app.take_notification(), "a stream entering crashed rings the bell");
+        app.apply_event(&Json::object(vec![
+            ("kind", Json::string("status")),
+            ("stream", Json::string("chief")),
+            ("status", Json::string("crashed")),
+        ]));
+        assert!(!app.take_notification(), "staying crashed does not ring again");
+        let chief_card = app.stream_lines(2).into_iter().map(|line| text(&line)).collect::<Vec<_>>().join("\n");
+        assert!(chief_card.contains("! crashed"), "crashed card shows the attention badge: {chief_card}");
+
+        // The header summarizes working, waiting, crashed, unread and the chief's state.
+        let with_permission = snapshot(&app, 200, 30)?;
+        assert!(
+            with_permission.contains("1 working · 1 waiting · 1 crashed · 1 unread · chief crashed"),
+            "the header summarizes the board: {with_permission}"
+        );
+
+        // ] and [ jump between attention streams wrapping around and reloading their logs.
+        let action = press(&mut app, KeyCode::Char(']'));
+        assert!(action.is_none());
+        assert_eq!(app.selected_key(), Some(qa.clone()), "] selects the next waiting stream");
+        assert!(app.take_refresh(), "selecting an attention stream reloads its transcript");
+        assert_eq!(app.unread_count(&qa), 0, "jumping to a stream marks its unread events seen");
+        let action = press(&mut app, KeyCode::Char('ъ'));
+        assert!(action.is_none());
+        assert_eq!(app.selected_key(), Some(chief.clone()), "Russian ъ jumps like ] to the crashed stream");
+        let _ = app.take_refresh();
+        let action = press(&mut app, KeyCode::Char('['));
+        assert!(action.is_none());
+        assert_eq!(app.selected_key(), Some(qa.clone()), "[ selects the previous attention stream");
+        let _ = app.take_refresh();
+        let action = press(&mut app, KeyCode::Char('х'));
+        assert!(action.is_none());
+        assert_eq!(app.selected_key(), Some(chief.clone()), "Russian х jumps back like [");
+
+        // With no unread events the crash footer becomes permission-only; clear the queue and see the idle summary.
+        app.permissions.clear();
+        for view in &mut app.streams {
+            view.open_permissions.clear();
+        }
+        app.apply_event(&Json::object(vec![
+            ("kind", Json::string("status")),
+            ("stream", Json::string("chief")),
+            ("status", Json::string("idle")),
+        ]));
+        app.streams[0].status = Status::Idle;
+        app.streams[1].status = Status::Idle;
+        app.permissions.clear();
+        app.last_seen.insert(qa.clone(), 3);
+        let idle = snapshot(&app, 140, 30)?;
+        assert!(idle.contains("0 working · 0 waiting · chief idle"), "the header follows status changes: {idle}");
+        let action = press(&mut app, KeyCode::Char(']'));
+        assert!(action.is_none());
+        assert_eq!(app.notice.as_deref(), Some("no stream needs attention"), "no attention stream is named");
         Ok(())
     }
 }
