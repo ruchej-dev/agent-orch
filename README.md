@@ -120,6 +120,9 @@ chief and journal): stronger isolation, but a TUI or chief sees only one supervi
 
 Current limits to know:
 
+- pi sends a whole tool result in one RPC record: records up to 16 MiB are delivered, a larger
+  record is discarded with a `failed:` notice in the stream log while the reader continues, and a
+  fatal reader error ends the session and marks the stream crashed instead of leaving it working.
 - `orch init` discovers git worktrees of only one repository; for several projects enumerate
   `--workdir key=path` rows (a small shell script can collect `git worktree list` per repo).
 - There is no project tree/grouping beyond stream keys and labels, and no live add/remove stream

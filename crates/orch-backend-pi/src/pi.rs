@@ -21,12 +21,16 @@ use orch_backend::{
 use orch_core::json::Json;
 use orch_core::{AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest};
 
-use orch_core::jsonl::JsonlReader;
+use orch_core::jsonl::{JsonlReader, LineError};
+
+/// pi sends a whole tool result in one RPC record; keep a wider cap than the 4 MiB socket default
+/// while still bounding the memory spent on one record.
+const PI_MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
 type Writer = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 type Dialogs = Arc<Mutex<HashMap<String, DialogKind>>>;
 type Pending = Arc<Mutex<HashMap<String, SyncSender<Json>>>>;
-type ExitWaiter = Box<dyn FnOnce() -> Option<i32> + Send>;
+type ExitWaiter = Box<dyn FnOnce(bool) -> Option<i32> + Send>;
 
 /// The backend that runs a stream's agent as a `pi --mode rpc` child process.
 pub struct PiRpc {
@@ -128,8 +132,11 @@ impl AgentBackend for PiRpc {
             let _ = child.kill();
             return Err(BackendError::new(format!("`{}` started without a stdout pipe", self.program)));
         };
-        let wait_exit: ExitWaiter = Box::new(move || {
+        let wait_exit: ExitWaiter = Box::new(move |terminate| {
             let mut child = child;
+            if terminate {
+                let _ = child.kill();
+            }
             child.wait().ok().and_then(|status| status.code())
         });
         let detail = format!("pi rpc pid {pid}");
@@ -222,7 +229,7 @@ impl PiSession {
         let handle = std::thread::Builder::new()
             .name("orch-pi-rpc".to_owned())
             .spawn(move || {
-                let mut reader = JsonlReader::new(reader);
+                let mut reader = JsonlReader::with_max_record_bytes(reader, PI_MAX_RECORD_BYTES);
                 run_reader(&mut reader, &thread_writer, &thread_dialogs, &thread_state, events, detail, wait_exit);
             })
             .map_err(|error| BackendError::new(format!("cannot start the pi reader thread: {error}")))?;
@@ -738,6 +745,7 @@ fn run_reader<R: Read>(
     wait_exit: ExitWaiter,
 ) {
     events.emit(AgentEvent::Started { detail });
+    let mut terminate = false;
     loop {
         match reader.next_record() {
             Ok(Some(line)) => {
@@ -758,12 +766,18 @@ fn run_reader<R: Read>(
             Ok(None) => break,
             Err(error) => {
                 events.emit(AgentEvent::Failed { message: format!("pi RPC stream error: {error}") });
-                break;
+                match error {
+                    LineError::TooLong { .. } | LineError::InvalidUtf8 => continue,
+                    LineError::Io(_) => {
+                        terminate = true;
+                        break;
+                    }
+                }
             }
         }
     }
     lock(dialogs).clear();
-    let code = wait_exit();
+    let code = wait_exit(terminate);
     events.emit(AgentEvent::Exited { code });
 }
 
@@ -1180,7 +1194,7 @@ mod tests {
                 Box::new(SharedWriter(Arc::clone(&written))),
                 Arc::new(ChannelSink(event_tx)),
                 "pi rpc fixture".to_owned(),
-                Box::new(|| Some(7)),
+                Box::new(|_| Some(7)),
                 std::env::temp_dir(),
                 None,
             )
@@ -1536,6 +1550,100 @@ mod tests {
         assert_eq!(harness.next_event(), AgentEvent::TurnEnded);
         harness.close_input();
         assert_eq!(harness.next_event(), AgentEvent::Exited { code: Some(7) });
+    }
+
+    #[test]
+    fn an_oversized_tool_result_above_the_default_socket_cap_is_delivered() {
+        let mut harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        let payload = "x".repeat(4 * 1024 * 1024 + 1024);
+        let record = Json::object(vec![
+            ("type", Json::string("tool_execution_end")),
+            ("toolName", Json::string("bash")),
+            ("isError", Json::Bool(false)),
+            (
+                "result",
+                Json::object(vec![(
+                    "content",
+                    Json::array(vec![Json::object(vec![
+                        ("type", Json::string("text")),
+                        ("text", Json::string(payload)),
+                    ])]),
+                )]),
+            ),
+        ]);
+        harness.feed(&format!("{}\n", record.to_json_string()));
+        match harness.next_event() {
+            AgentEvent::ToolResult { name, ok, summary } => {
+                assert_eq!(name, "bash");
+                assert!(ok, "the tool result is not an error");
+                assert!(summary.ends_with('…'), "the summary is still bounded: {summary}");
+            }
+            other => panic!("expected ToolResult, got {other:?}"),
+        }
+        harness.close_input();
+        assert_eq!(harness.next_event(), AgentEvent::Exited { code: Some(7) });
+    }
+
+    #[test]
+    fn a_record_over_the_pi_cap_is_logged_and_the_reader_keeps_going() {
+        let mut harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        let mut huge = String::from("{\"type\":\"message_end\",\"text\":\"");
+        huge.push_str(&"y".repeat(PI_MAX_RECORD_BYTES + 1024));
+        huge.push_str("\"}");
+        harness.feed(&format!("{huge}\n"));
+        match harness.next_event() {
+            AgentEvent::Failed { message } => {
+                assert!(message.contains("pi RPC stream error"), "got `{message}");
+                assert!(message.contains(&PI_MAX_RECORD_BYTES.to_string()), "the failure names the cap: `{message}`");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        harness.feed("{\"type\":\"agent_settled\",\"aborted\":false}\n");
+        assert_eq!(harness.next_event(), AgentEvent::TurnEnded);
+        harness.close_input();
+        assert_eq!(harness.next_event(), AgentEvent::Exited { code: Some(7) });
+    }
+
+    #[test]
+    fn a_fatal_reader_error_terminates_the_child_and_emits_exited() {
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("broken pipe"))
+            }
+        }
+        let (event_tx, event_rx) = mpsc::channel();
+        let terminated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&terminated);
+        let session = PiSession::start(
+            Box::new(FailingReader),
+            Box::new(SharedWriter(Arc::new(Mutex::new(Vec::new())))),
+            Arc::new(ChannelSink(event_tx)),
+            "pi rpc fixture".to_owned(),
+            Box::new(move |terminate| {
+                flag.store(terminate, std::sync::atomic::Ordering::Relaxed);
+                Some(5)
+            }),
+            std::env::temp_dir(),
+            None,
+        )
+        .expect("test session starts");
+        assert_eq!(
+            event_rx.recv_timeout(Duration::from_secs(2)).expect("started"),
+            AgentEvent::Started { detail: "pi rpc fixture".to_owned() }
+        );
+        match event_rx.recv_timeout(Duration::from_secs(2)).expect("failed") {
+            AgentEvent::Failed { message } => assert!(message.contains("pi RPC stream error"), "got `{message}"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert_eq!(
+            event_rx.recv_timeout(Duration::from_secs(2)).expect("exited"),
+            AgentEvent::Exited { code: Some(5) }
+        );
+        assert!(terminated.load(std::sync::atomic::Ordering::Relaxed), "a fatal reader error kills the child");
+        drop(session);
     }
 
     #[test]

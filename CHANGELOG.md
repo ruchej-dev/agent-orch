@@ -3,6 +3,15 @@
 What a person using Orch notices, newest first. One line per change with its task id. Groups per
 release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edits add no line.
 
+## Unreleased
+
+### Fixed
+
+- A pi RPC record over 4 MiB (for example a large tool result) no longer kills the stream and
+  leaves it stuck working: pi records are read up to 16 MiB, a larger record is logged as failed
+  and skipped without losing the reader, and a fatal reader error ends the session so the stream
+  moves to crashed (X18).
+
 ## 0.4.0 - 2026-12-20
 
 ### Added

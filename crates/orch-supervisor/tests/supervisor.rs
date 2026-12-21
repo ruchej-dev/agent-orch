@@ -309,6 +309,33 @@ fn a_crashed_session_reports_its_exit_code_and_restarts() -> TestResult {
 }
 
 #[test]
+fn a_backend_stream_failure_is_logged_and_moves_the_stream_out_of_working() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("first".to_owned()))?, SendOutcome::Started);
+    wait_for_status(&events, &dev, Status::Working)?;
+
+    let message = "pi RPC stream error: a record is larger than 16777216 bytes".to_owned();
+    assert!(control.emit(&dev, AgentEvent::Failed { message: message.clone() }));
+    assert!(control.emit(&dev, AgentEvent::Exited { code: None }));
+    wait_for_status(&events, &dev, Status::Crashed)?;
+    let view = supervisor.stream(&dev)?;
+    assert_eq!(view.status, Status::Crashed);
+    assert_eq!(view.exit_code, None);
+    let recent = supervisor.recent_events(&dev, None)?;
+    assert!(
+        recent
+            .iter()
+            .any(|logged| matches!(&logged.event, AgentEvent::Failed { message: logged } if logged == &message)),
+        "the reader failure is recorded in the stream log: {recent:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_failed_launch_is_a_crashed_stream_that_can_restart() -> TestResult {
     let (supervisor, control) = setup(SupervisorConfig::default())?;
     let events = supervisor.subscribe()?;
