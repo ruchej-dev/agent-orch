@@ -279,6 +279,11 @@ field.
 - `/` in normal mode opens transcript search (outside the prompt input): type the query, `Enter`
   finds the next matching message from the cursor and wraps around, `Ctrl+N` / `Ctrl+P` repeat
   next / previous match, `Esc` cancels and a missing match is named
+- `y` — yank the message at the transcript cursor, and `Y` the selected stream's last agent
+  reply, as their original contiguous text (no transcript prefix or TUI wrapping, source newlines
+  kept) to the clipboard through OSC 52, falling back to a system clipboard helper (`wl-copy`,
+  `xclip`, `xsel`, `pbcopy`) when available; a notice names the copied stream and message. Text is
+  capped at 1,000,000 characters
 - `[` / `]` — jump to the previous / next stream that needs the owner (a waiting permission, a
   crash or unread events), wrapping around the board and loading its transcript; Russian `х`/`ъ`
   work too
@@ -324,7 +329,7 @@ field.
 - `s` — toggle select/copy mode: releases terminal mouse capture so dragging over the log selects
   text and your terminal's copy shortcut works; press `s` again to restore image-path clicks
 - `r` — refresh, `q` — quit
-- Letter shortcuts (`j`/`k`, `h`/`l`, `gg`/`G`, `J`/`K`, `/`, `Ctrl+N`/`Ctrl+P`, `i`, `m`, `t`,
+- Letter shortcuts (`j`/`k`, `h`/`l`, `gg`/`G`, `J`/`K`, `y`/`Y`, `/`, `Ctrl+N`/`Ctrl+P`, `i`, `m`, `t`,
   `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers and the picker/confirmation keys) accept
   both Latin and Russian ЙЦУКЕН keys on the same physical keys; the prompt editor still inserts
   Cyrillic text as typed

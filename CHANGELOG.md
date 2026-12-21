@@ -7,6 +7,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- `orch tui` yanks a message at the transcript cursor (`y`) or the selected stream's last agent
+  reply (`Y`) as plain contiguous text through OSC 52 with a clipboard-helper fallback, showing
+  a notice naming the copied stream and message (B19).
 - `orch tui` supports vim-like motions (`gg`/`G`, count prefixes, `Ctrl+U`/`Ctrl+D`, `h`/`l` pane
   switching, picker `Ctrl+N`/`Ctrl+P`/`Ctrl+D`), a highlighted transcript message cursor (`J`/`K`),
   transcript search (`/`, `Ctrl+N`/`Ctrl+P`), and follow-tail only while at the bottom, with

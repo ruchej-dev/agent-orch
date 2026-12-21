@@ -542,6 +542,13 @@ In normal mode, open transcript search outside the prompt input.  Type the query
 Enter to select the next matching message from the message cursor, wrapping around; Ctrl+N and
 Ctrl+P move to the next or previous match, Esc cancels, and a missing match is named.
 .TP
+.B y / Y
+Yank the message at the transcript message cursor (y), or the selected stream's last agent reply
+(Y), as original contiguous text without transcript prefixes or TUI wrapping, keeping source
+newlines.  The text goes to the clipboard through OSC 52, falling back to a system clipboard
+helper (wl-copy, xclip, xsel, pbcopy) when available; a notice names the copied stream and
+message.  Copied text is capped at 1000000 characters.
+.TP
 .B Space
 Jump to the chief stream, or when the chief is already selected, return to the last other stream
 selected before jumping to it; the selected transcript is loaded either way.

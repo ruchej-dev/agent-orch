@@ -67,6 +67,7 @@ const COLOR_STARTED: Color = Color::Rgb(120, 170, 225);
 const INPUT_CHAR_LIMIT: usize = 32_000;
 const INPUT_MAX_ROWS: usize = 8;
 const SLASH_MENU_MAX_ROWS: usize = 6;
+const CLIPBOARD_CHAR_LIMIT: usize = 1_000_000;
 
 struct SlashCommand {
     name: &'static str,
@@ -806,6 +807,7 @@ pub enum RequestTag {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Request { tag: RequestTag, command: Json },
+    Copy { text: String, stream: String, label: String },
     Quit,
 }
 
@@ -2189,6 +2191,8 @@ impl TuiApp {
                 self.autocomplete_hidden = false;
                 None
             }
+            KeyCode::Char('y') => self.yank_action(false),
+            KeyCode::Char('Y') => self.yank_action(true),
             KeyCode::Char('x') => self.abort_action(),
             KeyCode::Char('w') => self.start_stream_action(),
             KeyCode::Char('z') => self.stop_stream_action(),
@@ -2620,6 +2624,80 @@ impl TuiApp {
                 None
             }
         }
+    }
+
+    fn yank_action(&mut self, last_assistant: bool) -> Option<Action> {
+        let key = match self.selected_key() {
+            Some(key) => key,
+            None => {
+                self.last_error = Some("no stream is selected".to_owned());
+                return None;
+            }
+        };
+        let Some(events) = self.logs.get(&key) else {
+            self.last_error = Some(if last_assistant {
+                format!("stream `{key}` has no agent reply to yank")
+            } else {
+                format!("stream `{key}` has no messages to yank")
+            });
+            return None;
+        };
+        if events.is_empty() {
+            self.last_error = Some(if last_assistant {
+                format!("stream `{key}` has no agent reply to yank")
+            } else {
+                format!("stream `{key}` has no messages to yank")
+            });
+            return None;
+        }
+        let (index, event_label, extracted) = if last_assistant {
+            let Some((index, logged)) =
+                events.iter().enumerate().rev().find(|(_, logged)| matches!(logged.event, AgentEvent::Message { .. }))
+            else {
+                self.last_error = Some(format!("stream `{key}` has no agent reply to yank"));
+                return None;
+            };
+            match event_clipboard_text(&logged.event) {
+                Some(extracted) => (index, "last agent reply".to_owned(), extracted),
+                None => {
+                    self.last_error = Some(format!("stream `{key}` has no agent reply text to yank"));
+                    return None;
+                }
+            }
+        } else {
+            let index = match self.message_cursor {
+                Some(cursor) => cursor.min(events.len().saturating_sub(1)),
+                None => {
+                    let index = events.len().saturating_sub(1);
+                    self.message_cursor = Some(index);
+                    index
+                }
+            };
+            let Some(logged) = events.get(index) else {
+                self.last_error = Some(format!("stream `{key}` has no message at the cursor"));
+                return None;
+            };
+            match event_clipboard_text(&logged.event) {
+                Some(extracted) => {
+                    let label =
+                        format!("{} (message {})", event_clipboard_label(&logged.event), index.saturating_add(1));
+                    self.message_cursor = Some(index);
+                    (index, label, extracted)
+                }
+                None => {
+                    self.last_error =
+                        Some(format!("message {} of stream `{key}` has no text to yank", index.saturating_add(1)));
+                    return None;
+                }
+            }
+        };
+        let _ = index;
+        let label = if extracted.truncated {
+            format!("{event_label} (truncated to {CLIPBOARD_CHAR_LIMIT} characters)")
+        } else {
+            event_label
+        };
+        Some(Action::Copy { text: extracted.text, stream: key.to_string(), label })
     }
 
     fn abort_action(&mut self) -> Option<Action> {
@@ -3117,7 +3195,7 @@ impl TuiApp {
                 let hint = if self.select_mode {
                     "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
                 } else {
-                    "Tab/h/l focus · j/k move/scroll · gg/G top/tail · Ctrl+U/D page · J/K message · / search · Ctrl+N/P next/prev · [ / ] attention · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
+                    "Tab/h/l focus · j/k move/scroll · gg/G top/tail · Ctrl+U/D page · J/K message · y/Y copy · / search · Ctrl+N/P next/prev · [ / ] attention · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · r refresh · q quit"
                 };
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
@@ -3977,6 +4055,199 @@ fn option_matches(shortcut: char, option: &str) -> bool {
     }
 }
 
+struct ClipboardText {
+    text: String,
+    truncated: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ClipboardHelper {
+    program: &'static str,
+    args: &'static [&'static str],
+}
+
+const CLIPBOARD_HELPERS: &[ClipboardHelper] = &[
+    ClipboardHelper { program: "wl-copy", args: &[] },
+    ClipboardHelper { program: "xclip", args: &["-selection", "clipboard"] },
+    ClipboardHelper { program: "xsel", args: &["--clipboard", "--input"] },
+    ClipboardHelper { program: "pbcopy", args: &[] },
+];
+
+fn bounded_clipboard_text(raw: &str) -> ClipboardText {
+    let mut text = String::new();
+    let mut truncated = false;
+    for (index, ch) in raw.chars().enumerate() {
+        if index >= CLIPBOARD_CHAR_LIMIT {
+            truncated = true;
+            break;
+        }
+        text.push(ch);
+    }
+    if truncated {
+        text.push('…');
+    }
+    ClipboardText { text, truncated }
+}
+
+fn event_clipboard_label(event: &AgentEvent) -> &'static str {
+    match event {
+        AgentEvent::Started { .. } => "started message",
+        AgentEvent::Message { .. } => "agent reply",
+        AgentEvent::Prompt { sent_by, .. } if sent_by == "person" => "your prompt",
+        AgentEvent::Prompt { .. } => "prompt",
+        AgentEvent::ToolCall { .. } => "tool call",
+        AgentEvent::ToolResult { .. } => "tool result",
+        AgentEvent::Permission(_) => "permission request",
+        AgentEvent::TurnEnded => "turn marker",
+        AgentEvent::Usage(_) => "usage report",
+        AgentEvent::ThinkingLevelChanged { .. } => "thinking level change",
+        AgentEvent::Image { .. } => "image path",
+        AgentEvent::Command { .. } => "terminal command",
+        AgentEvent::CommandOutput { .. } => "command output",
+        AgentEvent::CommandFinished { .. } => "command result",
+        AgentEvent::Failed { .. } => "failure message",
+        AgentEvent::Exited { .. } => "exit message",
+    }
+}
+
+fn event_clipboard_text(event: &AgentEvent) -> Option<ClipboardText> {
+    let raw = match event {
+        AgentEvent::Started { detail } => detail.as_str(),
+        AgentEvent::Message { text } => text.as_str(),
+        AgentEvent::Prompt { text, .. } => text.as_str(),
+        AgentEvent::ToolCall { summary, .. } => summary.as_str(),
+        AgentEvent::ToolResult { summary, .. } => summary.as_str(),
+        AgentEvent::Permission(request) => request.title.as_str(),
+        AgentEvent::ThinkingLevelChanged { level } => level.as_str(),
+        AgentEvent::Image { path } => path.as_str(),
+        AgentEvent::Command { command, .. } => command.as_str(),
+        AgentEvent::CommandOutput { text } => text.as_str(),
+        AgentEvent::Failed { message } => message.as_str(),
+        AgentEvent::TurnEnded
+        | AgentEvent::Usage(_)
+        | AgentEvent::CommandFinished { .. }
+        | AgentEvent::Exited { .. } => return None,
+    };
+    Some(bounded_clipboard_text(raw))
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let encoded_char =
+        |value: u8| -> char { TABLE.get(usize::from(value & 0x3f)).copied().map(char::from).unwrap_or('=') };
+    let mut out = String::with_capacity(input.len().saturating_add(2) / 3 * 4);
+    let mut index = 0usize;
+    while index.saturating_add(3) <= input.len() {
+        let Some(chunk) = input.get(index..index.saturating_add(3)) else {
+            break;
+        };
+        if let [a, b, c] = chunk {
+            out.push(encoded_char(a >> 2));
+            out.push(encoded_char(((a & 0x03) << 4) | (b >> 4)));
+            out.push(encoded_char(((b & 0x0f) << 2) | (c >> 6)));
+            out.push(encoded_char(c & 0x3f));
+        }
+        index = index.saturating_add(3);
+    }
+    match input.get(index..) {
+        Some([a]) => {
+            out.push(encoded_char(a >> 2));
+            out.push(encoded_char((a & 0x03) << 4));
+            out.push('=');
+            out.push('=');
+        }
+        Some([a, b]) => {
+            out.push(encoded_char(a >> 2));
+            out.push(encoded_char(((a & 0x03) << 4) | (b >> 4)));
+            out.push(encoded_char((b & 0x0f) << 2));
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
+}
+
+fn osc52_sequence(text: &str) -> Vec<u8> {
+    let encoded = base64_encode(text.as_bytes());
+    let mut sequence = Vec::with_capacity(encoded.len().saturating_add(8));
+    sequence.extend_from_slice(b"\x1b]52;c;");
+    sequence.extend_from_slice(encoded.as_bytes());
+    sequence.push(0x07);
+    sequence
+}
+
+fn find_clipboard_helper() -> Option<ClipboardHelper> {
+    let path = std::env::var_os("PATH")?;
+    let directories: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    for helper in CLIPBOARD_HELPERS {
+        if directories.iter().any(|directory| directory.join(helper.program).is_file()) {
+            return Some(*helper);
+        }
+    }
+    None
+}
+
+fn helper_write(program: &str, args: &[&str], text: &str) -> Result<(), String> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("cannot start clipboard helper `{program}`: {error}"))?;
+    let write_result = match child.stdin.take() {
+        Some(mut stdin) => stdin.write_all(text.as_bytes()),
+        None => Ok(()),
+    };
+    let status_result = child.wait();
+    write_result.map_err(|error| format!("cannot send text to clipboard helper `{program}`: {error}"))?;
+    let status = status_result.map_err(|error| format!("clipboard helper `{program}` did not finish: {error}"))?;
+    if status.success() { Ok(()) } else { Err(format!("clipboard helper `{program}` exited with {status}")) }
+}
+
+fn deliver_clipboard(
+    text: &str,
+    write_osc52: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+    helper: Option<(&str, &[String])>,
+) -> Result<String, String> {
+    let sequence = osc52_sequence(text);
+    if write_osc52(&sequence).is_ok() {
+        return Ok("OSC 52".to_owned());
+    }
+    if let Some((program, args)) = helper {
+        let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
+        helper_write(program, &borrowed, text)?;
+        return Ok(program.to_owned());
+    }
+    Err(
+        "cannot copy to the clipboard: OSC 52 write failed and no clipboard helper (wl-copy, xclip, xsel, pbcopy) is on PATH"
+            .to_owned(),
+    )
+}
+
+fn clipboard_notice(stream: &str, label: &str, chars: usize, method: &str) -> String {
+    format!("copied {label} of `{stream}` ({chars} chars) to the clipboard via {method}")
+}
+
+fn copy_to_clipboard(text: &str) -> Result<String, String> {
+    let helper = find_clipboard_helper();
+    let mut stdout = std::io::stdout();
+    deliver_clipboard(
+        text,
+        &mut |sequence| {
+            stdout.write_all(sequence)?;
+            stdout.flush()
+        },
+        helper
+            .map(|helper| {
+                let args: Vec<String> = helper.args.iter().map(|arg| (*arg).to_owned()).collect();
+                (helper.program, args)
+            })
+            .as_ref()
+            .map(|(program, args)| (*program, args.as_slice())),
+    )
+}
+
 enum NetMsg {
     Connected,
     Event(Json),
@@ -4110,6 +4381,17 @@ fn dispatch_action(action: Action, app: &mut TuiApp, client: &mut Option<SocketC
         Action::Quit => Some(true),
         Action::Request { tag, command } => {
             perform_request(tag, command, app, client, socket);
+            None
+        }
+        Action::Copy { text, stream, label } => {
+            match copy_to_clipboard(&text) {
+                Ok(method) => {
+                    let chars = text.chars().count();
+                    app.notice = Some(clipboard_notice(&stream, &label, chars, &method));
+                    app.last_error = None;
+                }
+                Err(error) => app.last_error = Some(error),
+            }
             None
         }
     }
@@ -6116,6 +6398,126 @@ mod tests {
         app.apply_event(&record(33, "message 32"));
         assert_eq!(app.scroll, 1, "the scrolled view stays away from the tail");
         assert_eq!(app.unread_count(&dev), 1, "scrolled-away events stay unread while not following");
+        Ok(())
+    }
+    #[test]
+    fn raw_message_text_yanks_without_prefixes_wrapping_or_lost_newlines() -> Result<(), Box<dyn std::error::Error>> {
+        let reply = AgentEvent::Message { text: "line one\nline two\n".to_owned() };
+        let extracted = event_clipboard_text(&reply).ok_or("a message has clipboard text")?;
+        assert_eq!(extracted.text, "line one\nline two\n", "raw newlines are kept without a prefix");
+        assert!(!extracted.truncated);
+        let prompt =
+            event_clipboard_text(&AgentEvent::Prompt { sent_by: "person".to_owned(), text: "ask this".to_owned() })
+                .ok_or("a prompt has clipboard text")?;
+        assert_eq!(prompt.text, "ask this", "no `you:` prefix is copied");
+        assert!(event_clipboard_text(&AgentEvent::TurnEnded).is_none(), "markers have nothing to yank");
+        let long = "x".repeat(CLIPBOARD_CHAR_LIMIT.saturating_add(10));
+        let bounded = event_clipboard_text(&AgentEvent::Message { text: long }).ok_or("long text still yanks")?;
+        assert!(bounded.truncated, "oversized text is marked truncated");
+        assert!(bounded.text.chars().count() <= CLIPBOARD_CHAR_LIMIT.saturating_add(1), "yank allocation is bounded");
+
+        let dev = key("dev")?;
+        let mut app = TuiApp::new();
+        app.streams.push(tui_stream_view("dev")?);
+        app.logs.insert(
+            dev.clone(),
+            vec![
+                LoggedEvent {
+                    seq: 1,
+                    event: AgentEvent::Prompt { sent_by: "person".to_owned(), text: "ask\nme".to_owned() },
+                },
+                LoggedEvent { seq: 2, event: AgentEvent::Message { text: "first\nreply".to_owned() } },
+                LoggedEvent { seq: 3, event: AgentEvent::TurnEnded },
+                LoggedEvent { seq: 4, event: AgentEvent::Message { text: "last\nreply".to_owned() } },
+            ],
+        );
+        let _ = press(&mut app, KeyCode::Tab);
+        app.message_cursor = Some(1);
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y returns a copy action")?;
+        match action {
+            Action::Copy { text, stream, label } => {
+                assert_eq!(text, "first\nreply");
+                assert_eq!(stream, "dev");
+                assert!(
+                    label.contains("message 2") && label.contains("agent reply"),
+                    "label names the message: {label}"
+                );
+            }
+            other => return Err(format!("expected a copy action, got {other:?}").into()),
+        }
+        let action = press(&mut app, KeyCode::Char('Y')).ok_or("Y returns a copy action")?;
+        match action {
+            Action::Copy { text, stream, label } => {
+                assert_eq!(text, "last\nreply");
+                assert_eq!(stream, "dev");
+                assert!(label.contains("last agent reply"), "label names the last reply: {label}");
+            }
+            other => return Err(format!("expected a copy action, got {other:?}").into()),
+        }
+        let notice = clipboard_notice("dev", "last agent reply", 11, "OSC 52");
+        assert!(
+            notice.contains("`dev`") && notice.contains("last agent reply") && notice.contains("OSC 52"),
+            "notice names the copied stream, message and clipboard path: {notice}"
+        );
+        app.message_cursor = Some(2);
+        assert!(press(&mut app, KeyCode::Char('y')).is_none(), "a marker message is not copied");
+        assert!(
+            app.last_error.as_deref().is_some_and(|error| error.contains("has no text to yank")),
+            "an empty message explains why nothing was copied"
+        );
+        app.logs.insert(
+            dev,
+            vec![LoggedEvent {
+                seq: 1,
+                event: AgentEvent::Prompt { sent_by: "person".to_owned(), text: "only ask".to_owned() },
+            }],
+        );
+        assert!(press(&mut app, KeyCode::Char('Y')).is_none(), "Y needs an agent reply");
+        assert!(
+            app.last_error.as_deref().is_some_and(|error| error.contains("no agent reply to yank")),
+            "missing reply is named"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn osc52_encoding_and_clipboard_helper_fallback_work() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_encode("hi\n".as_bytes()), "aGkK");
+        assert_eq!(osc52_sequence("hi\n"), b"\x1b]52;c;aGkK\x07");
+
+        let mut captured = Vec::new();
+        let method = deliver_clipboard(
+            "hello",
+            &mut |bytes| {
+                captured.extend_from_slice(bytes);
+                Ok(())
+            },
+            Some(("false", &[])),
+        )?;
+        assert_eq!(method, "OSC 52", "OSC 52 is the primary clipboard path");
+        assert_eq!(captured, b"\x1b]52;c;aGVsbG8=\x07");
+
+        let temp = TempDir::new("clipboard")?;
+        let output = temp.path().join("clip.txt");
+        let script = format!("cat > '{}'", output.display());
+        let args = vec!["-c".to_owned(), script];
+        let method = deliver_clipboard(
+            "helper\ntext\n",
+            &mut |_| Err(std::io::Error::other("OSC 52 unavailable")),
+            Some(("sh", args.as_slice())),
+        )?;
+        assert_eq!(method, "sh", "the helper runs when the OSC 52 write fails");
+        assert_eq!(std::fs::read_to_string(&output)?, "helper\ntext\n", "the helper receives the raw text");
+
+        let error = deliver_clipboard("nothing", &mut |_| Err(std::io::Error::other("OSC 52 unavailable")), None)
+            .err()
+            .ok_or("no path reports an error")?;
+        assert!(error.contains("clipboard helper"), "the failure explains what is missing: {error}");
         Ok(())
     }
 }
