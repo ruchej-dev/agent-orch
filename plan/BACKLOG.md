@@ -23,19 +23,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **B20** Keep input drafts and history per stream with an explicit target
-  Why: The input line is shared by every stream, so switching streams can send text to the
-   wrong agent or lose a half-written prompt, and the editor does not clearly say which stream
-   Enter will address.
-  Shape: Store the input editor buffer, cursor and history per stream with a global history
-   fallback, restore the draft on selection change, show the target stream in the input border
-   or prompt line including the chief icon, preserve drafts across reconnect when possible, and
-   keep ! commands scoped to the same target; tests cover switching with drafts and rendering
-   the target.
-  Done: Each stream keeps its own draft and history, switching streams restores the draft, the
-   input clearly names the target stream, reconnect does not silently discard a draft, tests
-   cover the behavior and docs/CHANGELOG mention it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 - `[ ]` **B21** Add a narrow-terminal layout and transcript zoom
   Why: The fixed 32/68 split and fixed 5-line inbox squeeze the transcript and clip the footer
    on small terminals, and reading a long reply benefits from a full-width view.
@@ -153,6 +140,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B20** Keep input drafts and history per stream with an explicit target
+  Why: The input line is shared by every stream, so switching streams can send text to the
+   wrong agent or lose a half-written prompt, and the editor does not clearly say which stream
+   Enter will address.
+  Shape: Store the input editor buffer, cursor and history per stream with a global history
+   fallback, restore the draft on selection change, show the target stream in the input border
+   or prompt line including the chief icon, preserve drafts across reconnect when possible, and
+   keep ! commands scoped to the same target; tests cover switching with drafts and rendering
+   the target.
+  Done: Each stream keeps its own draft and history, switching streams restores the draft, the
+   input clearly names the target stream, reconnect does not silently discard a draft, tests
+   cover the behavior and docs/CHANGELOG mention it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `c3a5c59`
+
 - `[x]` **B19** Yank a stream message as plain contiguous text
   Why: The select/copy mode relies on the terminal mouse selection, which copies wrapped rows
    with the transcript prefix and loses the original message text; owners need an agent reply
