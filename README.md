@@ -534,10 +534,13 @@ orch mcp --socket .orch/orch.sock --actor chief-agent [--permission-policy ask|a
 ```
 
 Tools: `list_streams`, `list_permissions`, `get_stream_status`, `get_stream_log`,
-`get_last_message`, `notify_owner`, `new_session`, `send_prompt`, `start_stream`, `stop_stream`
-and `answer_permission` (the mutations require `"confirmed": true`; with policy `ask`,
-`answer_permission` is refused). `start_stream`/`stop_stream` wake or park a stream process and
-are journaled under the chief actor.
+`get_last_message`, `notify_owner`, `new_session`, `send_prompt`, `start_stream`, `stop_stream`,
+`answer_permission` and `shutdown_host` (the mutations require `"confirmed": true`; with policy
+`ask`, `answer_permission` is refused). `start_stream`/`stop_stream` wake or park a stream process
+and are journaled under the chief actor. `shutdown_host` journals the actor and powers the host
+off with `systemctl poweroff`, falling back to `shutdown -h now`; the chief is instructed to call
+it only when the owner's instructions ask for automatic power-off, every other stream is idle
+with no open permissions and the project's tasks are complete.
 The chief does not poll: the supervisor sends it a short `[supervisor]` prompt when another stream
 finishes its turn and settles idle, asks for a permission or crashes; the chief reads that stream
 with `get_stream_status`/`get_stream_log`/`get_last_message` and answers or acts, or ends its turn

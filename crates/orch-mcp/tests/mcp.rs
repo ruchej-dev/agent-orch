@@ -155,6 +155,7 @@ fn a_scripted_chief_watches_the_board_and_acts_only_after_confirmation() -> Test
         "start_stream",
         "stop_stream",
         "answer_permission",
+        "shutdown_host",
     ] {
         assert!(tools.contains(&required), "tool `{required}` is listed: {tools:?}");
     }
@@ -423,5 +424,36 @@ fn chief_can_start_and_stop_stream_processes_with_confirmation() -> TestResult {
         "chief stop is refused: {chief_error}"
     );
     assert_eq!(supervisor.stream(&chief)?.status, Status::Idle);
+    Ok(())
+}
+
+#[test]
+fn chief_shutdown_host_requires_confirmation_runs_the_configured_command_and_journals_actor() -> TestResult {
+    let temp = TempDir::new("shutdown")?;
+    let journal_path = temp.path().join("journal.jsonl");
+    let marker = temp.path().join("powered-off");
+    let script = format!("printf off > '{}'", marker.display());
+    let config = SupervisorConfig {
+        journal: Some(journal_path.clone()),
+        poweroff_command: Some(vec!["sh".to_owned(), "-c".to_owned(), script]),
+        ..SupervisorConfig::default()
+    };
+    let supervisor = Arc::new(Supervisor::with_config(config)?);
+    let server = SocketServer::start(temp.path().join("orch.sock"), Arc::clone(&supervisor))?;
+    let mut mcp = McpServer::new(server.path(), DEFAULT_ACTOR);
+
+    let (refused, is_error) = tool_call(&mut mcp, "shutdown_host", Json::object(Vec::new()))?;
+    assert!(is_error && refused.contains("confirmation"), "unconfirmed shutdown_host is refused: {refused}");
+    assert!(!marker.exists(), "a refused shutdown runs no command");
+    assert!(journal_records(&journal_path).is_err(), "a refused shutdown writes no journal record");
+
+    let (done, is_error) = tool_call(&mut mcp, "shutdown_host", Json::object(vec![("confirmed", Json::Bool(true))]))?;
+    assert!(!is_error, "a confirmed shutdown_host passes: {done}");
+    assert_eq!(std::fs::read_to_string(&marker)?, "off", "the configured poweroff command ran");
+    let records = journal_records(&journal_path)?;
+    let record = records.last().ok_or("missing shutdown_host journal record")?;
+    assert_eq!(record.get("type").and_then(Json::as_str), Some("action"));
+    assert_eq!(record.get("action").and_then(Json::as_str), Some("shutdown_host"));
+    assert_eq!(record.get("actor").and_then(Json::as_str), Some(DEFAULT_ACTOR));
     Ok(())
 }

@@ -567,3 +567,39 @@ fn update_chief_access_over_the_socket_validates_saves_reloads_and_journals_acto
     assert!(error.contains("`actor` must not be empty"), "empty actor is refused: {error}");
     Ok(())
 }
+
+#[test]
+fn shutdown_host_over_the_socket_requires_confirmation_journals_actor_and_runs_the_command() -> TestResult {
+    let temp = TempSocket::new("shutdown")?;
+    let marker = temp.dir.join("powered-off");
+    let script = format!("printf off > '{}'", marker.display());
+    let journal_path = temp.dir.join("journal.jsonl");
+    let supervisor = Arc::new(Supervisor::with_config(SupervisorConfig {
+        journal: Some(journal_path.clone()),
+        poweroff_command: Some(vec!["sh".to_owned(), "-c".to_owned(), script]),
+        ..SupervisorConfig::default()
+    })?);
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut client = SocketClient::connect(server.path())?;
+
+    let error = client
+        .request(Json::object(vec![("command", Json::string("shutdown_host")), ("actor", Json::string("chief-agent"))]))
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(error.contains("confirmed: true"), "shutdown_host without confirmation is refused: {error}");
+    assert!(!marker.exists(), "a refused shutdown runs no command");
+
+    let reply = client.request(Json::object(vec![
+        ("command", Json::string("shutdown_host")),
+        ("actor", Json::string("chief-agent")),
+        ("confirmed", Json::Bool(true)),
+    ]))?;
+    assert_eq!(reply.get("shutdown").and_then(Json::as_bool), Some(true));
+    assert_eq!(std::fs::read_to_string(&marker)?, "off", "the configured poweroff command ran");
+    let journal = std::fs::read_to_string(&journal_path)?;
+    let record = Json::parse(journal.lines().last().ok_or("journal is empty")?)?;
+    assert_eq!(record.get("action").and_then(Json::as_str), Some("shutdown_host"));
+    assert_eq!(record.get("actor").and_then(Json::as_str), Some("chief-agent"));
+    Ok(())
+}

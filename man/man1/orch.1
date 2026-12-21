@@ -740,16 +740,18 @@ and
 .BR stop_stream ,
 plus
 .BR get_last_message ,
-.BR notify_owner
-and
+.BR notify_owner ,
 .BR new_session
+and
+.BR shutdown_host
 (confirmed, like pi `/new`),
 each mapping to the supervisor socket command. The first four are read-only;
 .BR send_prompt ,
 .BR answer_permission ,
-.BR start_stream
-and
+.BR start_stream ,
 .B stop_stream
+and
+.B shutdown_host
 are refused unless the arguments include
 .IR confirmed:\ true .
 Non-person actions are journaled with the actor's name.
@@ -762,6 +764,10 @@ and ends its turn. Wake events that arrive while the chief is busy are merged in
 delivered when its turn ends; wake prompts are journaled under
 .IR supervisor .
 The chief is also told to end its turn after sending prompts instead of polling those streams.
+.B shutdown_host
+journals the caller's actor and powers the host off with systemctl poweroff, falling back to
+shutdown -h now; the chief calls it only when the owner asked for automatic power-off and the
+work is complete, with every other stream idle and no open permissions.
 .SH RUNTIME FILES
 Under
 .IR <config\ dir>/.orch/ :

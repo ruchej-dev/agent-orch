@@ -88,6 +88,16 @@ impl Journal {
         self.append(&record)
     }
 
+    pub(crate) fn record_host_shutdown(&self, actor: &str) -> Result<(), SupervisorError> {
+        let record = Json::object(vec![
+            ("time", Json::string(utc_now())),
+            ("type", Json::string("action")),
+            ("action", Json::string("shutdown_host")),
+            ("actor", Json::string(actor)),
+        ]);
+        self.append(&record)
+    }
+
     fn append(&self, record: &Json) -> Result<(), SupervisorError> {
         let Some(path) = &self.path else {
             return Ok(());

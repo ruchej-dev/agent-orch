@@ -5,6 +5,14 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ## Unreleased
 
+### Added
+
+- The chief agent gains a confirmed `shutdown_host` MCP tool backed by a journaled supervisor
+  command: it powers the host off with `systemctl poweroff`, falling back to `shutdown -h now`,
+  and the chief prompt tells it to use the tool only after the owner asked for automatic
+  power-off, every other stream is idle with no open permissions and the project's tasks are
+  complete (D6).
+
 ### Fixed
 
 - `orch tui` always shows the `Permission Required` popup whenever a permission request is open

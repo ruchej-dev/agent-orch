@@ -320,6 +320,23 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             let access = supervisor.update_chief_access(actor, update).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(chief_access_to_json(&access)))
         }
+        "shutdown_host" => {
+            let actor = match request.get("actor") {
+                None | Some(Json::Null) => "person".to_owned(),
+                Some(Json::String(text)) => text.clone(),
+                Some(other) => {
+                    return Err(format!("`actor` must be a string or null, found {}", other.kind()));
+                }
+            };
+            if actor.trim().is_empty() {
+                return Err("`actor` must not be empty".to_owned());
+            }
+            if !matches!(request.get("confirmed"), Some(Json::Bool(true))) {
+                return Err("`shutdown_host` requires `confirmed: true`".to_owned());
+            }
+            supervisor.shutdown_host(actor).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(Json::object(vec![("shutdown", Json::Bool(true))])))
+        }
         "subscribe" => {
             if *subscribed {
                 return Err("this connection is already subscribed".to_owned());

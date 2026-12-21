@@ -3,8 +3,9 @@
 //! Every tool maps one-to-one to a supervisor socket command; the chief agent has no path into a
 //! stream except this JSON-RPC stdio server and that socket. The read-only tools (`list_streams`,
 //! `list_permissions`, `get_stream_status`, `get_stream_log`) run freely, while `send_prompt`,
-//! `new_session`, `answer_permission`, `start_stream` and `stop_stream` are refused until the
-//! caller passes `confirmed: true`. Actions sent are journaled under the chief agent's name.
+//! `new_session`, `answer_permission`, `start_stream`, `stop_stream` and `shutdown_host` are
+//! refused until the caller passes `confirmed: true`. Actions sent are journaled under the chief
+//! agent's name.
 
 #![forbid(unsafe_code)]
 #![deny(
@@ -120,6 +121,7 @@ impl McpServer {
             "stop_stream" => self.tool_stream_control("stop_stream", &arguments),
             "answer_permission" => self.tool_answer_permission(&arguments),
             "notify_owner" => self.tool_notify_owner(&arguments),
+            "shutdown_host" => self.tool_shutdown_host(&arguments),
             other => Err(format!("unknown tool `{other}`")),
         };
         Ok(match outcome {
@@ -238,6 +240,20 @@ impl McpServer {
             ("request_id", Json::string(request_id)),
             ("choice", Json::string(choice)),
             ("answered_by", Json::string(self.actor.clone())),
+        ]))?;
+        Ok(result.to_json_string())
+    }
+
+    fn tool_shutdown_host(&mut self, arguments: &Json) -> Result<String, String> {
+        let confirmed = arguments.get("confirmed").and_then(Json::as_bool).unwrap_or(false);
+        if !confirmed {
+            return Err("shutdown_host is refused without confirmation; pass `confirmed: true` to power off the host"
+                .to_owned());
+        }
+        let result = self.call_socket(Json::object(vec![
+            ("command", Json::string("shutdown_host")),
+            ("actor", Json::string(self.actor.clone())),
+            ("confirmed", Json::Bool(true)),
         ]))?;
         Ok(result.to_json_string())
     }
@@ -480,6 +496,23 @@ fn tool_list() -> Json {
                         ("confirmed", Json::object(vec![("type", Json::string("boolean"))])),
                     ],
                     &["stream", "confirmed"],
+                    false,
+                ),
+            ),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("shutdown_host")),
+            (
+                "description",
+                Json::string(
+                    "Power off the host after all work is finished. Requires confirmed: true and is journaled under the caller's name; use it only when asked for automatic shutdown and every stream is idle with no open permissions.",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema(
+                    vec![("confirmed", Json::object(vec![("type", Json::string("boolean"))]))],
+                    &["confirmed"],
                     false,
                 ),
             ),

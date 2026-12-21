@@ -68,6 +68,8 @@ pub struct SupervisorConfig {
     pub stream_idle_sleep: Duration,
     /// The workspace config file watched and read by live reload, when configured.
     pub config_path: Option<PathBuf>,
+    /// A custom argv for powering off the host; `None` uses the OS default.
+    pub poweroff_command: Option<Vec<String>>,
 }
 
 impl Default for SupervisorConfig {
@@ -85,6 +87,7 @@ impl Default for SupervisorConfig {
             resource_sample_interval: Duration::from_secs(1),
             stream_idle_sleep: Duration::from_secs(30 * 60),
             config_path: None,
+            poweroff_command: None,
         }
     }
 }
@@ -286,6 +289,7 @@ enum Command {
     RecentEvents { key: StreamKey, limit: Option<usize> },
     ChiefAccess,
     UpdateChiefAccess { actor: String, update: ChiefAccessUpdate },
+    ShutdownHost { actor: String },
     Subscribe,
 }
 
@@ -540,6 +544,16 @@ impl Supervisor {
         expect_unit(response, "new_session")
     }
 
+    /// Journals and executes a host power-off request on behalf of a named client.
+    pub fn shutdown_host(&self, actor: impl Into<String>) -> Result<(), SupervisorError> {
+        let actor = actor.into();
+        if actor.trim().is_empty() {
+            return Err(SupervisorError::new("powering off the host needs a non-empty `actor`"));
+        }
+        let response = self.request(Command::ShutdownHost { actor })?;
+        expect_unit(response, "shutdown_host")
+    }
+
     /// Broadcasts an attention notice from a named client and journals it.
     pub fn notify(&self, from: impl Into<String>, message: impl Into<String>) -> Result<(), SupervisorError> {
         let from = from.into();
@@ -649,6 +663,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         resource_sample_interval,
         stream_idle_sleep,
         config_path,
+        poweroff_command,
     } = config;
     let mut streams = HashMap::new();
     let mut order = Vec::new();
@@ -684,6 +699,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         stream_idle_sleep,
         config_path,
         config_modified,
+        poweroff_command,
         next_generation: 0,
         tx,
         backends: HashMap::new(),
@@ -726,6 +742,7 @@ struct LoopState {
     stream_idle_sleep: Duration,
     config_path: Option<PathBuf>,
     config_modified: Option<SystemTime>,
+    poweroff_command: Option<Vec<String>>,
     next_generation: u64,
     tx: Sender<Message>,
     backends: HashMap<String, Box<dyn AgentBackend>>,
@@ -831,6 +848,7 @@ impl LoopState {
             Command::UpdateChiefAccess { actor, update } => {
                 self.update_chief_access(&actor, update).map(|access| Response::ChiefAccess(Box::new(access)))
             }
+            Command::ShutdownHost { actor } => self.shutdown_host(&actor).map(|()| Response::Unit),
             Command::Subscribe => {
                 let (sender, receiver) = mpsc::channel();
                 self.subscribers.push(sender);
@@ -860,6 +878,18 @@ impl LoopState {
             effective,
             config_path: self.config_path.as_ref().map(|path| path.display().to_string()),
         }
+    }
+
+    fn shutdown_host(&mut self, actor: &str) -> Result<(), SupervisorError> {
+        if actor.trim().is_empty() {
+            return Err(SupervisorError::new("powering off the host needs a non-empty `actor`"));
+        }
+        let attempts = match &self.poweroff_command {
+            Some(argv) => vec![argv.clone()],
+            None => default_poweroff_commands(),
+        };
+        self.journal.record_host_shutdown(actor)?;
+        run_poweroff(&attempts)
     }
 
     fn update_chief_access(&mut self, actor: &str, update: ChiefAccessUpdate) -> Result<ChiefAccess, SupervisorError> {
@@ -2369,6 +2399,31 @@ fn no_open_permission(runtime: &StreamRuntime, key: &StreamKey, request_id: &str
         )),
         None => SupervisorError::new(format!("stream `{key}` has no open permission request `{request_id}`")),
     }
+}
+
+fn default_poweroff_commands() -> Vec<Vec<String>> {
+    vec![
+        vec!["systemctl".to_owned(), "poweroff".to_owned()],
+        vec!["shutdown".to_owned(), "-h".to_owned(), "now".to_owned()],
+    ]
+}
+
+fn run_poweroff(attempts: &[Vec<String>]) -> Result<(), SupervisorError> {
+    let mut failures = Vec::new();
+    for argv in attempts {
+        let Some(program) = argv.first() else {
+            continue;
+        };
+        let rendered = argv.join(" ");
+        match std::process::Command::new(program).args(&argv[1..]).status() {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => failures.push(format!("`{rendered}` exited with {status}")),
+            Err(error) => failures.push(format!("`{rendered}` could not run: {error}")),
+        }
+    }
+    let detail =
+        if failures.is_empty() { "no poweroff command was configured".to_owned() } else { failures.join("; ") };
+    Err(SupervisorError::new(format!("could not power off the host: {detail}")))
 }
 
 fn broadcast(subscribers: &mut Vec<Sender<SupervisorEvent>>, event: SupervisorEvent) {
