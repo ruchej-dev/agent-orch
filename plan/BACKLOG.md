@@ -23,21 +23,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **B18** Add vim-like motions, transcript search and a message cursor to the console
-  Why: The console only supports j/k, Space and PgUp/PgDn; owners used to vim/tmux expect g/G,
-   counts, pane motions, search and a cursor over transcript messages rather than only line
-   scrolling, and keyboard-only copying does not exist.
-  Shape: Add vim-style motions in normal and list/picker modes (gg/G, count prefixes where
-   meaningful, Ctrl+U/Ctrl+D, h/l or pane switching), a transcript message cursor that moves
-   between logged events and highlights the selected message, transcript search with
-   next/previous match, follow-tail only while at the bottom, keep existing keys working and
-   normalize Russian layout; tests cover motions, search, follow behavior and snapshots;
-   README/man/CHANGELOG list the key map.
-  Done: Vim-like motions work in stream list, permission inbox, pickers and transcript, a
-   highlighted message cursor moves between messages, transcript search and follow-tail behave
-   predictably, existing shortcuts and Russian layout still work, tests cover the motions and
-   docs list the keys.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 - `[ ]` **B19** Yank a stream message as plain contiguous text
   Why: The select/copy mode relies on the terminal mouse selection, which copies wrapped rows
    with the transcript prefix and loses the original message text; owners need an agent reply
@@ -183,6 +168,22 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/runtime.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/protocol.rs,crates/orch-supervisor/tests,app/src/tui.rs,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B18** Add vim-like motions, transcript search and a message cursor to the console
+  Why: The console only supports j/k, Space and PgUp/PgDn; owners used to vim/tmux expect g/G,
+   counts, pane motions, search and a cursor over transcript messages rather than only line
+   scrolling, and keyboard-only copying does not exist.
+  Shape: Add vim-style motions in normal and list/picker modes (gg/G, count prefixes where
+   meaningful, Ctrl+U/Ctrl+D, h/l or pane switching), a transcript message cursor that moves
+   between logged events and highlights the selected message, transcript search with
+   next/previous match, follow-tail only while at the bottom, keep existing keys working and
+   normalize Russian layout; tests cover motions, search, follow behavior and snapshots;
+   README/man/CHANGELOG list the key map.
+  Done: Vim-like motions work in stream list, permission inbox, pickers and transcript, a
+   highlighted message cursor moves between messages, transcript search and follow-tail behave
+   predictably, existing shortcuts and Russian layout still work, tests cover the motions and
+   docs list the keys.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `6993856`
+
 - `[x]` **B17** Show which stream needs the owner and jump to it
   Why: With several streams the board shows status per card, but nothing steers the eye to a
    stream that is waiting for a permission, crashed or produced events since the owner last
