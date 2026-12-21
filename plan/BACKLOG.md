@@ -23,23 +23,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
-- `[ ]` **X18** A pi RPC record over 4 MiB kills the stream and leaves it stuck working
-  Why: crates/orch-core/src/jsonl.rs caps a JSONL record at 4 MiB; pi sends a whole tool result
-   in one event, so a large output (seen 2026-12-21: stream-core after N48/P36/V7, likely a big
-   kb/ci output) made the reader return LineError::TooLong as 'pi RPC stream error: a record is
-   larger than 4194304 bytes'; the reader died and the stream stayed in status working with no
-   live session, so the supervisor lost a finished turn and could not hand its result on until
-   a manual abort.
-  Shape: Lift or make the record cap configurable (or bound/truncate oversized pi events in
-   orch-backend-pi while keeping memory bounded so a huge tool output cannot wedge the wire);
-   when a backend stream error occurs, the supervisor must record the failure event and move
-   the stream out of working (crashed or idle) instead of leaving it stuck; tests cover an
-   oversized record/event and the stream-error status transition; README/CHANGELOG name the
-   behaviour.
-  Done: An oversized pi record/event no longer wedges a stream: it is delivered under a
-   raised/configurable cap or safely bounded/truncated with a logged notice; a reader failure
-   records Failed and moves the stream to crashed or idle; tests cover both paths.
-  `files: crates/orch-core/src/jsonl.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/runtime.rs`
 - `[ ]` **A5** The supervisor picks up config changes live without a restart: settings, new streams and models
   Why: orch.json is read only when orch serve starts: adding a stream (e.g. a temporary test
    stream), changing a model profile, chief instructions/rules or permission policy, or a
@@ -58,6 +41,24 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,app/src/main.rs,README.md`
 
 ## Done
+- `[x]` **X18** A pi RPC record over 4 MiB kills the stream and leaves it stuck working
+  Why: crates/orch-core/src/jsonl.rs caps a JSONL record at 4 MiB; pi sends a whole tool result
+   in one event, so a large output (seen 2026-12-21: stream-core after N48/P36/V7, likely a big
+   kb/ci output) made the reader return LineError::TooLong as 'pi RPC stream error: a record is
+   larger than 4194304 bytes'; the reader died and the stream stayed in status working with no
+   live session, so the supervisor lost a finished turn and could not hand its result on until
+   a manual abort.
+  Shape: Lift or make the record cap configurable (or bound/truncate oversized pi events in
+   orch-backend-pi while keeping memory bounded so a huge tool output cannot wedge the wire);
+   when a backend stream error occurs, the supervisor must record the failure event and move
+   the stream out of working (crashed or idle) instead of leaving it stuck; tests cover an
+   oversized record/event and the stream-error status transition; README/CHANGELOG name the
+   behaviour.
+  Done: An oversized pi record/event no longer wedges a stream: it is delivered under a
+   raised/configurable cap or safely bounded/truncated with a logged notice; a reader failure
+   records Failed and moves the stream to crashed or idle; tests cover both paths.
+  `files: crates/orch-core/src/jsonl.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/runtime.rs` — `e415bc9`
+
 - `[x]` **B14** Space toggles between the chief stream and the last stream viewed before it
   Why: Space currently only jumps to the chief stream, so returning to the stream the person
    was reading takes a walk through the list.
