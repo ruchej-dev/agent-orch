@@ -274,6 +274,10 @@ full body.
   appended to `serve.log` beside the socket) and waits for it; an existing supervisor is attached
   to and never owned or killed, so killing or restarting the TUI leaves the supervisor and its
   streams alive and the next TUI reconnects to them.
+- The footer under the panes shows only the keys for the focused pane and the active mode (and
+  fits the terminal width instead of clipping); connection and permission notices stay in the
+  banner above. Press `?` (or run `/help`) for a full-screen keyboard help overlay grouped by
+  pane and mode — `Esc`, `?` or `q` closes it, `j`/`k` and `PgUp`/`PgDn` scroll it.
 - `Tab` — cycle focus: streams / log / permissions; `h` / `l` move to the previous / next pane.
   The focused pane has a bright yellow bold border and a `* ` title marker (`* Streams`,
   `* Stream ... — transcript`, `* Permissions (N)`). On terminals narrower than 80 columns the
@@ -323,8 +327,8 @@ full body.
   command with a space, `Up`/`Down` choose, `Enter` runs it, `Esc` closes the menu before leaving
   the input (the draft stays for that stream). Built-in commands: `/model [provider/model]` (open the picker or switch the selected
   stream), `/thinking [level]` (open the level picker or set the selected stream's level),
-  `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/refresh`, `/help`, `/quit`; unknown `/text`
-  is sent to the agent as a prompt
+  `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/zoom`, `/refresh`, `/help` (opens the keyboard
+  help overlay), `/quit`; unknown `/text` is sent to the agent as a prompt
 - `x` — abort the selected stream's turn
 - `w` — wake/start the selected sleeping stream's agent process; `z` — stop an idle selected
   stream's process (the chief stream always runs and cannot be stopped; a busy stream must be

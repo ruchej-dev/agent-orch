@@ -7,6 +7,10 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- `orch tui` replaces the one-line shortcut wall with focus- and mode-aware key hints that fit
+  the footer without clipping, keeps the connection and permission banners separate, and adds a
+  full-screen grouped keyboard help overlay on `?` (closed with `Esc`, `?` or `q`) that the slash
+  menu exposes through `/help` alongside `/zoom` (B22).
 - `orch tui` switches to a single-pane layout on terminals narrower than 80 columns with `Tab`
   cycling streams, transcript and permissions, zooms the focused pane (such as the transcript) to
   the full body with `Z`, and grows the permissions inbox with open requests up to a cap with a

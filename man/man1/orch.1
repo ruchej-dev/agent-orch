@@ -532,6 +532,12 @@ An error from
 leaves the old level in place.
 .SH TUI KEYS
 .TP
+.B ?
+Open the full-screen keyboard help overlay, grouped by pane and input mode; Esc, ? or q closes
+it and j/k or PgUp/PgDn scroll it.  The footer under the panes shows only the keys for the
+focused pane and active mode, fitted to the terminal width without clipping, while connection and
+permission notices stay in the banner line above.
+.TP
 .B Tab / h / l
 Cycle focus between streams, log and permissions; h and l move to the previous or next pane.  On
 terminals narrower than 80 columns only the focused pane is drawn, and Tab reaches all three.
@@ -600,8 +606,9 @@ stream's draft.
 In the prompt input, a leading / opens a filtered command menu: Tab completes the selected
 command with a space, Up/Down choose, Enter runs it and Esc closes the menu before leaving the
 input.  Built-in commands are /model [provider/model], /thinking [level] (open the level picker
-or set the selected stream's level), /new, /abort, /wake, /sleep, /select, /refresh, /help and
-/quit; unknown /text is sent to the agent as a prompt.
+or set the selected stream's level), /new, /abort, /wake, /sleep, /select, /zoom, /refresh,
+/help (opens the keyboard help overlay) and /quit; unknown /text is sent to the agent as a
+prompt.
 .TP
 .B x
 Abort the selected stream's turn.

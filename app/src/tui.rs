@@ -94,9 +94,10 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "wake", args: "", description: "Start the selected sleeping stream's agent process" },
     SlashCommand { name: "sleep", args: "", description: "Stop the selected stream's agent process" },
     SlashCommand { name: "select", args: "", description: "Toggle terminal select/copy mode" },
+    SlashCommand { name: "zoom", args: "", description: "Toggle zooming the focused pane to the full body" },
     SlashCommand { name: "refresh", args: "", description: "Reload streams, permissions and the selected log" },
     SlashCommand { name: "supervisor", args: "", description: "Open the supervisor panel (start/reload/restart)" },
-    SlashCommand { name: "help", args: "", description: "Show console and input keys" },
+    SlashCommand { name: "help", args: "", description: "Open the full keyboard help overlay (?)" },
     SlashCommand { name: "quit", args: "", description: "Quit the console" },
 ];
 
@@ -342,14 +343,6 @@ impl Focus {
             Self::Streams => Self::Inbox,
             Self::Inbox => Self::Log,
             Self::Log => Self::Streams,
-        }
-    }
-
-    fn word(self) -> &'static str {
-        match self {
-            Self::Streams => "streams",
-            Self::Log => "log",
-            Self::Inbox => "permissions",
         }
     }
 }
@@ -879,6 +872,9 @@ pub struct TuiApp {
     supervisor_owned_pid: Option<u32>,
     supervisor_panel: bool,
     confirm_restart_supervisor: bool,
+    help_overlay: bool,
+    help_scroll: usize,
+    help_scroll_limit: Cell<usize>,
 }
 
 impl TuiApp {
@@ -932,6 +928,9 @@ impl TuiApp {
             supervisor_owned_pid: None,
             supervisor_panel: false,
             confirm_restart_supervisor: false,
+            help_overlay: false,
+            help_scroll: 0,
+            help_scroll_limit: Cell::new(0),
         }
     }
 
@@ -1525,6 +1524,9 @@ impl TuiApp {
 
     /// Handles one key press and returns the action the UI loop must execute, if any.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if self.help_overlay {
+            return self.handle_help_key(normalize_shortcut_key(key));
+        }
         if self.confirm_restart_supervisor {
             return self.handle_restart_confirm(normalize_shortcut_key(key));
         }
@@ -1538,6 +1540,39 @@ impl TuiApp {
             Mode::ThinkingPicker => self.handle_thinking_picker_key(normalize_shortcut_key(key)),
             Mode::Normal => self.handle_normal_key(normalize_shortcut_key(key)),
         }
+    }
+
+    fn handle_help_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let limit = self.help_scroll_limit.get();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Char('Q') => {
+                self.help_overlay = false;
+                self.help_scroll = 0;
+            }
+            KeyCode::PageDown => {
+                self.help_scroll = self.help_scroll.saturating_add(10).min(limit);
+            }
+            KeyCode::PageUp => {
+                self.help_scroll = self.help_scroll.saturating_sub(10);
+            }
+            KeyCode::Char('d') if ctrl => {
+                self.help_scroll = self.help_scroll.saturating_add(10).min(limit);
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.help_scroll = self.help_scroll.saturating_sub(10);
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.help_scroll = self.help_scroll.saturating_add(1).min(limit);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.help_scroll = self.help_scroll.saturating_sub(1);
+            }
+            KeyCode::Char('g') => self.help_scroll = 0,
+            KeyCode::Char('G') => self.help_scroll = limit,
+            _ => {}
+        }
+        None
     }
 
     fn handle_restart_confirm(&mut self, key: KeyEvent) -> Option<Action> {
@@ -1843,6 +1878,10 @@ impl TuiApp {
                     self.select_mode = !self.select_mode;
                     return None;
                 }
+                "zoom" => {
+                    self.zoom = !self.zoom;
+                    return None;
+                }
                 "refresh" => {
                     self.refresh_needed = true;
                     return None;
@@ -1852,10 +1891,8 @@ impl TuiApp {
                     return None;
                 }
                 "help" => {
-                    self.notice = Some(
-                        "/model [provider/model] · /thinking [level] · /new · /abort · /wake · /sleep · /select · /refresh · /supervisor · /help · /quit · !command runs in the stream workdir and stays out of the agent context"
-                            .to_owned(),
-                    );
+                    self.help_overlay = true;
+                    self.help_scroll = 0;
                     return None;
                 }
                 "quit" => return Some(Action::Quit),
@@ -2283,6 +2320,11 @@ impl TuiApp {
             }
         }
         match key.code {
+            KeyCode::Char('?') => {
+                self.help_overlay = true;
+                self.help_scroll = 0;
+                None
+            }
             KeyCode::Char('q') => Some(Action::Quit),
             KeyCode::Esc => {
                 self.last_error = None;
@@ -3154,6 +3196,9 @@ impl TuiApp {
         if self.confirm_restart_supervisor {
             self.render_restart_supervisor_popup(frame, area);
         }
+        if self.help_overlay {
+            self.render_help_overlay(frame, area);
+        }
     }
 
     fn render_banner(&self, frame: &mut Frame, area: Rect) {
@@ -3175,10 +3220,7 @@ impl TuiApp {
             let text = if full.chars().count() <= usize::from(area.width) { full } else { base };
             (text, Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD))
         } else {
-            (
-                format!("connected · {} · focus: {} (Tab switches) · q quit", self.header_summary(), self.focus.word()),
-                Style::default().fg(self.palette.green),
-            )
+            (format!("connected · {}", self.header_summary()), Style::default().fg(self.palette.green))
         };
         frame.render_widget(Paragraph::new(Line::from(text)).style(style), area);
     }
@@ -3514,15 +3556,28 @@ impl TuiApp {
                     .streams
                     .get(self.selected)
                     .is_some_and(|view| matches!(view.status, Status::Working | Status::WaitingForPermission));
-                let hint = if menu_rows > 0 {
-                    "Tab complete · Enter run · ↑/↓ choose · Esc close"
+                let segments: Vec<&str> = if menu_rows > 0 {
+                    vec!["Tab complete", "Enter run", "↑/↓ choose", "Esc close"]
                 } else if bash_mode {
-                    "terminal command · Enter runs it in the stream workdir · output stays local, never sent to the agent · Esc leaves draft"
+                    vec![
+                        "terminal command",
+                        "Enter runs it in the stream workdir",
+                        "output stays local, never sent to the agent",
+                        "Esc leaves draft",
+                    ]
                 } else if busy {
-                    "stream busy · Enter queues prompt · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steers now · Esc leaves draft"
+                    vec![
+                        "stream busy",
+                        "Enter queues prompt",
+                        "Shift+Enter/Ctrl+J newline",
+                        "↑/↓ history",
+                        "Ctrl+S steers now",
+                        "Esc leaves draft",
+                    ]
                 } else {
-                    "Enter send · Shift+Enter/Ctrl+J newline · ↑/↓ history · Ctrl+S steer · Esc leaves draft"
+                    vec!["Enter send", "Shift+Enter/Ctrl+J newline", "↑/↓ history", "Ctrl+S steer", "Esc leaves draft"]
                 };
+                let hint = fit_hints(&segments, usize::from(area.width));
                 let hint_style = if bash_mode || menu_rows > 0 {
                     Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD)
                 } else {
@@ -3542,7 +3597,10 @@ impl TuiApp {
                         Span::styled("_".to_owned(), Style::default().fg(self.palette.text)),
                     ]),
                     Line::styled(
-                        "Enter search transcript · Backspace edit · Ctrl+U clear · Esc cancel",
+                        fit_hints(
+                            &["Enter search transcript", "Backspace edit", "Ctrl+U clear", "Esc cancel"],
+                            usize::from(area.width),
+                        ),
                         Style::default().fg(self.palette.cyan),
                     ),
                     Line::styled("", Style::default()),
@@ -3551,7 +3609,17 @@ impl TuiApp {
             Mode::ModelPicker => {
                 vec![
                     Line::styled(
-                        "model picker: type to search · ↑/↓ choose · PgUp/PgDn scroll · Backspace edit · Enter switch · Esc cancel",
+                        fit_hints(
+                            &[
+                                "model picker: type to search",
+                                "↑/↓ choose",
+                                "PgUp/PgDn scroll",
+                                "Backspace edit",
+                                "Enter switch",
+                                "Esc cancel",
+                            ],
+                            usize::from(area.width),
+                        ),
                         Style::default().fg(self.palette.cyan),
                     ),
                     Line::styled("", Style::default()),
@@ -3560,18 +3628,74 @@ impl TuiApp {
             Mode::ThinkingPicker => {
                 vec![
                     Line::styled(
-                        "thinking level picker: type to search · ↑/↓ choose · PgUp/PgDn scroll · Backspace edit · Enter set · Esc cancel",
+                        fit_hints(
+                            &[
+                                "thinking level picker: type to search",
+                                "↑/↓ choose",
+                                "PgUp/PgDn scroll",
+                                "Backspace edit",
+                                "Enter set",
+                                "Esc cancel",
+                            ],
+                            usize::from(area.width),
+                        ),
                         Style::default().fg(self.palette.cyan),
                     ),
                     Line::styled("", Style::default()),
                 ]
             }
             Mode::Normal => {
-                let hint = if self.select_mode {
-                    "SELECT MODE: mouse released — drag log text to select, copy with your terminal shortcut · s return to mouse clicks"
+                let segments: Vec<&str> = if self.select_mode {
+                    vec![
+                        "SELECT MODE: mouse released — drag log text to select",
+                        "copy with your terminal shortcut",
+                        "s return to mouse clicks",
+                    ]
                 } else {
-                    "Tab/h/l focus · j/k move/scroll · gg/G top/tail · Enter collapse/expand · Ctrl+U/D page · J/K message · y/Y copy · / search · Ctrl+N/P next/prev · [ / ] attention · Space chief · i prompt · x abort · w wake · z sleep · m models · t thinking · n new session · a/f/d answer · 1..9 option · s select · Z zoom · r refresh · q quit"
+                    match self.focus {
+                        Focus::Streams => vec![
+                            "Tab/h/l focus",
+                            "j/k select",
+                            "? help",
+                            "Enter/i prompt",
+                            "Space chief",
+                            "[ ] attention",
+                            "m models",
+                            "t thinking",
+                            "n new",
+                            "w/z wake/sleep",
+                            "x abort",
+                            "s select",
+                            "Z zoom",
+                            "q quit",
+                        ],
+                        Focus::Log => vec![
+                            "Tab/h/l focus",
+                            "j/k scroll",
+                            "? help",
+                            "gg/G top/tail",
+                            "Enter collapse/expand",
+                            "J/K message",
+                            "y/Y copy",
+                            "/ search",
+                            "Ctrl+N/P next/prev",
+                            "Z zoom",
+                            "q quit",
+                        ],
+                        Focus::Inbox => vec![
+                            "Tab/h/l focus",
+                            "j/k select request",
+                            "? help",
+                            "PgUp/PgDn scroll",
+                            "a allow once",
+                            "f session",
+                            "d deny",
+                            "1..9 option",
+                            "q quit",
+                        ],
+                    }
                 };
+                let hint = fit_hints(&segments, usize::from(area.width));
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
                         let color = self.palette.status_color(view.status);
@@ -3705,6 +3829,106 @@ impl TuiApp {
         frame.render_widget(Paragraph::new(Text::from(visible_text)), text_area);
         let visible_options: Vec<Line> = option_lines.into_iter().take(usize::from(options_h)).collect();
         frame.render_widget(Paragraph::new(Text::from(visible_options)), options_area);
+    }
+
+    fn help_lines(&self) -> Vec<Line<'static>> {
+        let heading = |text: &str| {
+            Line::styled(text.to_owned(), Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD))
+        };
+        let entry = |keys: &str, description: &str| {
+            Line::from(vec![
+                Span::styled(
+                    format!("  {keys:<28}"),
+                    Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(description.to_owned(), Style::default().fg(self.palette.text)),
+            ])
+        };
+        vec![
+            heading("Global and panes"),
+            entry("Tab / h / l", "cycle focus: streams / transcript / permissions"),
+            entry("Z", "zoom the focused pane to the full body or restore the split"),
+            entry("? ", "open this help overlay (Esc, ? or q closes)"),
+            entry("r / p", "refresh the board / open the Supervisor panel"),
+            entry("q", "quit the console (Ctrl+C in normal mode too)"),
+            Line::raw(""),
+            heading("Streams pane"),
+            entry("j / k, gg / G, count", "select streams; Space toggles chief"),
+            entry("[ / ]", "jump to the previous / next stream needing attention"),
+            entry("i / Enter", "open the prompt input for the selected stream"),
+            entry("m / t", "model picker / thinking-level picker"),
+            entry("n / x", "new session (confirm) / abort the running turn"),
+            entry("w / z", "wake (start) / sleep (stop) a stream process"),
+            entry("s", "toggle terminal select/copy mode"),
+            Line::raw(""),
+            heading("Transcript pane"),
+            entry("j / k, Ctrl+U / D, PgUp / PgDn", "scroll; gg / G jump to the top / tail"),
+            entry("J / K", "move the highlighted message cursor"),
+            entry("Enter", "expand or collapse the long block at the cursor"),
+            entry("y / Y", "yank the message / last agent reply as plain text"),
+            entry("/ ; Ctrl+N / Ctrl+P", "search the transcript; next / previous match"),
+            entry("Space", "toggle between the chief and the last other stream"),
+            Line::raw(""),
+            heading("Permissions pane"),
+            entry("j / k", "select an open permission request"),
+            entry("a / f / d", "allow once / allow for session / deny"),
+            entry("1 .. 9", "choose a numbered offered option"),
+            entry("PgUp / PgDn", "scroll the permission question and detail"),
+            Line::raw(""),
+            heading("Prompt input mode (i)"),
+            entry("Enter", "send the prompt (or run the selected / command)"),
+            entry("Shift+Enter / Alt+Enter / Ctrl+J", "insert a new line"),
+            entry("Ctrl+S / Esc", "steer the running turn / leave the draft"),
+            entry("arrows, Home / End", "move the cursor (Ctrl+A/E/B/F work too)"),
+            entry("Backspace / Delete", "delete characters; Ctrl+W / Alt+D delete words"),
+            entry("Ctrl+U / Ctrl+K / Ctrl+Y", "delete to line start / end; yank"),
+            entry("Up / Down", "move lines and browse per-stream prompt history"),
+            entry("Ctrl+C / Ctrl+D", "clear then quit / exit an empty editor"),
+            entry("!command / !!command", "run a terminal command in the stream workdir"),
+            entry("/", "open the slash-command menu (Tab complete, Enter run)"),
+            Line::raw(""),
+            heading("Pickers (model and thinking level)"),
+            entry("type / Backspace / Ctrl+U", "filter the list / edit the query / clear it"),
+            entry("arrows, Ctrl+N / P, PgUp / PgDn", "move the selection; Home / End jump; Ctrl+D pages"),
+            entry("Enter / Esc", "choose the selected entry / cancel"),
+            Line::raw(""),
+            heading("Slash commands in the prompt input"),
+            entry("/model [provider/model]", "open the model picker or switch the stream model"),
+            entry("/thinking [level]", "open the thinking-level picker or set the level"),
+            entry("/zoom", "toggle zoom like Z"),
+            entry("/new, /abort, /wake, /sleep", "new session, abort turn, start or stop stream"),
+            entry("/select, /refresh, /supervisor", "select/copy mode, refresh, Supervisor panel"),
+            entry("/help, /quit", "open this help overlay or quit"),
+            entry("unknown /text", "sent to the agent as an ordinary prompt"),
+            Line::raw(""),
+            heading("Overlays and confirmations"),
+            entry("new session (n / /new)", "y or Enter confirms; any other key cancels"),
+            entry("Supervisor panel (p)", "r reloads config, R restarts after y/Enter; p or Esc closes"),
+            entry("restart confirmation", "y or Enter restarts; Esc cancels"),
+        ]
+    }
+
+    fn render_help_overlay(&self, frame: &mut Frame, area: Rect) {
+        frame.render_widget(Clear, area);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.palette.focus_border).add_modifier(Modifier::BOLD))
+            .title(Line::styled(
+                " Keyboard Help — Esc / ? / q closes · j/k scroll ",
+                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+            ));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let lines = self.help_lines();
+        let visible = usize::from(inner.height).max(1);
+        let max_scroll = lines.len().saturating_sub(visible);
+        self.help_scroll_limit.set(max_scroll);
+        let scroll = self.help_scroll.min(max_scroll);
+        let shown: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(visible).collect();
+        frame.render_widget(Paragraph::new(Text::from(shown)), inner);
     }
 
     fn render_new_session_popup(&self, frame: &mut Frame, area: Rect, key: &StreamKey) {
@@ -4249,6 +4473,30 @@ fn parse_slash_command(text: &str) -> Option<(&'static SlashCommand, &str)> {
         None => (without_slash, ""),
     };
     SLASH_COMMANDS.iter().find(|command| command.name == name).map(|command| (command, args))
+}
+
+/// Joins hint segments that fit the footer width without clipping; a too-long first segment is elided.
+fn fit_hints(segments: &[&str], width: usize) -> String {
+    let width = width.max(1);
+    let mut result = String::new();
+    for segment in segments {
+        let separator = if result.is_empty() { "" } else { " · " };
+        let extra = separator.chars().count().saturating_add(segment.chars().count());
+        if result.chars().count().saturating_add(extra) <= width {
+            result.push_str(separator);
+            result.push_str(segment);
+        } else if result.is_empty() {
+            let limit = width.saturating_sub(1).max(1);
+            result.extend(segment.chars().take(limit));
+            if segment.chars().count() > limit && width > 1 {
+                result.push('…');
+            }
+            break;
+        } else {
+            break;
+        }
+    }
+    result
 }
 
 fn picker_window(cursor: usize, total: usize, visible: usize) -> (usize, usize) {
@@ -6003,7 +6251,10 @@ mod tests {
         let _ = press(&mut app, KeyCode::Char('i'));
         app.input.insert_text("/help");
         assert!(press(&mut app, KeyCode::Enter).is_none());
-        assert!(app.notice.as_deref().is_some_and(|notice| notice.contains("/model")));
+        assert!(app.help_overlay, "/help opens the keyboard help overlay");
+        assert_eq!(app.mode, Mode::Normal, "/help leaves the input mode");
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(!app.help_overlay, "Esc closes the help overlay");
         let _ = press(&mut app, KeyCode::Char('i'));
         app.input.insert_text("/select");
         assert!(press(&mut app, KeyCode::Enter).is_none());
@@ -7452,6 +7703,95 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn focus_aware_footer_and_help_overlay_render_keys_without_clipping() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        app.streams = vec![tui_stream_view("dev")?];
+
+        let streams = snapshot(&app, 90, 24)?;
+        let streams_footer = streams.lines().find(|line| line.contains("Tab/h/l focus")).ok_or("streams footer")?;
+        assert!(
+            streams_footer.contains("j/k select") && streams_footer.contains("? help"),
+            "streams footer: {streams_footer}"
+        );
+        assert!(!streams_footer.contains("J/K message"), "streams footer does not list log-only keys");
+
+        let _ = press(&mut app, KeyCode::Tab);
+        let log = snapshot(&app, 90, 24)?;
+        let log_footer = log.lines().find(|line| line.contains("Tab/h/l focus")).ok_or("log footer")?;
+        assert!(log_footer.contains("j/k scroll") && log_footer.contains("J/K message"), "log footer: {log_footer}");
+        assert!(!log_footer.contains("j/k select"), "log footer changes with focus");
+
+        let _ = press(&mut app, KeyCode::Tab);
+        let inbox = snapshot(&app, 90, 24)?;
+        let inbox_footer = inbox.lines().find(|line| line.contains("Tab/h/l focus")).ok_or("inbox footer")?;
+        assert!(
+            inbox_footer.contains("j/k select request") && inbox_footer.contains("a allow once"),
+            "permissions footer: {inbox_footer}"
+        );
+
+        let narrow = snapshot(&app, 40, 20)?;
+        let narrow_footer = narrow.lines().find(|line| line.contains("Tab/h/l focus")).ok_or("narrow footer")?;
+        assert!(narrow_footer.contains("j/k select request"), "the first focused hints stay visible: {narrow_footer}");
+        let fitted = fit_hints(&["first", "second", "third"], 16);
+        assert!(fitted.chars().count() <= 16, "fit_hints never exceeds the footer width: {fitted}");
+        assert_eq!(fitted, "first · second");
+        let elided = fit_hints(&["a long first segment", "second"], 8);
+        assert!(elided.chars().count() <= 8 && elided.ends_with('…'), "a long first hint is elided: {elided}");
+
+        // Mode hints replace the normal footer and are fitted to the width too.
+        let _ = press(&mut app, KeyCode::Char('i'));
+        let input = snapshot(&app, 60, 20)?;
+        assert!(input.contains("Enter send") && input.contains("Shift+Enter/Ctrl+J newline"), "input footer: {input}");
+        let _ = press(&mut app, KeyCode::Esc);
+        let _ = press(&mut app, KeyCode::Char('/'));
+        let search = snapshot(&app, 60, 20)?;
+        assert!(search.contains("Enter search transcript"), "search footer: {search}");
+        let _ = press(&mut app, KeyCode::Esc);
+
+        // ? opens the full-screen grouped help overlay; Esc, ? and q close it.
+        let _ = press(&mut app, KeyCode::Char('?'));
+        assert!(app.help_overlay, "? opens the help overlay");
+        let help = snapshot(&app, 110, 60)?;
+        assert!(help.contains("Keyboard Help"), "help title is visible: {help}");
+        assert!(help.contains("Global and panes"), "global keys are grouped: {help}");
+        assert!(help.contains("Streams pane") && help.contains("Transcript pane"), "pane groups render: {help}");
+        assert!(help.contains("Prompt input mode") && help.contains("Pickers"), "mode groups render: {help}");
+        assert!(
+            help.contains("Slash commands") && help.contains("/zoom"),
+            "slash commands point at new actions: {help}"
+        );
+        assert!(help.contains("? help") || help.contains("?  "), "help names the overlay key: {help}");
+        assert!(!help.contains("* Streams"), "help covers the whole screen: {help}");
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(!app.help_overlay, "Esc closes help");
+
+        let _ = press(&mut app, KeyCode::Char('?'));
+        let _ = press(&mut app, KeyCode::Char('?'));
+        assert!(!app.help_overlay, "? closes help again");
+        let _ = press(&mut app, KeyCode::Char('?'));
+        let _ = press(&mut app, KeyCode::Char('q'));
+        assert!(!app.help_overlay, "q closes help without quitting");
+
+        // The slash menu exposes /help and the zoom command.
+        let _ = press(&mut app, KeyCode::Char('i'));
+        for ch in "/he".chars() {
+            let _ = press(&mut app, KeyCode::Char(ch));
+        }
+        let menu = snapshot(&app, 120, 24)?;
+        assert!(menu.contains("/help") && menu.contains("keyboard help overlay"), "slash menu lists help: {menu}");
+        let _ = press(&mut app, KeyCode::Esc);
+        let _ = press(&mut app, KeyCode::Esc);
+        app.input.clear();
+        let _ = press(&mut app, KeyCode::Char('i'));
+        for ch in "/zo".chars() {
+            let _ = press(&mut app, KeyCode::Char(ch));
+        }
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert!(app.zoom, "/zoom toggles zoom like Z");
+        Ok(())
+    }
+
     #[test]
     fn narrow_terminal_cycles_single_panes_and_zoom_expands_the_transcript() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = TuiApp::new();
