@@ -180,6 +180,21 @@ pub struct ResourceUsage {
     pub cpu_tenths: Option<u32>,
 }
 
+/// Maximum characters carried by one ephemeral reasoning event.
+pub const REASONING_EVENT_CHAR_LIMIT: usize = 4_096;
+/// Maximum characters kept in a stream's latest-reasoning buffer.
+pub const REASONING_BUFFER_CHAR_LIMIT: usize = 8_192;
+
+/// Keeps at most the last `max_chars` characters of `text` (the newest reasoning).
+pub fn tail_chars(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_owned();
+    }
+    let skip = count.saturating_sub(max_chars);
+    text.chars().skip(skip).collect()
+}
+
 /// The accumulated session metrics of one stream, as the console shows them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UsageSummary {
@@ -238,6 +253,8 @@ pub enum AgentEvent {
     Started { detail: String },
     /// The agent said something to the person or the conversation.
     Message { text: String },
+    /// A client (the person, the chief or the supervisor) sent the stream a prompt or steering message.
+    Prompt { sent_by: String, text: String },
     /// The agent called one tool.
     ToolCall { name: String, summary: String },
     /// A tool call finished.
@@ -248,6 +265,8 @@ pub enum AgentEvent {
     TurnEnded,
     /// The agent reported token/cache/cost usage for a response.
     Usage(AgentUsage),
+    /// The agent switched its thinking level, like pi emits on a model switch.
+    ThinkingLevelChanged { level: String },
     /// The agent read or attached an image at `path` (raw bytes stay in the backend).
     Image { path: String },
     /// The person ran a terminal command in the stream's work directory.
@@ -256,6 +275,8 @@ pub enum AgentEvent {
     CommandOutput { text: String },
     /// The person's terminal command finished.
     CommandFinished { exit_code: Option<i32>, cancelled: bool },
+    /// Ephemeral live reasoning text from the model; not kept in the durable log.
+    Reasoning { text: String },
     /// The agent reported a failure.
     Failed { message: String },
     /// The agent process exited.
@@ -308,6 +329,14 @@ mod tests {
         assert_eq!(summary.cache_hit_tenths, Some(0));
         assert_eq!(summary.context_tokens, 150);
         assert_eq!(summary.context_window, Some(1_000_000));
+    }
+
+    #[test]
+    fn tail_chars_keeps_the_newest_bounded_text() {
+        assert_eq!(tail_chars("abcdef", 4), "cdef");
+        assert_eq!(tail_chars("abc", 4), "abc");
+        assert_eq!(tail_chars("", 0), "");
+        assert_eq!(tail_chars("абвг", 2), "вг");
     }
 
     #[test]

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/orch-logo.svg" alt="Orch" width="520">
+</p>
+
 # Orch — an agent orchestrator
 
 A local console over several coding agents working in parallel, each in its own working directory
@@ -112,25 +116,35 @@ cd ~/orch-workspace && orch tui
 What you get: one board/TUI, one chief, one permission inbox and one journal for all projects;
 `!command` runs in the selected stream's own directory; workdirs are canonicalized by `init` and
 should be absolute (a relative `workdir` in a hand-written config resolves against the `serve`
-working directory, not the config directory). Give keys a project prefix (`proj-a-dev`) and set
-`label` in `orch.json` to a readable name.
+working directory, not the config directory). Give keys a project prefix (`proj-a-dev`), set
+`label` in `orch.json` to a readable name, and optionally set a non-empty `group` such as
+`"proj-a"` on each row to collect streams into collapsible named groups in the console.
 
 The alternative is **one supervisor per project** (each project has its own `.orch/orch.sock`,
 chief and journal): stronger isolation, but a TUI or chief sees only one supervisor at a time.
 
 Current limits to know:
 
+- pi sends a whole tool result in one RPC record: records up to 16 MiB are delivered, a larger
+  record is discarded with a `failed:` notice in the stream log while the reader continues, and a
+  fatal reader error ends the session and marks the stream crashed instead of leaving it working.
 - `orch init` discovers git worktrees of only one repository; for several projects enumerate
   `--workdir key=path` rows (a small shell script can collect `git worktree list` per repo).
-- There is no project tree/grouping beyond stream keys and labels, and no live add/remove stream
-  command: edit `orch.json` and restart `orch serve`.
-- Existing keys are restored from their snapshot in `.orch/streams/<key>.json`, which wins over a
-  changed `workdir`/`label`/`backend` row in `orch.json`; removing a row from the config does not
-  delete its snapshot. To change or remove such a stream, stop `serve`, delete
-  `.orch/streams/<key>.json` (keep `.orch/logs/<key>.jsonl` if you want the transcript), then
-  restart.
-- The chief runs in `.orch/chief`; reading other project directories may hit the pi permission
-  system and land in the shared inbox — approve it or configure its rules.
+- Streams are grouped only by their optional `group` field (plus keys and labels); the supervisor
+  picks up `orch.json` changes live: edit the file or run `orch reload` (the file is also polled).
+  New streams are added, removed streams are stopped and dropped from the board and their snapshot
+  is deleted, and changed models, labels, groups, workdirs, chief instructions/rules, permission
+  policy and `idle_sleep_seconds` apply without restarting the supervisor or interrupting unchanged
+  streams.
+  Changing a stream's workdir/backend or removing it is refused with a sentence while that stream
+  is working or waiting for permission; changing chief settings is refused while the chief is busy.
+- Existing keys are restored on `orch serve` from their snapshot in `.orch/streams/<key>.json`,
+  which wins over an edited `workdir`/`label`/`group`/`backend` row until the next live reload; a reload
+  updates the runtime and snapshot, and a removed row deletes its snapshot (the event log is kept).
+- The chief runs in `.orch/chief`; on a pi backend it gets broad built-in permissions for every
+  project (path/write/edit/bash and external directories allowed, with critical secrets and
+  destructive commands denied) and `chief.permission.allow`/`deny` overrides by path or command
+  pattern; the overrides reload live and deny wins.
 
 ## Run
 
@@ -153,14 +167,17 @@ The chief stream always runs. Every other stream starts **sleeping** (`status: s
 agent process is launched until the first prompt or terminal command, a manual wake, or a chief
 start command; sleeping streams render in a dim gray in the TUI. A sleeping stream's next prompt
 or command starts its process and resumes its saved session when the backend supports it; an
-idle non-chief stream stops its process after 30 minutes (configurable in
-`SupervisorConfig::stream_idle_sleep`) and falls back to sleeping with its resume token kept.
+idle non-chief stream stops its process after 30 minutes (configurable through
+`"idle_sleep_seconds"` in `orch.json`, or `SupervisorConfig::stream_idle_sleep`; `0` disables it)
+and falls back to sleeping with its resume token kept.
 
 Terminal 2 (from the same directory):
 
 ```sh
 orch status
 orch tui
+# after editing orch.json:
+orch reload
 ```
 
 Closing `orch tui` never stops agents; closing `orch serve` shuts the sessions down and a later
@@ -201,94 +218,214 @@ session. Sleeping rows are dim gray in the TUI and show no CPU/RAM sample.
 ## CLI
 
 ```sh
-orch status                              # stream cards: key, status, model, label, workdir
+orch status                              # stream cards: key, status, model, thinking level, label, workdir
 orch prompt <stream> <text>              # send a prompt and print its events until turn end
+orch steer <stream> <text>               # send a steering message to the running turn
+orch abort <stream>                      # abort the running turn
+orch reload                              # reload orch.json live in the running supervisor
 orch permissions                         # open permission requests across all streams
 orch answer <stream> <id> <choice>       # answer one request
 orch new-session <stream>                # start a fresh session (like pi /new): reset context/log/usage
 orch models <stream>                     # providers and models the backend reports
 orch model <stream> <model> [--provider <name>]  # switch a stream's model profile
+orch thinking <stream> <level>           # set a stream's thinking level (off/minimal/low/medium/high/xhigh/max)
 orch mcp [--socket <path>] [--actor <name>]      # MCP stdio server for the chief agent
-orch tui [--socket <path>]               # terminal console
+orch tui [--system-colors] [--notify] [--socket <path>]   # terminal console
 orch man [--print]                       # manual page via man -l, or raw roff with --print
 orch help
 ```
 
-Model switches are refused with the backend's reason and leave the old model in place.
+Model switches are refused with the backend's reason and leave the old model in place. Thinking
+level changes are sent to the stream's backend, which may clamp or refuse a level its model does
+not support; `set_thinking_level` errors are shown instead of silently changing the card. Orch does
+not edit pi settings, so a local model whose provider only exposes one level needs
+`modelThinkingLevels` in pi's settings if you want to pick among more.
 
 ## The console at a glance
 
 ```text
-┌─ connected · focus: streams (Tab switches) · q quit ───────────────────────────────────────┐
+┌─ connected · 2 working · 1 waiting · chief idle · focus: streams (Tab switches) · q quit ───┐
 │ * Streams──────────────────┐┌ Stream `stream/core` — transcript ──────────────────────────┐ │
 │ > dev (development) · idle ││ agent: Задача T22 выполнена и закрыта.                      │ │
 │   stream/agent · sleeping  ││ tool call bash: cargo test                                  │ │
 │   stream/catalog · sleeping││ tool result bash ok: 42 passed                               │ │
 │   ──────────────────────── ││ — turn ended —                                              │ │
-│   chief agent · working    ││ image: /tmp/shot.png                                        │ │
+│   🤖 chief · ⠋ working     ││ image: /tmp/shot.png                                        │ │
 └────────────────────────────┘└─────────────────────────────────────────────────────────────┘ │
 ┌ Permissions (0)────────────────────────────────────────────────────────────────────────────┐
 │ no open permission requests                                                                │
 └────────────────────────────────────────────────────────────────────────────┘
-Tab focus · j/k move/scroll · i prompt · x abort · w wake · z sleep · m models · n new session · …
-stream stream/core (stream/core) · working · model opencode-go-2/deepseek-v4.1-flash · /work/…
+Tab focus · j/k move/scroll · [ / ] stream attention · Space chief toggle · i prompt · x abort · w wake · z sleep · m models · t thinking · …
+stream stream/core (stream/core) · ⠋ working · model opencode-go-2/deepseek-v4.1-flash · thinking high · /work/…
 ↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto) · CPU 12.5% · RAM 128M
 ```
 
-Sleeping streams are dim gray; working is bright yellow, waiting for permission bright red,
-crashed bright magenta, resuming bright cyan and idle bright green. Long transcript lines wrap;
-the input box grows with multi-line prompts and the model picker has a search field.
+The chief stream shows a robot icon 🤖 to the left of its name in its row and at the left of its
+transcript title. Working streams animate a braille spinner (⠋⠙⠹…) before `working` like pi's
+working indicator, so you can see an agent is thinking; sleeping streams are dim gray, working is
+bright yellow, waiting for permission bright red, crashed bright magenta, resuming bright cyan and
+idle bright green. Long transcript lines wrap;
+the input box grows with multi-line prompts and the model and thinking-level pickers have a search
+field. The permissions inbox grows with the number of open requests up to a cap of eight content
+rows and ends with a `+N more` row when requests overflow; on terminals narrower than 80 columns
+the board becomes a single-pane layout reachable with `Tab`, and `o` zooms the focused pane to the
+full body.
 
 ## TUI keys
 
 - `orch tui` uses an explicit truecolor RGB palette by default; pass `--system-colors` to follow the
-  terminal theme's own ANSI colors instead.
-- `Tab` — cycle focus: streams / log / permissions; the focused pane has a bright yellow bold
-  border and a `* ` title marker (`* Streams`, `* Stream ... — transcript`, `* Permissions (N)`)
-- `j` / `k` — move in the focused list, or scroll the log
+  terminal theme's own ANSI colors instead. Pass `--notify` to ring the terminal bell when a stream
+  starts waiting for permission or crashes. If no supervisor answers on the socket, `orch tui`
+  launches `orch serve --socket <path>` as a detached background process (stdin closed, output
+  appended to `serve.log` beside the socket), waits for it and shows a banner notice with its pid
+  (`press p to open the Supervisor panel`); an existing supervisor is attached to and never owned
+  or killed, so killing or restarting the TUI leaves the supervisor and its streams alive and the
+  next TUI reconnects to them.
+- The footer under the panes shows only the keys for the focused pane and the active mode (and
+  fits the terminal width instead of clipping); connection and permission notices stay in the
+  banner above. Press `?` (or run `/help`) for a full-screen keyboard help overlay grouped by
+  pane and mode — `Esc`, `?` or `q` closes it, `j`/`k` and `PgUp`/`PgDn` scroll it.
+- `Tab` — cycle focus: streams / log / permissions; `h` / `l` move to the previous / next pane.
+  The focused pane has a bright yellow bold border and a `* ` title marker (`* Streams`,
+  `* Stream ... — transcript`, `* Permissions (N)`). On terminals narrower than 80 columns the
+  console switches to a single-pane layout that shows only the focused pane while `Tab` reaches
+  all three. `o` toggles zoom: the focused pane (for example the transcript) fills the whole body
+  and the other panes are hidden until `o` restores them (so zoom is not confused with `z` sleep).
+- `j` / `k` — move in the focused list, or scroll the log by a line; a count prefix repeats the
+  motion (`5j`, `3k`) while no permission request is waiting (digits answer options when one is
+  open). `gg` / `G` jump to the first/last stream, permission or transcript edge; `N G` jumps to
+  the N-th item or event. `Ctrl+U` / `Ctrl+D` move half a page. Named groups render as navigable
+  header rows in first-seen order (`▾ group (N)` / `▸ group (N)`) with aggregated permission,
+  waiting/crashed and unread badges; ungrouped streams stay plain rows and the chief stays pinned
+  at the bottom. Move onto a header and press `Enter` to collapse or expand its members; collapsing
+  hides them and keeps the highlight on the header while the transcript stays on the last selected
+  stream. `[` / `]` attention jumps expand a collapsed target group before selecting its member. In the transcript, `J` / `K` move
+  a highlighted message cursor between logged events and `G` returns to the tail; the transcript
+  only follows new events while at the bottom, keeps the scrolled rows anchored otherwise and
+  shows `↓ N new line(s) below` in the title. `Enter` on the cursor expands or collapses a long
+  tool result or command-output block
+- `/` in normal mode opens transcript search (outside the prompt input): type the query, `Enter`
+  finds the next matching message from the cursor and wraps around, `Ctrl+N` / `Ctrl+P` repeat
+  next / previous match, `Esc` cancels and a missing match is named
+- `y` — yank the message at the transcript cursor, and `Y` the selected stream's last agent
+  reply, as their original contiguous text (no transcript prefix or TUI wrapping, source newlines
+  kept) to the clipboard through OSC 52, falling back to a system clipboard helper (`wl-copy`,
+  `xclip`, `xsel`, `pbcopy`) when available; a notice names the copied stream and message. Text is
+  capped at 1,000,000 characters
+- `[` / `]` — jump to the previous / next stream that needs the owner (a waiting permission, a
+  crash or unread events), wrapping around the board and loading its transcript; Russian `х`/`ъ`
+  work too
+- `Space` — toggle between the chief stream and the last other stream selected before jumping
+  to the chief, loading the selected transcript
 - `i` or `Enter` — prompt input: the box wraps and grows with multi-line text and has a real
-  cursor. `Enter` sends, `Shift+Enter` / `Alt+Enter` / `Ctrl+J` (or a trailing `\` before `Enter`)
-  inserts a newline, `Ctrl+S` steers, `Esc` cancels. Edit with arrows/`Home`/`End` (or
+  cursor, and its prompt line names the target stream (`to dev`, or `to 🤖 chief` for the chief).
+  Each stream keeps its own draft, cursor and prompt history with a merged global history
+  fallback; switching streams restores that stream's draft and a reconnect keeps it too. `Enter`
+  sends, `Shift+Enter` / `Alt+Enter` / `Ctrl+J` (or a trailing `\` before `Enter`)
+  inserts a newline, `Ctrl+S` steers, `Esc` leaves the input and keeps the draft for that stream.
+  Edit with arrows/`Home`/`End` (or
   `Ctrl+A`/`Ctrl+E`/`Ctrl+B`/`Ctrl+F`), `Backspace`/`Delete`, `Ctrl+W` / `Alt+D` for words,
   `Ctrl+U`/`Ctrl+K` for lines and `Ctrl+Y` to yank; `Up`/`Down` move lines and browse prompt
   history, `Ctrl+C` clears then quits, `Ctrl+D` exits an empty editor. When the selected stream is
   busy, `Enter` queues the prompt until the turn ends and the banner says so; `Ctrl+S` delivers a
   message to the running turn and `x` aborts it
 - `!command` in the prompt input runs a terminal command in the selected stream's workdir
-  through its agent backend, streams the output into the transcript and adds it to the model
-  context for the next prompt like pi; `!!command` runs it without putting the output in the
-  model context. Leading `!` switches the input hint into bash mode
+  through its agent backend and streams the output into the transcript as a distinct block framed
+  by green rules, with the command's ANSI colors rendered in the terminal palette; the command and
+  its output are never sent to the agent's context (`!!command` is accepted as an alias). Leading
+  `!` switches the input hint into bash mode; the command is scoped to the input target stream and
+  follows that stream's draft
 - `/` in the prompt input opens the command menu: type to filter, `Tab` completes the selected
   command with a space, `Up`/`Down` choose, `Enter` runs it, `Esc` closes the menu before leaving
-  the input. Built-in commands: `/model [provider/model]` (open the picker or switch the selected
-  stream), `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/refresh`, `/help`, `/quit`; unknown
-  `/text` is sent to the agent as a prompt
+  the input (the draft stays for that stream). Built-in commands: `/model [provider/model]` (open the picker or switch the selected
+  stream), `/thinking [level]` (open the level picker or set the selected stream's level),
+  `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/zoom`, `/refresh`, `/reasoning` (opens the live
+  reasoning overlay), `/access` (shows/edits the chief's effective access policy and permission
+  rules), `/help` (opens the keyboard help overlay), `/quit`; unknown `/text` is sent to the agent
+  as a prompt
+- `v` — open a scrollable live reasoning overlay for the selected stream (`j`/`k`, `PgUp`/`PgDn`,
+  `g`/`G` scroll; `Esc`/`v`/`q` closes). While a stream is working its card shows a compact
+  `thinking: <last line>` indicator. The bounded latest-reasoning buffer comes from the backend's
+  thinking deltas and final thinking blocks, is never written to the journal or snapshots, is
+  marked finished at turn end and cleared by a new session
+- `/access` (and in the slash menu) opens the Chief access overlay: policy mode `ask` or `auto`
+  with a one-line consequence, the chief stream and config file path, guidance rules from
+  `chief.permission_rules`, and grouped path/command allow/deny rules with `[built-in]` or
+  `[orch.json]` source badges, marking any allow shadowed by a same-pattern deny. The backend's
+  built-in chief defaults are reported through the supervisor's `chief_access` query; `j`/`k`,
+  `PgUp`/`PgDn`, `g`/`G` scroll and `Esc`/`q` closes. In the overlay, `p` toggles `ask`/`auto`
+  after a confirmation that names the consequence, `a` adds and `x` removes an override rule
+  through a type (path/command) → action (allow/deny) → pattern wizard with glob syntax hints,
+  and `r` resets all `orch.json` overrides after confirmation. Edits are validated and saved
+  atomically to `orch.json`, applied live (the next chief launch gets the new policy/rules and
+  the server tool gets the new policy), journaled with the actor, and refused with a readable
+  sentence while the chief is busy; dirty and error state stay inline, a rejected pattern keeps
+  the draft, and `Esc` cancels a wizard or confirmation back to the overlay
 - `x` — abort the selected stream's turn
 - `w` — wake/start the selected sleeping stream's agent process; `z` — stop an idle selected
-  stream's process (the chief stream always runs and cannot be stopped; a busy stream must be
-  aborted first)
+  stream's process after a confirmation popup (`y`/`Enter` confirms, `Esc` cancels; the popup warns
+  about a busy stream, which the supervisor refuses to stop until you abort its turn; the chief
+  stream always runs and cannot be stopped)
 - `m` — open model picker with live search: type to filter `provider/model` by tokens,
-  `Backspace` edits the query and `Ctrl+U` clears it; `↑`/`↓`, `PgUp`/`PgDn` and
-  `Home`/`End` move over the filtered list (the title shows the query and cursor position),
-  `Enter` switches, `Esc` cancels
+  `Backspace` edits the query and `Ctrl+U` clears it; `↑`/`↓`/`Ctrl+N`/`Ctrl+P`, `PgUp`/`PgDn`,
+  `Ctrl+D` and `Home`/`End` move over the filtered list (the title shows the query and cursor
+  position), `Enter` switches, `Esc` cancels
+- `t` — open the thinking-level picker beside the model picker with the same search and
+  navigation keys; it lists `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (plus an
+  unknown current level if the backend reported one), marks the current level, and `Enter` sends
+  `set_thinking_level` for the stream
 - `n` — start a fresh session for the selected stream (asks `y`/`Enter` to confirm): resets its
   context, usage and transcript and archives the old log, like `orch new-session <stream>`
-- `a` / `f` / `d` — answer selected request allow-once / allow-for-stream / deny
-- `1`..`9` — answer with the numbered offered option
+- `a` / `f` / `d` — answer the selected permission request allow-once / allow-for-stream / deny;
+  these keys (and digits `1..9` for a numbered option) only act while the permissions pane has
+  focus, so they cannot fire while you read or type elsewhere
+- `1`..`9` — answer with the numbered offered option while permissions has focus
+- Deny (`d`, deny options) and remember-for-session choices (`f`, session/always/stream options)
+  ask for `y`/`Enter` confirmation first; `Esc` or any other key cancels and leaves the request
+  open
+- `PgUp` / `PgDn` — scroll the focused permission popup's question and detail text while a
+  request is waiting (the options stay pinned below); otherwise scroll the log
 - `s` — toggle select/copy mode: releases terminal mouse capture so dragging over the log selects
   text and your terminal's copy shortcut works; press `s` again to restore image-path clicks
+- `p` (or `/supervisor`) — open the Supervisor panel: connection state, socket path, owned PID or
+  `attached`, the tail of `serve.log`, and the actions `r` reload the config live, `R` restart the
+  supervisor (asks for `y`/`Enter` confirmation and warns that active turns are interrupted; the
+  old supervisor shuts down over the socket, a new detached one starts and the console reconnects),
+  and `p`/`Esc` close the panel
 - `r` — refresh, `q` — quit
-- Letter shortcuts (`j`/`k`, `i`, `m`, `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers and the
-  picker/confirmation keys) accept both Latin and Russian ЙЦУКЕН keys on the same physical keys;
-  the prompt editor still inserts Cyrillic text as typed
+- Letter shortcuts (`j`/`k`, `h`/`l`, `gg`/`G`, `J`/`K`, `y`/`Y`, `/`, `Ctrl+N`/`Ctrl+P`, `i`, `m`, `t`,
+  `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers and the picker/confirmation keys) accept
+  both Latin and Russian ЙЦУКЕН keys on the same physical keys; the prompt editor still inserts
+  Cyrillic text as typed
 
-The transcript wraps long agent messages, tool results and command output to the pane width, so
-nothing is cut off at the right edge; scrolling counts the wrapped rows.
+The transcript wraps long agent messages, tool results, prompts and command output to the pane
+width, so nothing is cut off at the right edge; scrolling counts the wrapped rows and clamps to the
+real overflow so short logs keep their bottom lines when the pane grows. When you scroll away from
+the bottom the visible rows stay anchored while new events arrive, and the transcript title shows
+`↓ N new line(s) below`; the bottom keeps following new events and `G` returns there.
+Long tool results and command-output blocks start collapsed as a summary row with their line
+count, and `Enter` on the selected message expands or collapses that block while keeping the
+message cursor, yank and image hitboxes aligned. Prompts and steering messages sent to a stream
+are logged with the stream and survive a restart; the person's own lines are labeled `you:`, while
+prompts from the chief or the supervisor carry that sender's name. Thinking-level changes reported
+by the backend or made from the console are logged in the transcript as
+`— thinking level: <level> —`.
 
-Stream cards on the left show key, label, status and last activity without repeating the
-provider/model; a horizontal divider separates the `chief` stream from the worker streams, and
-`started:` lines use their own blue color in the transcript; the selected stream's provider/model and workdir appear in the bottom info line,
-and the line below it shows its usage metrics like pi's footer:
+Stream groups on the left render navigable named headers in first-seen order with member counts
+and aggregated attention/unread badges; `Enter` on a header folds or unfolds its rows, and
+ungrouped streams and the pinned chief remain distinct. Stream cards show key, label, status, a
+compact `thinking: <last line>` indicator while
+working when the backend streams reasoning, thinking level (when the backend reports one),
+unread and attention badges and last activity without repeating the provider/model: a stream waiting
+for permission or crashed shows `! N perm` or `! crashed`, and events that arrived on another stream
+since it was last viewed show `● N`. The header summarizes the board (`2 working · 1 waiting ·
+chief idle`, adding crashed and unread counts when present); the `chief` stream row is pinned at the bottom
+of the pane under a horizontal divider, while the other streams form a scrolling list above it
+that keeps the selected card in view (and `Space` toggles between the chief and the last other
+stream selected before it), and `started:` lines use
+their own blue color in the transcript; the selected stream's provider/model, thinking level and
+workdir appear in the bottom info line, and the line below it shows its usage metrics like pi's
+footer:
 `↑268k ↓305k R71M CH100.0% $0.435 55.9%/1.0M (auto)` (input tokens, output tokens, cache read,
 cache write `W`, latest cache-hit rate, cost, context used/window and auto-compaction); when the
 backend reports its agent process id (pi does), the metrics line also shows the sampled process
@@ -298,14 +435,20 @@ available). `orch status` appends the same `CPU … RAM …` figures.
 Statuses and cards use explicit truecolor RGB colors (working bright yellow, waiting bright red,
 idle/finished bright green, crashed bright magenta, resuming bright cyan, sleeping dim gray) so the palette stays
 vivid regardless of the terminal's ANSI color0-15 theme. Transcript prefixes each have their own
-bright color — `agent:` green, `tool call <name>:` cyan, `tool result <name> ok:` gold, `tool result
+bright color — `agent:` green, `you:` cyan, `tool call <name>:` cyan, `tool result <name> ok:` gold, `tool result
 <name> error:` red, `permission <id>:` orange, `failed:` red, `exited` magenta, `started:` dim —
 with the rest of the line in light text; the permission inbox and model picker are color-coded
-too. When a permission request is
-waiting, a centered `Permission Required` popup shows the stream, request id, full question and
-multiline detail, the numbered options (`[1] ...`, `[2] ...`) and the answer keys (`a` allow once,
-`f` for the session, `d` deny, `1..9` any offered option); the top banner also turns yellow with
-the key hint. When an agent reads an image, the transcript shows a highlighted `image: <absolute path>` line
+too. Open permission requests do not steal the screen: while permissions is not focused they stay
+visible as `! N perm` badges in the header, yellow banner and stream cards, and the banner says
+to press `Tab` to review them. When the permissions pane has focus, a centered
+`Permission Required` popup shows the stream and request id in its title and splits into two
+parts: a scrollable text pane with the wrapped question and multiline detail (`PgUp`/`PgDn` scroll
+it) and a fixed bottom pane with the numbered options (`[1] ...`, `[2] ...`) and the answer keys
+(`a` allow once, `f` for the session, `d` deny, `1..9` any offered option); options never scroll
+out of view when the detail is long. Deny and remember-for-session answers open a
+`Confirm permission answer` popup and require `y`/`Enter`; after an answer the transcript logs
+`owner: permission <id> answered: <choice>` (or `chief (auto): ...`) and the inbox shows the last
+answer and its actor. When an agent reads an image, the transcript shows a highlighted `image: <absolute path>` line
 (the raw image bytes stay out of the log); clicking that path opens it with `xdg-open` (or `open`
 on macOS). A red banner says `supervisor unavailable — reconnecting…` while `orch serve` is
 absent and disappears when the console reconnects and reloads the board.
@@ -328,14 +471,35 @@ A `chief` object may name the default `chief` stream even when `streams` has no 
 (`orch serve` creates `.orch/chief` for it automatically); any other missing chief stream key is
 refused. `permission_policy` is `ask` by default (the chief may not answer permissions itself and must
 `notify_owner`) or `auto` (the chief answers following its generic safety rules plus
-`permission_rules`). `instructions` is project-specific text added to the chief's system prompt;
+`permission_rules`). `orch tui`'s `/access` overlay shows the active policy, guidance rules,
+effective path/command rules with `[built-in]`/`[orch.json]` sources, shadowed allows and the
+config file path, and can edit the policy and overrides (saved atomically to `orch.json`, applied
+live and journaled under the actor; refused while the chief is busy). `instructions` is
+project-specific text added to the chief's system prompt;
 the generic role/tool description is injected automatically through the backend's
 `--append-system-prompt`. On a `pi` backend the supervisor writes/updates the `orch` entry in
 `~/.pi/agent/mcp.json` when launching the chief stream, preserving other servers; ordinary streams
 get `--exclude-tools mcp__orch__*`. It also writes/updates the chief workdir's pi permission config
-(`<workdir>/.pi/extensions/pi-permission-system/config.json`) allowing the `orch` MCP server and
-launches the chief with `--approve`, so the chief's own tool calls do not ask the owner once per
-tool; other permission rules and fields are preserved, and ordinary streams are untouched.
+(`<workdir>/.pi/extensions/pi-permission-system/config.json`) and launches the chief with
+`--approve`: the chief gets broad built-in permissions for every project (path/write/edit/bash and
+external directories allowed) while critical paths and commands stay denied (`~/.ssh`, `.env`,
+keys, credentials, `sudo`, `rm -rf /` or `~`, `git push --force`, `git reset --hard`), and the
+`orch` MCP server is allowed. Other permission rules and fields are preserved, and ordinary
+streams are untouched.
+
+Project overrides can extend those defaults under `chief.permission` (deny wins on a collision):
+
+```json
+"chief": {
+  "permission": {
+    "allow": { "paths": ["/var/tmp/*"], "commands": ["cargo *"] },
+    "deny": { "paths": ["**/custom-secret/**"], "commands": ["curl *"] }
+  }
+}
+```
+
+`paths` apply to file reads, writes, edits and external-directory access; `commands` are bash
+patterns. The overrides are carried by the backend launch and apply live on reload.
 
 ### Permissions and chief wake flow
 

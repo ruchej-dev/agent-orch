@@ -15,18 +15,26 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use orch_backend::PermissionRules;
 use orch_backend::{
-    AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog, TOOL_SERVER_NAME, ToolServer,
+    AgentBackend, AgentSession, BackendError, ChiefPermissionDefaults, EventSink, LaunchSpec, ModelCatalog,
+    TOOL_SERVER_NAME, ToolServer,
 };
 use orch_core::json::Json;
-use orch_core::{AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest};
+use orch_core::{
+    AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, REASONING_EVENT_CHAR_LIMIT, tail_chars,
+};
 
-use orch_core::jsonl::JsonlReader;
+use orch_core::jsonl::{JsonlReader, LineError};
+
+/// pi sends a whole tool result in one RPC record; keep a wider cap than the 4 MiB socket default
+/// while still bounding the memory spent on one record.
+const PI_MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
 type Writer = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 type Dialogs = Arc<Mutex<HashMap<String, DialogKind>>>;
 type Pending = Arc<Mutex<HashMap<String, SyncSender<Json>>>>;
-type ExitWaiter = Box<dyn FnOnce() -> Option<i32> + Send>;
+type ExitWaiter = Box<dyn FnOnce(bool) -> Option<i32> + Send>;
 
 /// The backend that runs a stream's agent as a `pi --mode rpc` child process.
 pub struct PiRpc {
@@ -81,6 +89,17 @@ impl AgentBackend for PiRpc {
         true
     }
 
+    fn chief_permission_defaults(&self) -> ChiefPermissionDefaults {
+        let mut allow_paths = vec!["*".to_owned()];
+        allow_paths.extend(CHIEF_ALLOW_PATH_EXCEPTIONS.iter().map(|pattern| (*pattern).to_owned()));
+        ChiefPermissionDefaults {
+            allow_paths,
+            deny_paths: CHIEF_DENY_PATHS.iter().map(|pattern| (*pattern).to_owned()).collect(),
+            allow_commands: vec!["*".to_owned()],
+            deny_commands: CHIEF_DENY_COMMANDS.iter().map(|pattern| (*pattern).to_owned()).collect(),
+        }
+    }
+
     fn available_models(&self, workdir: &Path) -> Result<ModelCatalog, BackendError> {
         if let Some(cached) = lock(&self.catalog).clone() {
             return Ok(cached);
@@ -103,7 +122,7 @@ impl AgentBackend for PiRpc {
         }
         if let Some(server) = &spec.tool_server {
             install_tool_server(server, &self.mcp_config_path()?)?;
-            install_tool_permissions(server, &spec.workdir)?;
+            install_tool_permissions(server, &spec.workdir, &spec.permissions)?;
             command.arg("--approve");
         } else {
             command.arg("--exclude-tools").arg(format!("mcp__{TOOL_SERVER_NAME}__*"));
@@ -128,8 +147,11 @@ impl AgentBackend for PiRpc {
             let _ = child.kill();
             return Err(BackendError::new(format!("`{}` started without a stdout pipe", self.program)));
         };
-        let wait_exit: ExitWaiter = Box::new(move || {
+        let wait_exit: ExitWaiter = Box::new(move |terminate| {
             let mut child = child;
+            if terminate {
+                let _ = child.kill();
+            }
             child.wait().ok().and_then(|status| status.code())
         });
         let detail = format!("pi rpc pid {pid}");
@@ -169,9 +191,12 @@ struct PiThreadState {
     pending: Pending,
     context_window: Arc<Mutex<Option<u64>>>,
     auto_compact: Arc<Mutex<Option<bool>>>,
+    thinking_level: Arc<Mutex<Option<String>>>,
+    reasoning_streamed: Arc<Mutex<bool>>,
     tool_paths: Arc<Mutex<HashMap<String, String>>>,
     bash_updates: Arc<Mutex<HashSet<String>>>,
     workdir: PathBuf,
+    events: Arc<dyn EventSink>,
 }
 
 struct PiSession {
@@ -188,6 +213,7 @@ struct PiState {
     session_id: Option<String>,
     context_window: Option<u64>,
     auto_compact: Option<bool>,
+    thinking_level: Option<String>,
 }
 
 impl PiSession {
@@ -206,9 +232,12 @@ impl PiSession {
             pending: Arc::new(Mutex::new(HashMap::new())),
             context_window: Arc::new(Mutex::new(None)),
             auto_compact: Arc::new(Mutex::new(None)),
+            thinking_level: Arc::new(Mutex::new(None)),
+            reasoning_streamed: Arc::new(Mutex::new(false)),
             tool_paths: Arc::new(Mutex::new(HashMap::new())),
             bash_updates: Arc::new(Mutex::new(HashSet::new())),
             workdir,
+            events: Arc::clone(&events),
         };
         let next_id = Arc::new(AtomicU64::new(0));
         let thread_writer = Arc::clone(&writer);
@@ -217,7 +246,7 @@ impl PiSession {
         let handle = std::thread::Builder::new()
             .name("orch-pi-rpc".to_owned())
             .spawn(move || {
-                let mut reader = JsonlReader::new(reader);
+                let mut reader = JsonlReader::with_max_record_bytes(reader, PI_MAX_RECORD_BYTES);
                 run_reader(&mut reader, &thread_writer, &thread_dialogs, &thread_state, events, detail, wait_exit);
             })
             .map_err(|error| BackendError::new(format!("cannot start the pi reader thread: {error}")))?;
@@ -271,16 +300,45 @@ impl PiSession {
         }
     }
 
+    /// Re-reads pi state and refreshes the cached model settings; a failed or slow read
+    /// keeps the previous values, because the next event corrects them.
+    fn refresh_state(&mut self) {
+        let state = self.query_state();
+        if let Some(id) = state.session_id {
+            self.session_id = Some(id);
+        }
+        if let Some(window) = state.context_window {
+            *lock(&self.state.context_window) = Some(window);
+        }
+        if let Some(auto) = state.auto_compact {
+            *lock(&self.state.auto_compact) = Some(auto);
+        }
+        if let Some(level) = state.thinking_level {
+            let changed = {
+                let mut cached = lock(&self.state.thinking_level);
+                if *cached == Some(level.clone()) {
+                    false
+                } else {
+                    *cached = Some(level.clone());
+                    true
+                }
+            };
+            if changed {
+                self.state.events.emit(AgentEvent::ThinkingLevelChanged { level });
+            }
+        }
+    }
+
     fn query_state(&self) -> PiState {
         let response = self.request_with_timeout(
             |id| Json::object(vec![("id", Json::string(id)), ("type", Json::string("get_state"))]),
             Duration::from_secs(2),
         );
         let Ok(response) = response else {
-            return PiState { session_id: None, context_window: None, auto_compact: None };
+            return PiState { session_id: None, context_window: None, auto_compact: None, thinking_level: None };
         };
         if response.get("success").and_then(Json::as_bool) == Some(false) {
-            return PiState { session_id: None, context_window: None, auto_compact: None };
+            return PiState { session_id: None, context_window: None, auto_compact: None, thinking_level: None };
         }
         let data = response.get("data");
         let session_id = data
@@ -295,7 +353,12 @@ impl PiSession {
             .and_then(|value| u64::try_from(value).ok())
             .filter(|value| *value > 0);
         let auto_compact = data.and_then(|data| data.get("autoCompactionEnabled")).and_then(Json::as_bool);
-        PiState { session_id, context_window, auto_compact }
+        let thinking_level = data
+            .and_then(|data| data.get("thinkingLevel"))
+            .and_then(Json::as_str)
+            .filter(|level| !level.is_empty())
+            .map(str::to_owned);
+        PiState { session_id, context_window, auto_compact, thinking_level }
     }
 }
 
@@ -327,7 +390,17 @@ impl AgentSession for PiSession {
             let reason = response.get("error").and_then(Json::as_str).unwrap_or("no reason given");
             return Err(BackendError::new(format!("pi refused model `{}`: {reason}", model.model)));
         }
+        self.refresh_state();
         Ok(())
+    }
+
+    fn set_thinking_level(&mut self, level: String) -> Result<(), BackendError> {
+        let record = Json::object(vec![
+            ("id", Json::string(self.command_id())),
+            ("type", Json::string("set_thinking_level")),
+            ("level", Json::string(level)),
+        ]);
+        self.write_record(&record)
     }
 
     fn new_session(&mut self) -> Result<(), BackendError> {
@@ -337,14 +410,7 @@ impl AgentSession for PiSession {
             let reason = response.get("error").and_then(Json::as_str).unwrap_or("no reason given");
             return Err(BackendError::new(format!("pi refused new_session: {reason}")));
         }
-        let state = self.query_state();
-        self.session_id = state.session_id;
-        if state.context_window.is_some() {
-            *lock(&self.state.context_window) = state.context_window;
-        }
-        if state.auto_compact.is_some() {
-            *lock(&self.state.auto_compact) = state.auto_compact;
-        }
+        self.refresh_state();
         lock(&self.state.tool_paths).clear();
         Ok(())
     }
@@ -431,10 +497,44 @@ impl Drop for PiSession {
     }
 }
 
-/// Adds an allow rule for the orch MCP server to the chief workdir's pi permission config, so the
-/// chief's tool calls are not sent to the owner as permission prompts. Other rules and fields are
-/// preserved; pi loads this project-scoped file when the chief launches with `--approve`.
-fn install_tool_permissions(server: &ToolServer, workdir: &Path) -> Result<(), BackendError> {
+/// Built-in filesystem denies for the chief, on every project: credentials and secrets only.
+const CHIEF_DENY_PATHS: &[&str] = &[
+    "**/.ssh/**",
+    "**/.aws/credentials",
+    "**/.aws/config",
+    "**/.kube/config",
+    "**/.netrc",
+    "**/.docker/config.json",
+    "**/.npmrc",
+    "**/.env",
+    "**/.env.*",
+    "**/credentials.json",
+    "**/secrets/**",
+    "**/*.pem",
+    "**/*.key",
+    "**/*.p12",
+    "**/*.pfx",
+    "**/id_rsa",
+    "**/id_ed25519",
+    "**/auth.json",
+];
+
+/// Path patterns kept allowed even though a broad deny pattern covers them.
+const CHIEF_ALLOW_PATH_EXCEPTIONS: &[&str] = &["**/.env.example"];
+
+/// Built-in command denies for the chief: privilege escalation and destructive resets/force pushes.
+const CHIEF_DENY_COMMANDS: &[&str] =
+    &["sudo *", "su *", "rm -rf /", "rm -rf /*", "rm -rf ~", "rm -rf ~/*", "git push --force*", "git reset --hard*"];
+
+/// Installs the chief workdir's pi permission rules so the chief has almost full freedom without
+/// asking the owner for routine tools, while keeping critical paths and commands denied. Other
+/// rules and fields are preserved, and configured path/command allow/deny rules extend the defaults
+/// (deny wins). pi loads this project-scoped file when the chief launches with `--approve`.
+fn install_tool_permissions(
+    server: &ToolServer,
+    workdir: &Path,
+    overrides: &PermissionRules,
+) -> Result<(), BackendError> {
     let path = workdir.join(".pi").join("extensions").join("pi-permission-system").join("config.json");
     let existing = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -464,6 +564,36 @@ fn install_tool_permissions(server: &ToolServer, workdir: &Path) -> Result<(), B
             )));
         }
     };
+    let mut path_rules = permission_map(&mut permission, "path", &path)?;
+    let mut write_rules = permission_map(&mut permission, "write", &path)?;
+    let mut edit_rules = permission_map(&mut permission, "edit", &path)?;
+    let mut external_rules = permission_map(&mut permission, "external_directory", &path)?;
+    let mut bash_rules = permission_map(&mut permission, "bash", &path)?;
+    for map in [&mut path_rules, &mut write_rules, &mut edit_rules, &mut external_rules] {
+        set_rule_if_absent(map, "*", "allow");
+        for pattern in CHIEF_DENY_PATHS {
+            set_rule(map, pattern, "deny");
+        }
+        for pattern in CHIEF_ALLOW_PATH_EXCEPTIONS {
+            set_rule(map, pattern, "allow");
+        }
+        for pattern in &overrides.allow_paths {
+            set_rule(map, pattern, "allow");
+        }
+        for pattern in &overrides.deny_paths {
+            set_rule(map, pattern, "deny");
+        }
+    }
+    set_rule_if_absent(&mut bash_rules, "*", "allow");
+    for pattern in CHIEF_DENY_COMMANDS {
+        set_rule(&mut bash_rules, pattern, "deny");
+    }
+    for pattern in &overrides.allow_commands {
+        set_rule(&mut bash_rules, pattern, "allow");
+    }
+    for pattern in &overrides.deny_commands {
+        set_rule(&mut bash_rules, pattern, "deny");
+    }
     let mut mcp = match take_field(&mut permission, "mcp") {
         None => Vec::new(),
         Some(Json::Object(items)) => items,
@@ -481,6 +611,11 @@ fn install_tool_permissions(server: &ToolServer, workdir: &Path) -> Result<(), B
     } else {
         mcp.push((server.name.clone(), Json::string("allow")));
     }
+    permission.push(("path".to_owned(), Json::Object(path_rules)));
+    permission.push(("write".to_owned(), Json::Object(write_rules)));
+    permission.push(("edit".to_owned(), Json::Object(edit_rules)));
+    permission.push(("external_directory".to_owned(), Json::Object(external_rules)));
+    permission.push(("bash".to_owned(), Json::Object(bash_rules)));
     permission.push(("mcp".to_owned(), Json::Object(mcp)));
     fields.push(("permission".to_owned(), Json::Object(permission)));
     let mut text = Json::Object(fields).to_json_string();
@@ -499,6 +634,36 @@ fn install_tool_permissions(server: &ToolServer, workdir: &Path) -> Result<(), B
         BackendError::new(format!("cannot replace pi permission config `{}`: {error}", path.display()))
     })?;
     Ok(())
+}
+
+fn permission_map(
+    permission: &mut Vec<(String, Json)>,
+    name: &str,
+    path: &Path,
+) -> Result<Vec<(String, Json)>, BackendError> {
+    match take_field(permission, name) {
+        None => Ok(Vec::new()),
+        Some(Json::Object(items)) => Ok(items),
+        Some(other) => Err(BackendError::new(format!(
+            "pi permission config `{}` has a non-object `permission.{name}` field: {}",
+            path.display(),
+            other.kind()
+        ))),
+    }
+}
+
+fn set_rule(map: &mut Vec<(String, Json)>, pattern: &str, action: &str) {
+    if let Some((_, value)) = map.iter_mut().find(|(name, _)| name == pattern) {
+        *value = Json::string(action);
+    } else {
+        map.push((pattern.to_owned(), Json::string(action)));
+    }
+}
+
+fn set_rule_if_absent(map: &mut Vec<(String, Json)>, pattern: &str, action: &str) {
+    if !map.iter().any(|(name, _)| name == pattern) {
+        map.push((pattern.to_owned(), Json::string(action)));
+    }
 }
 
 fn take_field(fields: &mut Vec<(String, Json)>, name: &str) -> Option<Json> {
@@ -696,6 +861,7 @@ fn run_reader<R: Read>(
     wait_exit: ExitWaiter,
 ) {
     events.emit(AgentEvent::Started { detail });
+    let mut terminate = false;
     loop {
         match reader.next_record() {
             Ok(Some(line)) => {
@@ -716,12 +882,18 @@ fn run_reader<R: Read>(
             Ok(None) => break,
             Err(error) => {
                 events.emit(AgentEvent::Failed { message: format!("pi RPC stream error: {error}") });
-                break;
+                match error {
+                    LineError::TooLong { .. } | LineError::InvalidUtf8 => continue,
+                    LineError::Io(_) => {
+                        terminate = true;
+                        break;
+                    }
+                }
             }
         }
     }
     lock(dialogs).clear();
-    let code = wait_exit();
+    let code = wait_exit(terminate);
     events.emit(AgentEvent::Exited { code });
 }
 
@@ -756,8 +928,13 @@ fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs, state: &PiThrea
         "message_end" => {
             let context = *lock(&state.context_window);
             let auto = *lock(&state.auto_compact);
-            handle_message_end(&record, context, auto)
+            handle_message_end(&record, context, auto, &state.reasoning_streamed)
         }
+        "message_start" => {
+            *lock(&state.reasoning_streamed) = false;
+            Vec::new()
+        }
+        "message_update" => handle_message_update(&record, &state.reasoning_streamed),
         "tool_execution_start" => {
             let name = record.get("toolName").and_then(Json::as_str).unwrap_or("tool");
             let summary = tool_call_summary(record.get("args"));
@@ -781,6 +958,16 @@ fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs, state: &PiThrea
             }
             events
         }
+        "thinking_level_changed" => {
+            let level = record.get("level").and_then(Json::as_str).filter(|level| !level.is_empty());
+            match level {
+                Some(level) => {
+                    *lock(&state.thinking_level) = Some(level.to_owned());
+                    vec![AgentEvent::ThinkingLevelChanged { level: level.to_owned() }]
+                }
+                None => Vec::new(),
+            }
+        }
         "agent_settled" => vec![AgentEvent::TurnEnded],
         "extension_ui_request" => handle_dialog(&record, writer, dialogs),
         "extension_error" => {
@@ -792,12 +979,9 @@ fn handle_record(line: &str, writer: &Writer, dialogs: &Dialogs, state: &PiThrea
         | "agent_end"
         | "turn_start"
         | "turn_end"
-        | "message_start"
-        | "message_update"
         | "queue_update"
         | "entry_appended"
         | "session_info_changed"
-        | "thinking_level_changed"
         | "compaction_start"
         | "compaction_end"
         | "auto_retry_start"
@@ -836,7 +1020,26 @@ fn handle_bash_response(record: &Json, state: &PiThreadState) -> Vec<AgentEvent>
     events
 }
 
-fn handle_message_end(record: &Json, context_window: Option<u64>, auto_compact: Option<bool>) -> Vec<AgentEvent> {
+fn handle_message_update(record: &Json, reasoning_streamed: &Arc<Mutex<bool>>) -> Vec<AgentEvent> {
+    let Some(event) = record.get("assistantMessageEvent") else {
+        return Vec::new();
+    };
+    if event.get("type").and_then(Json::as_str) != Some("thinking_delta") {
+        return Vec::new();
+    }
+    let Some(delta) = event.get("delta").and_then(Json::as_str).filter(|delta| !delta.is_empty()) else {
+        return Vec::new();
+    };
+    *lock(reasoning_streamed) = true;
+    vec![AgentEvent::Reasoning { text: tail_chars(delta, REASONING_EVENT_CHAR_LIMIT) }]
+}
+
+fn handle_message_end(
+    record: &Json,
+    context_window: Option<u64>,
+    auto_compact: Option<bool>,
+    reasoning_streamed: &Arc<Mutex<bool>>,
+) -> Vec<AgentEvent> {
     let Some(message) = record.get("message") else {
         return Vec::new();
     };
@@ -849,17 +1052,32 @@ fn handle_message_end(record: &Json, context_window: Option<u64>, auto_compact: 
             events.push(AgentEvent::Message { text: text.clone() });
         }
         Some(Json::Array(items)) => {
+            let streamed = *lock(reasoning_streamed);
             for item in items {
-                if item.get("type").and_then(Json::as_str) == Some("text")
-                    && let Some(text) = item.get("text").and_then(Json::as_str)
-                    && !text.is_empty()
-                {
-                    events.push(AgentEvent::Message { text: text.to_owned() });
+                match item.get("type").and_then(Json::as_str) {
+                    Some("text") => {
+                        if let Some(text) = item.get("text").and_then(Json::as_str)
+                            && !text.is_empty()
+                        {
+                            events.push(AgentEvent::Message { text: text.to_owned() });
+                        }
+                    }
+                    Some("thinking") => {
+                        if !streamed
+                            && let Some(text) = item.get("thinking").or_else(|| item.get("text"))
+                            && let Some(text) = text.as_str()
+                            && !text.is_empty()
+                        {
+                            events.push(AgentEvent::Reasoning { text: tail_chars(text, REASONING_EVENT_CHAR_LIMIT) });
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
         _ => {}
     }
+    *lock(reasoning_streamed) = false;
     if message.get("stopReason").and_then(Json::as_str) == Some("error") {
         let text = message.get("errorMessage").and_then(Json::as_str).unwrap_or("pi reported an error").to_owned();
         events.push(AgentEvent::Failed { message: text });
@@ -1129,7 +1347,7 @@ mod tests {
                 Box::new(SharedWriter(Arc::clone(&written))),
                 Arc::new(ChannelSink(event_tx)),
                 "pi rpc fixture".to_owned(),
-                Box::new(|| Some(7)),
+                Box::new(|_| Some(7)),
                 std::env::temp_dir(),
                 None,
             )
@@ -1175,6 +1393,7 @@ mod tests {
                                             ("sessionId", Json::string("sess-new")),
                                             ("model", Json::object(vec![("contextWindow", Json::integer(1_000_000))])),
                                             ("autoCompactionEnabled", Json::Bool(true)),
+                                            ("thinkingLevel", Json::string("low")),
                                         ]),
                                     ),
                                 ])),
@@ -1327,8 +1546,9 @@ mod tests {
             .session
             .set_model(ModelChoice { provider: Some("anthropic".to_owned()), model: "claude".to_owned() })
             .expect("set_model writes");
+        harness.session.set_thinking_level("high".to_owned()).expect("set_thinking_level writes");
         let lines = written_lines(&harness.written);
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 6);
         assert_eq!(lines.first().and_then(|line| line.get("type")).and_then(Json::as_str), Some("prompt"));
         assert_eq!(lines.first().and_then(|line| line.get("message")).and_then(Json::as_str), Some("hello"));
         assert_eq!(lines.get(1).and_then(|line| line.get("type")).and_then(Json::as_str), Some("steer"));
@@ -1338,10 +1558,15 @@ mod tests {
         assert_eq!(model_line.get("type").and_then(Json::as_str), Some("set_model"));
         assert_eq!(model_line.get("provider").and_then(Json::as_str), Some("anthropic"));
         assert_eq!(model_line.get("modelId").and_then(Json::as_str), Some("claude"));
+        let state_line = lines.get(4).expect("get_state line");
+        assert_eq!(state_line.get("type").and_then(Json::as_str), Some("get_state"));
+        let thinking_line = lines.get(5).expect("set_thinking_level line");
+        assert_eq!(thinking_line.get("type").and_then(Json::as_str), Some("set_thinking_level"));
+        assert_eq!(thinking_line.get("level").and_then(Json::as_str), Some("high"));
         let mut ids: Vec<&str> = lines.iter().filter_map(|line| line.get("id").and_then(Json::as_str)).collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 4, "every command has its own id");
+        assert_eq!(ids.len(), 6, "every command has its own id");
     }
 
     #[test]
@@ -1481,6 +1706,100 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_tool_result_above_the_default_socket_cap_is_delivered() {
+        let mut harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        let payload = "x".repeat(4 * 1024 * 1024 + 1024);
+        let record = Json::object(vec![
+            ("type", Json::string("tool_execution_end")),
+            ("toolName", Json::string("bash")),
+            ("isError", Json::Bool(false)),
+            (
+                "result",
+                Json::object(vec![(
+                    "content",
+                    Json::array(vec![Json::object(vec![
+                        ("type", Json::string("text")),
+                        ("text", Json::string(payload)),
+                    ])]),
+                )]),
+            ),
+        ]);
+        harness.feed(&format!("{}\n", record.to_json_string()));
+        match harness.next_event() {
+            AgentEvent::ToolResult { name, ok, summary } => {
+                assert_eq!(name, "bash");
+                assert!(ok, "the tool result is not an error");
+                assert!(summary.ends_with('…'), "the summary is still bounded: {summary}");
+            }
+            other => panic!("expected ToolResult, got {other:?}"),
+        }
+        harness.close_input();
+        assert_eq!(harness.next_event(), AgentEvent::Exited { code: Some(7) });
+    }
+
+    #[test]
+    fn a_record_over_the_pi_cap_is_logged_and_the_reader_keeps_going() {
+        let mut harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        let mut huge = String::from("{\"type\":\"message_end\",\"text\":\"");
+        huge.push_str(&"y".repeat(PI_MAX_RECORD_BYTES + 1024));
+        huge.push_str("\"}");
+        harness.feed(&format!("{huge}\n"));
+        match harness.next_event() {
+            AgentEvent::Failed { message } => {
+                assert!(message.contains("pi RPC stream error"), "got `{message}");
+                assert!(message.contains(&PI_MAX_RECORD_BYTES.to_string()), "the failure names the cap: `{message}`");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        harness.feed("{\"type\":\"agent_settled\",\"aborted\":false}\n");
+        assert_eq!(harness.next_event(), AgentEvent::TurnEnded);
+        harness.close_input();
+        assert_eq!(harness.next_event(), AgentEvent::Exited { code: Some(7) });
+    }
+
+    #[test]
+    fn a_fatal_reader_error_terminates_the_child_and_emits_exited() {
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("broken pipe"))
+            }
+        }
+        let (event_tx, event_rx) = mpsc::channel();
+        let terminated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&terminated);
+        let session = PiSession::start(
+            Box::new(FailingReader),
+            Box::new(SharedWriter(Arc::new(Mutex::new(Vec::new())))),
+            Arc::new(ChannelSink(event_tx)),
+            "pi rpc fixture".to_owned(),
+            Box::new(move |terminate| {
+                flag.store(terminate, std::sync::atomic::Ordering::Relaxed);
+                Some(5)
+            }),
+            std::env::temp_dir(),
+            None,
+        )
+        .expect("test session starts");
+        assert_eq!(
+            event_rx.recv_timeout(Duration::from_secs(2)).expect("started"),
+            AgentEvent::Started { detail: "pi rpc fixture".to_owned() }
+        );
+        match event_rx.recv_timeout(Duration::from_secs(2)).expect("failed") {
+            AgentEvent::Failed { message } => assert!(message.contains("pi RPC stream error"), "got `{message}"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert_eq!(
+            event_rx.recv_timeout(Duration::from_secs(2)).expect("exited"),
+            AgentEvent::Exited { code: Some(5) }
+        );
+        assert!(terminated.load(std::sync::atomic::Ordering::Relaxed), "a fatal reader error kills the child");
+        drop(session);
+    }
+
+    #[test]
     fn a_refused_set_model_returns_the_backend_reason() {
         let mut harness = Harness::start_with_responder(false);
         assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
@@ -1551,6 +1870,18 @@ mod tests {
     }
 
     #[test]
+    fn chief_permission_defaults_report_the_built_in_allow_and_deny_rules() {
+        let defaults = PiRpc::new().chief_permission_defaults();
+        assert!(defaults.allow_paths.iter().any(|pattern| pattern == "*"));
+        assert!(defaults.allow_paths.iter().any(|pattern| pattern == "**/.env.example"));
+        assert!(defaults.deny_paths.iter().any(|pattern| pattern == "**/.ssh/**"));
+        assert!(defaults.deny_paths.iter().any(|pattern| pattern == "**/.env.*"));
+        assert!(defaults.allow_commands.iter().any(|pattern| pattern == "*"));
+        assert!(defaults.deny_commands.iter().any(|pattern| pattern == "sudo *"));
+        assert!(defaults.deny_commands.iter().any(|pattern| pattern == "git reset --hard*"));
+    }
+
+    #[test]
     fn installing_the_orch_permission_rule_preserves_other_pi_permission_settings() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1568,7 +1899,7 @@ mod tests {
             command: PathBuf::from("/usr/local/bin/orch"),
             args: vec!["mcp".to_owned()],
         };
-        install_tool_permissions(&server, &dir).expect("permission config is updated");
+        install_tool_permissions(&server, &dir, &PermissionRules::default()).expect("permission config is updated");
         let text = std::fs::read_to_string(&path).expect("permission config is readable");
         let parsed = Json::parse(&text).expect("updated permission config is JSON");
         assert_eq!(parsed.get("debugLog").and_then(Json::as_bool), Some(true), "root fields survive");
@@ -1582,12 +1913,23 @@ mod tests {
         assert_eq!(mcp.get("*").and_then(Json::as_str), Some("ask"), "the catch-all survives");
         assert_eq!(mcp.get("bimcraft").and_then(Json::as_str), Some("allow"), "other servers survive");
         assert_eq!(mcp.get("orch").and_then(Json::as_str), Some("allow"), "orch is allowed");
+        for surface in ["path", "write", "edit", "external_directory"] {
+            let map = permission.get(surface).expect("surface exists");
+            assert_eq!(map.get("*").and_then(Json::as_str), Some("allow"), "{surface} defaults to allow");
+            assert_eq!(map.get("**/.ssh/**").and_then(Json::as_str), Some("deny"), "{surface} denies ssh keys");
+        }
+        assert_eq!(
+            permission.get("bash").and_then(|value| value.get("sudo *")).and_then(Json::as_str),
+            Some("deny"),
+            "bash denies privilege escalation"
+        );
 
         let string_mcp = dir.join("string-mcp");
         let string_path = string_mcp.join(".pi/extensions/pi-permission-system/config.json");
         assert!(std::fs::create_dir_all(string_path.parent().unwrap_or(&dir)).is_ok());
         assert!(std::fs::write(&string_path, r#"{"permission":{"mcp":"ask"}}"#).is_ok());
-        install_tool_permissions(&server, &string_mcp).expect("string mcp state is widened to a map");
+        install_tool_permissions(&server, &string_mcp, &PermissionRules::default())
+            .expect("string mcp state is widened to a map");
         let text = std::fs::read_to_string(&string_path).expect("permission config is readable");
         let parsed = Json::parse(&text).expect("updated permission config is JSON");
         let mcp = parsed.get("permission").and_then(|value| value.get("mcp")).expect("mcp surface exists");
@@ -1598,9 +1940,53 @@ mod tests {
         let broken_path = broken.join(".pi/extensions/pi-permission-system/config.json");
         assert!(std::fs::create_dir_all(broken_path.parent().unwrap_or(&dir)).is_ok());
         assert!(std::fs::write(&broken_path, "not json").is_ok());
-        let error = install_tool_permissions(&server, &broken).err().map(|error| error.0).unwrap_or_default();
+        let error = install_tool_permissions(&server, &broken, &PermissionRules::default())
+            .err()
+            .map(|error| error.0)
+            .unwrap_or_default();
         assert!(error.contains("not valid JSON"), "malformed config is refused: {error}");
         assert_eq!(std::fs::read_to_string(&broken_path).unwrap_or_default(), "not json", "broken config is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn configured_permission_rules_extend_the_chief_defaults_and_deny_wins() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("orch-pi-permission-overrides-{}-{unique}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let server = ToolServer {
+            name: "orch".to_owned(),
+            command: PathBuf::from("/usr/local/bin/orch"),
+            args: vec!["mcp".to_owned()],
+        };
+        let rules = PermissionRules {
+            allow_paths: vec!["/var/tmp/*".to_owned()],
+            deny_paths: vec!["**/custom-secret/**".to_owned()],
+            allow_commands: vec!["cargo *".to_owned()],
+            deny_commands: vec!["curl *".to_owned(), "sudo *".to_owned()],
+        };
+        install_tool_permissions(&server, &dir, &rules).expect("permission config is updated");
+        let path = dir.join(".pi/extensions/pi-permission-system/config.json");
+        let parsed = Json::parse(&std::fs::read_to_string(path).expect("config readable")).expect("config is JSON");
+        let permission = parsed.get("permission").expect("permission exists");
+        assert_eq!(
+            permission.get("external_directory").and_then(|value| value.get("/var/tmp/*")).and_then(Json::as_str),
+            Some("allow"),
+            "configured paths are allowed on external access too"
+        );
+        assert_eq!(
+            permission.get("path").and_then(|value| value.get("**/custom-secret/**")).and_then(Json::as_str),
+            Some("deny"),
+            "configured path denies apply"
+        );
+        let bash = permission.get("bash").expect("bash exists");
+        assert_eq!(bash.get("cargo *").and_then(Json::as_str), Some("allow"));
+        assert_eq!(bash.get("curl *").and_then(Json::as_str), Some("deny"));
+        assert_eq!(bash.get("sudo *").and_then(Json::as_str), Some("deny"), "deny wins on a default pattern");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1641,6 +2027,7 @@ mod tests {
             resume: None,
             tool_server: Some(server),
             instructions: Some("You are the chief.".to_owned()),
+            permissions: PermissionRules::default(),
         };
         let session = backend.launch(spec, Arc::new(NoopSink)).expect("chief script launches");
         let args = std::fs::read_to_string(&args_file).expect("script wrote its args");
@@ -1680,6 +2067,55 @@ mod tests {
             "pi received the new_session command: {written:?}"
         );
         assert_eq!(harness.session.session_token().as_deref(), Some("sess-new"));
+        assert_eq!(harness.next_event(), AgentEvent::ThinkingLevelChanged { level: "low".to_owned() });
+    }
+
+    #[test]
+    fn reasoning_thinking_deltas_and_final_thinking_blocks_become_bounded_events() {
+        let harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        harness.feed(
+            "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"delta\":\"step one \"}}\n",
+        );
+        assert_eq!(harness.next_event(), AgentEvent::Reasoning { text: "step one ".to_owned() });
+        harness.feed(
+            "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"delta\":\"step two\"}}\n",
+        );
+        assert_eq!(harness.next_event(), AgentEvent::Reasoning { text: "step two".to_owned() });
+        // The final thinking block does not duplicate text already streamed as deltas.
+        harness.feed(
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"step one step two\"},{\"type\":\"text\",\"text\":\"answer\"}],\"stopReason\":\"stop\"}}\n",
+        );
+        assert_eq!(harness.next_event(), AgentEvent::Message { text: "answer".to_owned() });
+
+        // A thinking block with no streamed deltas still surfaces as a reasoning event.
+        harness.feed(
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"text\":\"final thought\"}],\"stopReason\":\"stop\"}}\n",
+        );
+        assert_eq!(harness.next_event(), AgentEvent::Reasoning { text: "final thought".to_owned() });
+
+        // Oversized reasoning text is capped by the event limit.
+        let huge = "x".repeat(REASONING_EVENT_CHAR_LIMIT + 500);
+        harness.feed(&format!(
+            "{{\"type\":\"message_update\",\"assistantMessageEvent\":{{\"type\":\"thinking_delta\",\"delta\":\"{huge}\"}}}}\n"
+        ));
+        match harness.next_event() {
+            AgentEvent::Reasoning { text } => {
+                assert_eq!(text.chars().count(), REASONING_EVENT_CHAR_LIMIT, "event text is bounded");
+            }
+            other => panic!("expected Reasoning, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn thinking_level_changed_records_update_state_and_emit_an_event() {
+        let harness = Harness::start();
+        assert_eq!(harness.next_event(), AgentEvent::Started { detail: "pi rpc fixture".to_owned() });
+        harness.feed("{\"type\":\"thinking_level_changed\",\"level\":\"medium\"}\n");
+        assert_eq!(harness.next_event(), AgentEvent::ThinkingLevelChanged { level: "medium".to_owned() });
+        harness.feed("{\"type\":\"thinking_level_changed\",\"level\":\"\"}\n");
+        harness.feed("{\"type\":\"thinking_level_changed\",\"level\":\"high\"}\n");
+        assert_eq!(harness.next_event(), AgentEvent::ThinkingLevelChanged { level: "high".to_owned() });
     }
 
     #[test]
@@ -1810,6 +2246,7 @@ mod tests {
             resume: Some("sess-42".to_owned()),
             tool_server: None,
             instructions: None,
+            permissions: PermissionRules::default(),
         };
         let mut session = backend.launch(spec, Arc::new(NoopSink)).expect("script launches");
         let args = std::fs::read_to_string(&args_file).expect("script wrote its args");
@@ -1837,6 +2274,7 @@ mod tests {
             resume: None,
             tool_server: None,
             instructions: None,
+            permissions: PermissionRules::default(),
         };
         let error = backend.launch(spec, Arc::new(NoopSink)).err().map(|error| error.0).unwrap_or_default();
         assert!(error.contains("orch-no-such-program-for-test"), "error names the program: {error}");

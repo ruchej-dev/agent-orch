@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, StreamKey};
 
-use crate::backend::{AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog};
+use crate::backend::{
+    AgentBackend, AgentSession, BackendError, ChiefPermissionDefaults, EventSink, LaunchSpec, ModelCatalog,
+    PermissionRules,
+};
 
 /// One command the supervisor sent to a fake session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +26,8 @@ pub enum FakeCall {
     Abort,
     /// `set_model` with the requested model.
     SetModel(ModelChoice),
+    /// `set_thinking_level` with the requested level.
+    SetThinkingLevel(String),
     /// `new_session` requested.
     NewSession,
     /// `run_command` with the shell command and whether its output stays out of the model context.
@@ -43,6 +48,7 @@ struct FakeShared {
     catalog: Option<ModelCatalog>,
     set_model_error: Option<String>,
     supports_resume: bool,
+    chief_permission_defaults: ChiefPermissionDefaults,
 }
 
 fn lock(shared: &Mutex<FakeShared>) -> MutexGuard<'_, FakeShared> {
@@ -78,6 +84,10 @@ impl AgentBackend for FakeBackend {
 
     fn supports_resume(&self) -> bool {
         lock(&self.shared).supports_resume
+    }
+
+    fn chief_permission_defaults(&self) -> ChiefPermissionDefaults {
+        lock(&self.shared).chief_permission_defaults.clone()
     }
 
     fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError> {
@@ -150,6 +160,16 @@ impl FakeControl {
     pub fn set_process_id(&self, key: &StreamKey, pid: u32) {
         lock(&self.shared).process_ids.insert(key.clone(), pid);
     }
+
+    /// Sets the built-in chief permission summary the fake backend reports.
+    pub fn set_chief_permission_defaults(&self, defaults: impl Into<ChiefPermissionDefaults>) {
+        lock(&self.shared).chief_permission_defaults = defaults.into();
+    }
+
+    /// Convenience setter taking the same four lists as `orch.json` overrides.
+    pub fn set_chief_permission_rules(&self, rules: PermissionRules) {
+        self.set_chief_permission_defaults(rules);
+    }
 }
 
 struct FakeSession {
@@ -186,6 +206,11 @@ impl AgentSession for FakeSession {
         if let Some(reason) = lock(&self.shared).set_model_error.clone() {
             return Err(BackendError::new(reason));
         }
+        Ok(())
+    }
+
+    fn set_thinking_level(&mut self, level: String) -> Result<(), BackendError> {
+        self.record(FakeCall::SetThinkingLevel(level));
         Ok(())
     }
 

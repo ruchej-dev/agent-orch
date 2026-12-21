@@ -21,8 +21,9 @@ use orch_core::jsonl::JsonlReader;
 use orch_core::{ModelChoice, StreamKey};
 
 use crate::protocol::{
-    error_response, logged_event_to_json, model_catalog_to_json, model_to_json, ok_response, open_permission_to_json,
-    permission_answer_from_json, stream_view_to_json, supervisor_event_to_json,
+    chief_access_to_json, chief_access_update_from_json, error_response, logged_event_to_json, model_catalog_to_json,
+    model_to_json, ok_response, open_permission_to_json, permission_answer_from_json, stream_view_to_json,
+    supervisor_event_to_json,
 };
 use crate::supervisor::{SendCommand, SendOutcome, Supervisor, SupervisorEvent};
 
@@ -80,6 +81,11 @@ impl SocketServer {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// A flag the serve loop can watch; a `shutdown` request sets it after replying.
+    pub fn shutdown_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shutdown)
+    }
 }
 
 impl Drop for SocketServer {
@@ -131,9 +137,10 @@ fn accept_loop(listener: UnixListener, supervisor: Arc<Supervisor>, shutdown: Ar
             Ok((stream, _address)) => {
                 let _ = stream.set_nonblocking(false);
                 let client_supervisor = Arc::clone(&supervisor);
+                let client_shutdown = Arc::clone(&shutdown);
                 let _ = std::thread::Builder::new()
                     .name("orch-socket-client".to_owned())
-                    .spawn(move || handle_connection(stream, client_supervisor));
+                    .spawn(move || handle_connection(stream, client_supervisor, client_shutdown));
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(10));
@@ -144,7 +151,7 @@ fn accept_loop(listener: UnixListener, supervisor: Arc<Supervisor>, shutdown: Ar
     }
 }
 
-fn handle_connection(stream: UnixStream, supervisor: Arc<Supervisor>) {
+fn handle_connection(stream: UnixStream, supervisor: Arc<Supervisor>, shutdown: Arc<AtomicBool>) {
     let Ok(read_stream) = stream.try_clone() else {
         return;
     };
@@ -155,7 +162,7 @@ fn handle_connection(stream: UnixStream, supervisor: Arc<Supervisor>) {
     loop {
         match reader.next_record() {
             Ok(Some(line)) => {
-                let (keep, subscription) = handle_line(&line, &supervisor, &writer, &mut subscribed);
+                let (keep, subscription) = handle_line(&line, &supervisor, &writer, &mut subscribed, &shutdown);
                 if let Some(receiver) = subscription {
                     let event_writer = Arc::clone(&writer);
                     let event_closed = Arc::clone(&closed);
@@ -208,6 +215,7 @@ fn handle_line(
     supervisor: &Supervisor,
     writer: &Arc<Mutex<UnixStream>>,
     subscribed: &mut bool,
+    shutdown: &AtomicBool,
 ) -> (bool, Option<Receiver<SupervisorEvent>>) {
     let request = match Json::parse(line) {
         Ok(request) => request,
@@ -233,6 +241,12 @@ fn handle_line(
         let keep = write_line(writer, &error_response(Some(id), "the request is missing a string `command`")).is_ok();
         return (keep, None);
     };
+    if command == "shutdown" {
+        let result = Json::object(vec![("shutdown", Json::Bool(true))]);
+        let _written = write_line(writer, &ok_response(Some(id), result)).is_ok();
+        shutdown.store(true, Ordering::Relaxed);
+        return (false, None);
+    }
     match dispatch(command, &request, supervisor, subscribed) {
         Ok(Dispatch::Reply(result)) => {
             let keep = write_line(writer, &ok_response(Some(id), result)).is_ok();
@@ -261,6 +275,15 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             let view = supervisor.stream(&key).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(stream_view_to_json(&view)))
         }
+        "reload" => {
+            let summary = supervisor.reload().map_err(|error| error.0)?;
+            let keys = |items: &[StreamKey]| Json::array(items.iter().map(|key| Json::string(key.as_str())).collect());
+            Ok(Dispatch::Reply(Json::object(vec![
+                ("added", keys(&summary.added)),
+                ("updated", keys(&summary.updated)),
+                ("removed", keys(&summary.removed)),
+            ])))
+        }
         "notify" => {
             let message = request_text(request)?;
             let from = match request.get("from") {
@@ -277,6 +300,25 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             let permissions = supervisor.open_permissions().map_err(|error| error.0)?;
             let items = permissions.iter().map(open_permission_to_json).collect();
             Ok(Dispatch::Reply(Json::object(vec![("permissions", Json::array(items))])))
+        }
+        "chief_access" => {
+            let access = supervisor.chief_access().map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(chief_access_to_json(&access)))
+        }
+        "update_chief_access" => {
+            let actor = match request.get("actor") {
+                None | Some(Json::Null) => "person".to_owned(),
+                Some(Json::String(text)) => text.clone(),
+                Some(other) => {
+                    return Err(format!("`actor` must be a string or null, found {}", other.kind()));
+                }
+            };
+            if actor.trim().is_empty() {
+                return Err("`actor` must not be empty".to_owned());
+            }
+            let update = chief_access_update_from_json(request).map_err(|error| error.0)?;
+            let access = supervisor.update_chief_access(actor, update).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(chief_access_to_json(&access)))
         }
         "subscribe" => {
             if *subscribed {
@@ -343,6 +385,16 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             let choice = ModelChoice { provider, model: model.to_owned() };
             supervisor.set_model(&key, choice.clone()).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(Json::object(vec![("model", model_to_json(&choice))])))
+        }
+        "set_thinking_level" => {
+            let key = request_stream(request)?;
+            let level = request
+                .get("level")
+                .and_then(Json::as_str)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| "missing non-empty string `level`".to_owned())?;
+            supervisor.set_thinking_level(&key, level.to_owned()).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(Json::object(vec![("level", Json::string(level))])))
         }
         "run_command" => {
             let key = request_stream(request)?;

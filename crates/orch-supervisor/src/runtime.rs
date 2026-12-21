@@ -4,7 +4,10 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use orch_core::{AgentEvent, ModelChoice, PermissionRequest, ResourceUsage, Status, StreamKey, UsageSummary};
+use orch_core::{
+    AgentEvent, ModelChoice, PermissionRequest, REASONING_BUFFER_CHAR_LIMIT, ResourceUsage, Status, StreamKey,
+    UsageSummary, tail_chars,
+};
 
 use crate::config::StreamSpec;
 use crate::resources::ResourceSampler;
@@ -57,6 +60,8 @@ pub struct StreamView {
     pub workdir: PathBuf,
     /// Optional free-text label.
     pub label: Option<String>,
+    /// Optional group name for collapsible lists in the console.
+    pub group: Option<String>,
     /// The backend that runs the stream's agent.
     pub backend: String,
     /// The provider and model the stream currently uses.
@@ -71,8 +76,14 @@ pub struct StreamView {
     pub open_permissions: Vec<PermissionRequest>,
     /// Accumulated token/cache/cost/context usage of the stream's session.
     pub usage: UsageSummary,
+    /// The thinking level the agent reported, when it reports one.
+    pub thinking_level: Option<String>,
     /// Latest CPU and memory sample of the stream's process tree, when the backend reports a pid.
     pub resources: Option<ResourceUsage>,
+    /// Bounded latest live reasoning text of the stream; ephemeral, never persisted.
+    pub reasoning: Option<String>,
+    /// Whether the latest reasoning block has been marked finished (turn ended or session reset).
+    pub reasoning_finished: bool,
 }
 
 /// The live state of one stream owned by the supervisor.
@@ -82,8 +93,12 @@ pub(crate) struct StreamRuntime {
     pub(crate) exit_code: Option<i32>,
     pub(crate) resume_token: Option<String>,
     pub(crate) session: Option<Box<dyn AgentSession>>,
+    pub(crate) generation: u64,
     pub(crate) usage: UsageSummary,
+    pub(crate) thinking_level: Option<String>,
     pub(crate) resources: Option<ResourceUsage>,
+    pub(crate) reasoning: Option<String>,
+    pub(crate) reasoning_finished: bool,
     pub(crate) sampler: ResourceSampler,
     pub(crate) last_active: Instant,
     pub(crate) events: EventRing,
@@ -102,8 +117,12 @@ impl StreamRuntime {
             exit_code: None,
             resume_token: None,
             session: None,
+            generation: 0,
             usage: UsageSummary::default(),
+            thinking_level: None,
             resources: None,
+            reasoning: None,
+            reasoning_finished: false,
             sampler: ResourceSampler::default(),
             last_active: Instant::now(),
             events: EventRing::new(ring_capacity),
@@ -156,6 +175,36 @@ impl StreamRuntime {
         }
         self.exit_code = None;
         self.resume_token = token;
+        self.reasoning = None;
+        self.reasoning_finished = false;
+    }
+
+    /// Appends one ephemeral reasoning delta into the bounded latest-thinking buffer.
+    pub(crate) fn note_reasoning(&mut self, delta: &str) {
+        if self.reasoning_finished {
+            self.reasoning = None;
+            self.reasoning_finished = false;
+        }
+        let mut buffer = self.reasoning.take().unwrap_or_default();
+        buffer.push_str(delta);
+        self.reasoning = Some(tail_chars(&buffer, REASONING_BUFFER_CHAR_LIMIT));
+    }
+
+    /// Marks the current reasoning buffer finished; returns whether it changed.
+    pub(crate) fn finish_reasoning(&mut self) -> bool {
+        if self.reasoning.is_some() && !self.reasoning_finished {
+            self.reasoning_finished = true;
+            return true;
+        }
+        false
+    }
+
+    /// Clears the ephemeral reasoning state; returns whether anything was cleared.
+    pub(crate) fn clear_reasoning(&mut self) -> bool {
+        let had = self.reasoning.is_some() || self.reasoning_finished;
+        self.reasoning = None;
+        self.reasoning_finished = false;
+        had
     }
 
     /// Logs one event in the bounded ring and returns it with its sequence number.
@@ -254,6 +303,7 @@ impl StreamRuntime {
             key: self.spec.key.clone(),
             workdir: self.spec.workdir.clone(),
             label: self.spec.label.clone(),
+            group: self.spec.group.clone(),
             backend: self.spec.backend.clone(),
             model: self.spec.model.clone(),
             status: self.status,
@@ -261,7 +311,10 @@ impl StreamRuntime {
             pending_prompts: self.pending_prompts.len(),
             open_permissions: self.open_permissions.clone(),
             usage: self.usage.clone(),
+            thinking_level: self.thinking_level.clone(),
             resources: self.resources,
+            reasoning: self.reasoning.clone(),
+            reasoning_finished: self.reasoning_finished,
         }
     }
 

@@ -1,4 +1,4 @@
-.TH ORCH 1 "2026-12-20" "orch 0.2.0" "User Commands"
+.TH ORCH 1 "2026-12-21" "orch 0.6.0" "User Commands"
 .SH NAME
 orch \- terminal orchestrator for parallel coding agents
 .SH SYNOPSIS
@@ -21,7 +21,7 @@ permission queue in one supervisor, and serves it to a terminal console, a CLI a
 over a local Unix socket.
 .PP
 A stream is one config row: key, working directory (usually a git worktree), optional label,
-backend and model profile. The supervisor owns all agent processes and state; clients only talk
+optional group, backend and model profile. The supervisor owns all agent processes and state; clients only talk
 to it through the socket. Closing the console leaves the agents running, and restarting the
 supervisor restores streams, logs and permission decisions from
 .IR .orch/ .
@@ -115,8 +115,22 @@ The chief stream always runs.  Every other stream starts sleeping (status
 without an agent process and renders dim gray in the TUI; its first prompt or terminal command, a
 manual wake or a chief start starts the process and resumes the saved session when supported.
 An idle non-chief stream stops its process after 30 minutes (configurable through
-.IR SupervisorConfig::stream_idle_sleep )
-and keeps its resume token.
+.I idle_sleep_seconds
+in the config or
+.IR SupervisorConfig::stream_idle_sleep ;
+.I 0
+disables it) and keeps its resume token.
+.PP
+The config file is watched and can be reloaded explicitly with
+.BR "orch reload" :
+new streams are added, removed streams are stopped and dropped with their snapshot deleted, and
+changed models, workdirs, labels, chief instructions/rules, permission policy and
+.I idle_sleep_seconds
+apply live.  Unchanged streams keep their runtimes, resume tokens, usage and journal, and turns are
+never interrupted.  Changing or removing a stream that is working or waiting for permission, or
+changing chief settings while the chief is busy, is refused with a sentence.  Changing
+.I chief.stream
+needs a restart.
 .PP
 While serving,
 .B orch serve
@@ -125,11 +139,19 @@ stream added, agent started, working/idle/sleeping/crashed/resuming, permission 
 command start/finish, model switch, restart, new session and notice; ordinary messages, tool
 calls, usage and resource samples are not logged.
 .TP
+.B reload
+.RB [ \-\-socket
+.IR path ]
+Reload the config file that
+.B serve
+was started with into the running supervisor.  Prints how many streams were added, updated and
+removed, and lists their keys; conflicting changes to busy streams are refused with a sentence.
+.TP
 .B status
 .RB [ \-\-socket
 .IR path ]
-Print each stream's key, status, model, label, workdir, crash code and open permission count,
-plus its sampled agent CPU and memory figures when available.
+Print each stream's key, status, model, thinking level, label, workdir, crash code and open
+permission count, plus its sampled agent CPU and memory figures when available.
 .TP
 .B prompt
 .RB [ \-\-socket
@@ -186,14 +208,42 @@ List the providers and models the stream's backend reports.
 Switch the stream's model profile. A refused switch returns the backend's reason and keeps the old
 model.
 .TP
-.B tui
-.RB [ \-\-system-colors ]
+.B thinking
 .RB [ \-\-socket
 .IR path ]
-Open the terminal console against a running supervisor. By default it uses an explicit truecolor
-RGB palette; 
+.I stream level
+Set the stream's thinking level (for example
+.IR off ,
+.IR minimal ,
+.IR low ,
+.IR medium ,
+.IR high ,
+.IR xhigh
+or
+.IR max ).
+The backend may clamp or refuse a level its model does not support; a refused change returns the
+backend's reason and keeps the old level. Orch does not edit pi settings, so local models whose
+provider exposes one level need
+.I modelThinkingLevels
+in pi's settings to offer more.
+.TP
+.B tui
+.RB [ \-\-system-colors ]
+.RB [ \-\-notify ]
+.RB [ \-\-socket
+.IR path ]
+Open the terminal console against a running supervisor.  When no supervisor answers on the
+socket, it launches
+.B orch serve --socket <path>
+as a detached background process (stdin closed, output appended to serve.log beside the socket),
+shows a banner notice with its pid and how to open the Supervisor panel, and waits for it; an
+existing supervisor is attached to and never owned or killed, so closing,
+killing or restarting the TUI leaves the supervisor and its streams alive and the next TUI
+reconnects to them.  By default it uses an explicit truecolor RGB palette;
 .B \-\-system-colors
 makes it use the terminal theme's ANSI colors instead.
+.B \-\-notify
+rings the terminal bell when a stream starts waiting for permission or crashes.
 .TP
 .B mcp
 .RB [ \-\-socket
@@ -305,6 +355,7 @@ Unknown fields are refused so a project-specific field cannot slip in.
       "key": "dev",
       "workdir": "/abs/path/to/worktree",
       "label": "development",
+      "group": "core",
       "backend": "pi",
       "model": { "provider": "opencode-go-2", "model": "deepseek-v4.1-flash" }
     }
@@ -322,20 +373,50 @@ may be a stream key string (legacy) or an object with
 .IR permission_policy
 .RI ( ask " or " auto ),
 and
-.IR permission_rules ;
+.IR permission_rules ,
+and an optional
+.I permission
+object with
+.I allow
+and
+.I deny
+maps holding
+.I paths
+and
+.I commands
+arrays;
 the chief stream's system prompt is built from the object and passed to the backend. When the
 chief runs on a pi install with the permission-system extension, the backend writes the chief
-workdir's project permission config allowing the
+workdir's project permission config with broad built-in permissions for every project (path,
+write, edit, bash and external directories allowed; critical secrets and commands such as
+.IR ~/.ssh ,
+.IR .env ,
+.IR sudo ,
+.IR "rm -rf /" ,
+.IR "git push \-\-force"
+and
+.I git reset \-\-hard
+denied) plus the
 .I orch
-MCP server and launches the chief with
-.IR \-\-approve ,
-so its own MCP tool calls do not ask the owner one by one; other rules and fields are preserved
-and ordinary streams are untouched. The
-.I label
+MCP server, and launches the chief with
+.IR \-\-approve .
+Configured
+.I permission.allow
+and
+.I permission.deny
+entries extend those defaults with deny winning; other rules and fields are preserved and ordinary
+streams are untouched. Both policy and permission overrides are reloaded live. The
+.I label,
+.I group
 and
 .I model.provider
-fields are optional; an absent optional provider is valid. A stream's unknown provider or model is
-a config error naming the stream.
+fields are optional (a present
+.I group
+must be a non-empty string); an absent optional provider is valid. A stream's unknown provider or model is
+a config error naming the stream.  The optional root field
+.I idle_sleep_seconds
+sets how long an idle non-chief stream keeps its agent process before sleeping
+(default 30 minutes; 0 disables it).
 Letter shortcuts in the TUI accept both Latin and Russian ЙЦУКЕН keys on the same physical keys
 (in the prompt editor Cyrillic text is still typed unchanged).
 .SH MULTI-PROJECT WORKSPACES
@@ -374,20 +455,30 @@ Limits:
 .B init
 only discovers git worktrees of one repository, so list several projects with
 .BR \-\-workdir .
-There is no project tree/grouping beyond keys and labels, and no live add/remove-stream command
-(edit
+Streams are grouped only by the optional
+.I group
+field (besides keys and labels).  The config file is picked up live: edit
 .I orch.json
-and restart
-.BR serve ).
-An existing key is restored from
+or run
+.BR "orch reload" .
+New streams are added, removed streams are stopped and dropped from the board with their snapshot
+deleted, and changed models, workdirs, labels, groups, chief instructions/rules, permission policy and
+.I idle_sleep_seconds
+apply without restarting
+.B serve
+or interrupting unchanged streams.  Changing or removing a stream that is working or waiting for
+permission, or changing chief settings while the chief is busy, is refused with a sentence.
+Changing
+.I chief.stream
+needs a restart.  An existing key is restored from
 .I .orch/streams/<key>.json
-which overrides a changed workdir/label/backend row and survives deleting the row from the config
-\(em stop
-.BR serve ,
-delete that snapshot (keep the log if wanted) and restart to change or remove it.  The chief runs
-in
+which overrides a changed workdir/label/group/backend row until the next live reload; a reload updates
+the snapshot and applies changed rows to idle streams, while removing the row stops the stream and
+deletes its snapshot (the event log is kept).  The chief runs in
 .I .orch/chief
-so reading other project folders may ask for pi external-path permission.
+and on a pi backend gets broad built-in permissions for every project (critical secrets and
+destructive commands still denied), extendable through
+.IR chief.permission .
 .SH STREAM STATES
 .nf
   chief:     resuming -> idle <-> working <-> waiting -> idle ...
@@ -401,67 +492,191 @@ an agent process (dim gray in the TUI); waking resumes the saved session when th
 supports it, and sleeping keeps the resume token.
 .SH TUI OVERVIEW
 .nf
-  +- connected . focus: streams (Tab switches) . q quit -------------------+
+  +- connected . 2 working . 1 waiting . chief idle . focus: streams . q quit --+
   | * Streams------------------+ + Stream `dev` - transcript -----------+ |
   | > dev (development) . idle | | agent: task finished                 | |
   |   stream/agent . sleeping  | | tool call bash: cargo test          | |
   |   ------------------------ | | -- turn ended --                     | |
-  |   chief agent . working    | | image: /tmp/shot.png                 | |
+  |   chief . working          | | image: /tmp/shot.png                 | |
   |                            | +--------------------------------------+ |
   +----------------------------+                                          |
   + Permissions (0)--------------------------------------------------------+
   | no open permission requests                                           |
   +-----------------------------------------------------------------------+
-  Tab focus . j/k move/scroll . i prompt . x abort . w wake . z sleep ...
-  stream dev (development) . idle . model provider/model . /work/dir
+  Tab focus . j/k move/scroll . [ / ] stream attention . Space chief toggle . i prompt . x abort ...
+  stream dev (development) . idle . model provider/model . thinking high . /work/dir
   tokens/cost/context metrics . CPU 12.5% . RAM 128M
 .fi
 .PP
-Sleeping rows are dim gray; working is bright yellow, waiting bright red, crashed bright
-magenta, resuming bright cyan and idle bright green.  Long transcript lines wrap, the prompt
-input wraps and grows with a cursor and history, and the model picker has live search.
+Group headers show their member count and aggregated attention/unread badges, and Enter on a
+focused header folds or unfolds its rows without changing the transcript. Stream cards show each
+stream's thinking level when its backend reports one, and while a stream
+is working with live model reasoning they show a compact last-line thinking indicator.  The chief stream
+shows a robot icon to the left of its name in its row and at the left of its transcript title, and
+working streams animate a braille spinner before
+.B working
+like pi's working indicator.  Sleeping rows are
+dim gray; working is bright yellow, waiting bright red, crashed bright magenta, resuming bright
+cyan and idle bright green.  A stream waiting for permission or crashed shows an attention badge
+such as
+.IR "! 1 perm"
+or
+.IR "! crashed" ,
+and unread events on another stream show
+.IR "\[bu N" ;
+the header summarizes working, waiting, crashed, unread and chief counts.  The chief stream row is pinned at the bottom of the stream list while
+the other streams scroll above it, and Space jumps to the chief or back to the last other stream
+selected before it.  Long transcript lines wrap, the
+prompt input wraps and grows with a cursor and history, and the model and thinking-level pickers
+have live search.  On terminals narrower than 80 columns the board switches to a single-pane layout
+that shows only the focused pane while Tab cycles streams, transcript and permissions.  Open permission requests stay non-modal until permissions has focus: they show as "! N perm" badges
+in the header, banner and stream cards and the banner tells the owner to Tab to Permissions, while
+the full question, detail and options appear only in the focused popup.  After an answer the
+transcript and the permissions inbox name who answered the request (owner or chief auto).  The
+permissions inbox grows with the number of open requests up to a cap of eight content rows and
+shows a +N more row when requests overflow.  Prompts and steering messages are logged in the stream transcript and survive a
+restart: the person's lines are labeled
+.I you:
+while chief or supervisor prompts carry that sender's name.  Thinking-level changes reported by
+the backend or made from the console are logged as
+.IR "\-\- thinking level: <level> \-\-" .
+An error from
+.B set_thinking_level
+leaves the old level in place.
 .SH TUI KEYS
 .TP
-.B Tab
-Cycle focus between streams, log and permissions.
+.B ?
+Open the full-screen keyboard help overlay, grouped by pane and input mode; Esc, ? or q closes
+it and j/k or PgUp/PgDn scroll it.  The footer under the panes shows only the keys for the
+focused pane and active mode, fitted to the terminal width without clipping, while connection and
+permission notices stay in the banner line above.
+.TP
+.B Tab / h / l
+Cycle focus between streams, log and permissions; h and l move to the previous or next pane.  On
+terminals narrower than 80 columns only the focused pane is drawn, and Tab reaches all three.
+.TP
+.B o
+Toggle zoom: expand the focused pane, such as the transcript, to the full body and hide the other
+panes; press o again to restore the split layout.  Zoom uses o rather than Z so it cannot be
+confused with z sleep.
 .TP
 .B j / k
-Move in the focused list; when the log is focused, scroll it.
+Move in the focused list; when the log is focused, scroll it by a line.  A count prefix repeats
+the motion (for example 5j or 3k) while no permission request is waiting, because digits answer
+open permission options.  gg and G jump to the first or last stream, permission or transcript
+edge, and N G jumps to the N-th item or event.  Ctrl+U and Ctrl+D move half a page.  In the
+transcript J and K move a highlighted message cursor between logged events; G returns to the
+tail, and the transcript follows new events only while at the bottom; its scroll position clamps to
+the real overflow so short logs keep their bottom lines when the pane grows, and when scrolled away
+it keeps the visible rows anchored while the title shows how many new lines arrived below.  Long tool results
+and command-output blocks start collapsed as a summary row with their line count, and Enter on the
+selected message expands or collapses that block while cursor, yank and image hitboxes stay
+aligned.  Named groups render as navigable header rows in first-seen order showing a collapse
+arrow, the group name, member count and aggregated permission, waiting/crashed and unread badges;
+ungrouped streams stay plain rows and the chief row stays pinned at the bottom of the stream pane
+while the other rows scroll to keep the selection in view.  Enter on a group header collapses or
+expands its member rows; collapsing hides them and keeps the header highlighted while the
+transcript stays on the last selected stream, and [ / ] attention jumps expand a collapsed target
+group before selecting its member.
+.TP
+.B /
+In normal mode, open transcript search outside the prompt input.  Type the query and press
+Enter to select the next matching message from the message cursor, wrapping around; Ctrl+N and
+Ctrl+P move to the next or previous match, Esc cancels, and a missing match is named.
+.TP
+.B y / Y
+Yank the message at the transcript message cursor (y), or the selected stream's last agent reply
+(Y), as original contiguous text without transcript prefixes or TUI wrapping, keeping source
+newlines.  The text goes to the clipboard through OSC 52, falling back to a system clipboard
+helper (wl-copy, xclip, xsel, pbcopy) when available; a notice names the copied stream and
+message.  Copied text is capped at 1000000 characters.
+.TP
+.B Space
+Jump to the chief stream, or when the chief is already selected, return to the last other stream
+selected before jumping to it; the selected transcript is loaded either way.
+.TP
+.B [ / ]
+Jump to the previous or next stream that needs the owner (a waiting permission, a crash or unread
+events), wrapping around the board and loading its transcript; Russian
+.BR х / ъ
+press the same keys.
 .TP
 .B i / Enter
-Open the prompt input: it wraps and grows with multi-line text and has a cursor.  Enter sends a
-prompt, Shift+Enter, Alt+Enter, Ctrl+J or a trailing backslash before Enter inserts a newline,
-Ctrl+S sends a steer, Esc cancels.  Arrows, Home/End (Ctrl+A/Ctrl+E/Ctrl+B/Ctrl+F) move the
-cursor; Backspace/Delete, Ctrl+W/Alt+D, Ctrl+U/Ctrl+K and Ctrl+Y edit words and lines; Up/Down
-move between lines and browse prompt history; Ctrl+C clears then quits and Ctrl+D exits an empty
-editor.  A prompt sent while the stream is busy is queued until the running turn ends and the
-banner says so; steer with Ctrl+S or abort with x to affect the current turn.
+Open the prompt input: it wraps and grows with multi-line text and has a cursor, and its prompt
+line names the target stream (to dev, or to the chief robot icon and chief).  Each stream keeps
+its own draft, cursor and prompt history with a merged global history fallback; switching streams
+restores the stream's draft and reconnecting keeps it.  Enter sends a prompt, Shift+Enter,
+Alt+Enter, Ctrl+J or a trailing backslash before Enter inserts a newline, Ctrl+S sends a steer,
+and Esc leaves the input while keeping the draft for that stream.  Arrows, Home/End
+(Ctrl+A/Ctrl+E/Ctrl+B/Ctrl+F) move the cursor; Backspace/Delete, Ctrl+W/Alt+D, Ctrl+U/Ctrl+K and
+Ctrl+Y edit words and lines; Up/Down move between lines and browse prompt history; Ctrl+C clears
+then quits and Ctrl+D exits an empty editor.  A prompt sent while the stream is busy is queued
+until the running turn ends and the banner says so; steer with Ctrl+S or abort with x to affect
+the current turn.
 .TP
 .B !command / !!command
 In the prompt input, a leading ! runs command in the selected stream's workdir through its
-agent backend, streams its output into the transcript and includes it in the next model
-context; !! runs it without adding the output to the model context.  The input hint switches
-to bash mode while the text starts with !.
+agent backend and streams its output into the transcript as a block framed above and below by
+green rules, with terminal ANSI colors preserved; the command and its output are never sent to
+the agent's context (!!command is accepted as an alias).  The input hint switches to bash mode
+while the text starts with !; the command is scoped to the input target stream and follows that
+stream's draft.
 .TP
 .B /command
 In the prompt input, a leading / opens a filtered command menu: Tab completes the selected
 command with a space, Up/Down choose, Enter runs it and Esc closes the menu before leaving the
-input.  Built-in commands are /model [provider/model], /new, /abort, /wake, /sleep, /select,
-/refresh, /help and /quit; unknown /text is sent to the agent as a prompt.
+input.  Built-in commands are /model [provider/model], /thinking [level] (open the level picker
+or set the selected stream's level), /new, /abort, /wake, /sleep, /select, /zoom, /refresh,
+/reasoning (opens the live reasoning overlay), /access (opens the chief access overlay), /help
+(opens the keyboard help overlay) and /quit; unknown /text is sent to the agent as a prompt.  The
+.B /access
+overlay shows the chief permission policy mode ask or auto with a one-line consequence, the chief
+stream and config file path, guidance rules, and grouped path and command allow/deny rules with
+.IR built-in
+or
+.I orch.json
+source badges, marking allows shadowed by a same-pattern deny; j/k, PgUp/PgDn and g/G scroll and
+Esc or q closes it.  Inside the overlay,
+.B p
+toggles ask/auto after a confirmation naming the consequence,
+.B a
+adds and
+.B x
+removes an override rule through a type/action/pattern wizard with glob syntax hints, and
+.B r
+resets all orch.json overrides after confirmation.  Edits are validated and saved atomically to
+orch.json, applied live, journaled with the actor, and refused with a readable sentence while the
+chief is busy; dirty and error state are shown inline and a rejected pattern keeps the draft,
+while Esc cancels a wizard or confirmation back to the overlay.
+.TP
+.B v
+Open a scrollable live reasoning overlay for the selected stream: j/k, PgUp/PgDn and g/G scroll
+and Esc, v or q closes it.  While a stream is working its card shows a compact
+.I "thinking: <last line>"
+indicator.  The backend maps thinking deltas and final thinking blocks into a bounded ephemeral
+buffer that is not written to the journal or snapshots, is marked finished at turn end and is
+cleared by a new session.
 .TP
 .B x
 Abort the selected stream's turn.
 .TP
 .B w / z
 Wake (start) the selected sleeping stream's agent process, or stop an idle selected stream's
-process.  The chief stream always runs and cannot be stopped; a busy stream must be aborted
-first.
+process after a confirmation popup: y or Enter confirms and Esc or any other key cancels.  The
+popup warns when the selected stream is busy (the supervisor refuses to stop it until its turn is
+aborted), and the chief stream always runs and cannot be stopped.
 .TP
 .B m
 Open the model picker from the backend catalog with a live search input: typing filters
 provider/model by case-insensitive tokens, Backspace edits the query and Ctrl+U clears it.
-Up/Down, PgUp/PgDn and Home/End move over the filtered list and Enter switches the stream's
-model; Esc cancels.
+Up/Down (Ctrl+N/Ctrl+P), PgUp/PgDn, Ctrl+D and Home/End move over the filtered list and Enter
+switches the stream's model; Esc cancels.
+.TP
+.B t
+Open the thinking-level picker beside the model picker with the same live search and navigation
+keys.  It lists off, minimal, low, medium, high, xhigh and max (plus an unknown current level if
+the backend reported one), marks the current level, and Enter sends set_thinking_level for the
+selected stream; Esc cancels.
 .TP
 .B n
 Ask to start a fresh session for the selected stream; Enter or
@@ -472,10 +687,20 @@ old log is archived, like
 from a terminal.
 .TP
 .B a / f / d
-Answer the selected permission request with allow-once, allow-for-stream or deny.
+Answer the selected permission request with allow-once, allow-for-stream or deny.  These keys
+only act while the permissions pane has focus, so they cannot answer by accident while reading
+the transcript or another pane.  Deny and remember-for-session choices open a
+.I "Confirm permission answer"
+popup and require y or Enter; Esc or any other key cancels and leaves the request open.
 .TP
 .B 1 .. 9
-Answer the selected permission request with the numbered offered option.
+Answer the selected permission request with the numbered offered option while the permissions
+pane has focus; deny and session options still ask for confirmation.
+.TP
+.B PgUp / PgDn
+Scroll the focused permission popup's question and detail text while a request is waiting; the
+numbered options stay pinned in a separate bottom part of the popup.  Without a focused request
+they scroll the transcript.
 .TP
 .B s
 Toggle select/copy mode.  In select mode terminal mouse capture is released so dragging over the
@@ -491,8 +716,14 @@ The transcript shows an
 line for image tool results; clicking the path opens it with the system opener (while mouse
 capture is on).
 .TP
+.B p
+Open the Supervisor panel (also /supervisor in the prompt): it shows connection state, socket
+path, owned PID or attached state, the tail of serve.log, and the actions r to reload the config
+live, R to restart the supervisor with a y/Enter confirmation warning that active turns are
+interrupted, and p or Esc to close it.
+.TP
 .B r / q
-Refresh the board or quit. A banner says
+Refresh the board or quit; inside the Supervisor panel r reloads the config live. A banner says
 .I supervisor unavailable \-\-\- reconnecting...
 while the supervisor is absent.
 .SH MCP TOOLS
@@ -563,10 +794,9 @@ event when it tries to start (the chief on restore) while other streams keep wor
 existing key is restored from its
 .I streams/<key>.json
 snapshot, which overrides a changed workdir/label/backend row in
-.I orch.json ;
-delete that snapshot while
-.B serve
-is stopped to apply such a change or to remove the stream.
+.I orch.json
+until the next live reload; a reload updates the snapshot and applies changed rows to idle
+streams, and removing the row stops the stream and deletes its snapshot (the event log is kept).
 .SH FILES
 .TP
 .I orch.json

@@ -179,7 +179,11 @@ fn prompt_prints_the_streams_events_in_order_from_another_process() -> TestResul
     assert!(output.status.success(), "prompt failed: {}", String::from_utf8_lossy(&output.stderr));
     let stdout = String::from_utf8(output.stdout)?;
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines, vec!["dev: message: echo: hello world", "dev: turn ended"]);
+    assert_eq!(
+        lines,
+        vec!["dev: prompt from person: hello world", "dev: message: echo: hello world", "dev: turn ended",],
+        "the prompt and the stream's events print in order"
+    );
     Ok(())
 }
 
@@ -806,5 +810,44 @@ fn install_script_help_and_syntax_are_valid() -> TestResult {
     assert!(!refused.status.success(), "the whole script under sudo is refused");
     let stderr = String::from_utf8(refused.stderr)?;
     assert!(stderr.contains("without sudo"), "refusal says to run without sudo: {stderr}");
+    Ok(())
+}
+
+#[test]
+fn reload_command_asks_the_supervisor_to_reread_its_config() -> TestResult {
+    let temp = TempSocket::new("reload")?;
+    let config_path = temp.dir().join("orch.json");
+    let initial = r#"{ "streams": [
+        { "key": "dev", "workdir": "/tmp/dev", "backend": "echo", "model": { "provider": "p", "model": "m" } },
+        { "key": "chief", "workdir": "/tmp/chief", "backend": "echo", "model": { "provider": "p", "model": "m" } }
+    ], "chief": { "stream": "chief" } }"#;
+    std::fs::write(&config_path, initial)?;
+    let workspace = WorkspaceConfig::parse(initial)?;
+    let supervisor = Arc::new(Supervisor::with_config(SupervisorConfig {
+        chief: Some(key("chief")?),
+        chief_instructions: Some(orch_supervisor::chief_system_prompt(&workspace)),
+        config_path: Some(config_path.clone()),
+        ..SupervisorConfig::default()
+    })?);
+    supervisor.register(Box::new(EchoBackend))?;
+    for spec in &workspace.streams {
+        supervisor.add_stream(spec.clone())?;
+    }
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+
+    let updated = initial.replace(
+        "},
+        { \"key\": \"chief\"",
+        "},
+        { \"key\": \"qa\", \"workdir\": \"/tmp/qa\", \"backend\": \"echo\", \"model\": { \"provider\": \"p\", \"model\": \"m\" } },
+        { \"key\": \"chief\"",
+    );
+    assert_ne!(updated, initial, "the test edit adds a stream");
+    std::fs::write(&config_path, updated)?;
+    let output = run_orch(&["reload", "--socket", &server.path().to_string_lossy()])?;
+    assert!(output.status.success(), "reload failed: {}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("added: qa"), "the summary names the new stream: {stdout}");
+    assert!(supervisor.stream(&key("qa")?).is_ok(), "the new stream is registered live");
     Ok(())
 }

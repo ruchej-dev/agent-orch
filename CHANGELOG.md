@@ -3,6 +3,140 @@
 What a person using Orch notices, newest first. One line per change with its task id. Groups per
 release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edits add no line.
 
+## 0.6.0 - 2026-12-21
+
+### Added
+
+- Streams can be assigned to named `group` lists in `orch.json`; the supervisor carries the
+  group through snapshots and StreamView and updates it on live reload without restarting the
+  stream, while `orch tui` renders navigable group headers (counts, aggregated attention/unread
+  badges) in first-seen order with ungrouped rows and the pinned chief distinct. `Enter` on a
+  header collapses/expands its members, collapsing moves selection to the header while keeping the
+  last stream's transcript, and `[`/`]` attention jumps expand a collapsed target group before
+  selecting its stream (B28).
+- The `orch tui` `/access` overlay can now edit the chief access policy: `p` toggles
+  `ask`/`auto` with a consequence confirmation, `a`/`x` open a type/action/pattern wizard to add
+  or remove path/command overrides with syntax hints, and `r` resets overrides after confirmation.
+  Edits are validated and saved atomically to `orch.json`, applied live, journaled with the actor,
+  refused while the chief is busy, and show dirty/error state inline without losing the draft (B27).
+- `orch tui` gains a `/access` overlay showing the chief's effective access policy (`ask` or
+  `auto`) with its one-line consequence, guidance rules, the config file path, and grouped path
+  and command allow/deny rules with built-in or `orch.json` source badges, shadowed allows and the
+  backend's built-in chief permission summary (B26).
+- Working streams in `orch tui` show a compact `thinking: <last line>` indicator from live
+  model reasoning, and `v` / `/reasoning` opens a scrollable live reasoning overlay for the
+  selected stream; the bounded buffer is ephemeral (not journaled or snapshotted), finishes at
+  turn end and clears on a new session (B24).
+- `orch tui` keeps open permission requests non-modal until the permissions pane has focus
+  (visible as `! N perm` badges in the header, banner and stream cards), gates `a`/`f`/`d` and
+  `1..9` answers to that focus, asks `y`/`Enter` to confirm deny or remember-for-session choices,
+  and records who answered (owner or chief auto) in the transcript and inbox (B23).
+- `orch tui` replaces the one-line shortcut wall with focus- and mode-aware key hints that fit
+  the footer without clipping, keeps the connection and permission banners separate, and adds a
+  full-screen grouped keyboard help overlay on `?` (closed with `Esc`, `?` or `q`) that the slash
+  menu exposes through `/help` alongside `/zoom` (B22).
+- `orch tui` switches to a single-pane layout on terminals narrower than 80 columns with `Tab`
+  cycling streams, transcript and permissions, zooms the focused pane (such as the transcript) to
+  the full body with `Z`, and grows the permissions inbox with open requests up to a cap with a
+  `+N more` overflow row (B21).
+- `orch tui` auto-starts a detached `orch serve` when the socket is absent and attaches to an
+  existing one, so killing or restarting the TUI leaves the supervisor alive and the next TUI
+  reconnects; a `p` / `/supervisor` panel shows connection state, socket, owned PID and log tail
+  with live config reload (`r`) and a confirmed supervisor restart (`R`) via a new socket
+  `shutdown` command (B29).
+- `orch tui` keeps a scrolled-away transcript anchored when new events arrive and shows
+  `↓ N new line(s) below` in the title, and collapses long tool results and command-output blocks
+  to a line-count summary that `Enter` expands or collapses without breaking the message cursor,
+  yank or image hitboxes (B25).
+- `orch tui` keeps the input draft, cursor and prompt history per stream (with merged global
+  history fallback), restores the draft on stream switch and reconnect, names the target stream
+  on the prompt line (with the chief robot icon), keeps `!` commands scoped to that target, and
+  leaves the draft in place on `Esc` (B20).
+- `orch tui` yanks a message at the transcript cursor (`y`) or the selected stream's last agent
+  reply (`Y`) as plain contiguous text through OSC 52 with a clipboard-helper fallback, showing
+  a notice naming the copied stream and message (B19).
+- `orch tui` supports vim-like motions (`gg`/`G`, count prefixes, `Ctrl+U`/`Ctrl+D`, `h`/`l` pane
+  switching, picker `Ctrl+N`/`Ctrl+P`/`Ctrl+D`), a highlighted transcript message cursor (`J`/`K`),
+  transcript search (`/`, `Ctrl+N`/`Ctrl+P`), and follow-tail only while at the bottom, with
+  Russian layout keys working for the motions too (B18).
+- Stream cards in `orch tui` show unread and attention badges (`● N`, `! N perm`, `! crashed`), the
+  header summarizes working/waiting/crashed/unread and the chief's state, `[` and `]` jump to the
+  previous/next stream needing the owner, and `--notify` rings the terminal bell when a stream
+  starts waiting for permission or crashes (B17).
+
+### Fixed
+
+- Scrolling up in the `orch tui` transcript no longer clips the bottom lines when the transcript
+  is shorter than the pane or the terminal grows taller; the scroll position clamps to the real
+  line overflow.
+
+### Changed
+
+- `orch tui` toggles zoom with `o` instead of `Z` so it cannot be confused with `z` sleep, queues
+  `/sleep` and `z` behind a confirmation popup (with a warning for busy streams) before stopping a
+  stream, and shows a banner notice with the detached supervisor pid and `p` panel hint when it
+  auto-starts `orch serve`.
+
+## 0.5.0 - 2026-12-21
+
+### Added
+
+- The chief stream shows a robot icon 🤖 to the left of its name in its stream row and transcript
+  title so it stands out in the console (B15).
+- Working streams animate a braille spinner before `working` in their stream card and the selected
+  stream info line, like pi's working indicator, so the console shows when an agent is thinking
+  (B16).
+- The chief stream now gets broad built-in tool permissions in every project (path/write/edit,
+  bash and external directories allowed, with critical secrets, privilege escalation and
+  destructive commands still denied), and `chief.permission.allow`/`deny` path and command
+  patterns in `orch.json` extend those defaults live without restarting (X19).
+- The running supervisor reloads `orch.json` live (automatically when the file changes and on
+  `orch reload`): it adds new streams, stops and removes dropped streams, and applies changed
+  models, workdirs, labels, chief instructions/rules, permission policy and `idle_sleep_seconds`
+  without restarting or interrupting unchanged live streams; conflicting changes to busy streams
+  are refused with a readable sentence (A5).
+
+### Fixed
+
+- A pi RPC record over 4 MiB (for example a large tool result) no longer kills the stream and
+  leaves it stuck working: pi records are read up to 16 MiB, a larger record is logged as failed
+  and skipped without losing the reader, and a fatal reader error ends the session so the stream
+  moves to crashed (X18).
+
+## 0.4.0 - 2026-12-20
+
+### Added
+
+- Streams track their agent's thinking level end to end: the pi backend reports and sets it,
+  the supervisor and protocol carry it, `orch thinking <stream> <level>` sets it from the CLI,
+  and `orch tui` shows it on stream cards and the info line, opens a searchable level picker with
+  `t` or `/thinking [level]`, and logs level changes in the transcript (C11, B13).
+- `Space` in `orch tui` toggles between the chief stream and the last other stream selected
+  before jumping to the chief (B14).
+
+## 0.3.1 - 2026-12-20
+
+### Fixed
+
+- A person's `!` terminal command no longer reaches the agent's context: its output renders as a
+  separate block framed by green rules, with the command's ANSI colors mapped to terminal colors
+  and stray escape artifacts removed (B12).
+
+## 0.3.0 - 2026-12-20
+
+### Added
+
+- The chief stream row is pinned at the bottom of the stream list, the other streams scroll above
+  it to keep the selected card visible, and `Space` jumps straight to the chief stream (B11).
+
+### Fixed
+
+- Prompts and steering messages sent to a stream are now logged in its transcript with their sender
+  (`you:` for the person, the actor's name for the chief or supervisor) and survive a supervisor
+  restart (X15).
+- The `Permission Required` popup is split into a scrollable text part (`PgUp`/`PgDn`) and a pinned
+  answer-options part, so a long question and detail no longer push the choices off-screen (X16).
+
 ## 0.2.0 - 2026-12-20
 
 ### Added

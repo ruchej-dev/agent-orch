@@ -2,7 +2,12 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use orch_core::json::Json;
-use orch_core::{AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
+
+use orch_core::{
+    AgentEvent, AgentUsage, ModelChoice, PermissionAnswer, PermissionRequest, REASONING_BUFFER_CHAR_LIMIT, Status,
+    StreamKey,
+};
+use orch_supervisor::PermissionRules;
 use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
 use orch_supervisor::{
     ModelCatalog, SendCommand, SendOutcome, StreamSpec, StreamView, Supervisor, SupervisorConfig, SupervisorError,
@@ -145,6 +150,7 @@ fn two_streams_move_independently_through_idle_working_waiting_and_idle() -> Tes
         key: _,
         workdir: _,
         label: _,
+        group: _,
         backend: _,
         model: _,
         status: _,
@@ -152,7 +158,10 @@ fn two_streams_move_independently_through_idle_working_waiting_and_idle() -> Tes
         pending_prompts: _,
         open_permissions: _,
         usage: _,
+        thinking_level: _,
         resources: _,
+        reasoning: _,
+        reasoning_finished: _,
     } = dev_view.clone();
     assert_eq!(dev_view.label.as_deref(), Some("development"));
     assert_eq!(dev_view.model, ModelChoice { provider: Some("p".to_owned()), model: "m1".to_owned() });
@@ -218,6 +227,21 @@ fn a_prompt_during_a_turn_is_queued_and_steer_and_abort_reach_the_running_turn()
     assert_eq!(supervisor.stream(&dev)?.pending_prompts, 1);
     assert_eq!(supervisor.send(&dev, SendCommand::Steer("hurry".to_owned()))?, SendOutcome::Steered);
     assert_eq!(supervisor.send(&dev, SendCommand::Abort)?, SendOutcome::Aborted);
+    let logged_prompts: Vec<AgentEvent> = supervisor
+        .recent_events(&dev, None)?
+        .into_iter()
+        .map(|logged| logged.event)
+        .filter(|event| matches!(event, AgentEvent::Prompt { .. }))
+        .collect();
+    assert_eq!(
+        logged_prompts,
+        vec![
+            AgentEvent::Prompt { sent_by: "person".to_owned(), text: "first".to_owned() },
+            AgentEvent::Prompt { sent_by: "person".to_owned(), text: "second".to_owned() },
+            AgentEvent::Prompt { sent_by: "person".to_owned(), text: "hurry".to_owned() },
+        ],
+        "started, queued and steered messages are logged as they are accepted"
+    );
     assert_eq!(
         control.calls(&dev),
         vec![FakeCall::Prompt("first".to_owned()), FakeCall::Steer("hurry".to_owned()), FakeCall::Abort,]
@@ -240,6 +264,12 @@ fn a_prompt_during_a_turn_is_queued_and_steer_and_abort_reach_the_running_turn()
 
     assert!(control.emit(&dev, AgentEvent::TurnEnded));
     wait_for_status(&events, &dev, Status::Idle)?;
+    let queued_logged = supervisor
+        .recent_events(&dev, None)?
+        .into_iter()
+        .filter(|logged| logged.event == AgentEvent::Prompt { sent_by: "person".to_owned(), text: "second".to_owned() })
+        .count();
+    assert_eq!(queued_logged, 1, "the queued prompt is logged once, not again on delivery");
     assert_eq!(supervisor.send(&dev, SendCommand::Abort)?, SendOutcome::Idle);
     let steer_error =
         supervisor.send(&dev, SendCommand::Steer("late".to_owned())).err().map(|error| error.0).unwrap_or_default();
@@ -283,6 +313,33 @@ fn a_crashed_session_reports_its_exit_code_and_restarts() -> TestResult {
 
     let not_crashed = supervisor.restart(&dev).err().map(|error| error.0).unwrap_or_default();
     assert!(not_crashed.contains("not crashed"), "restart of a live stream is refused: {not_crashed}");
+    Ok(())
+}
+
+#[test]
+fn a_backend_stream_failure_is_logged_and_moves_the_stream_out_of_working() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("first".to_owned()))?, SendOutcome::Started);
+    wait_for_status(&events, &dev, Status::Working)?;
+
+    let message = "pi RPC stream error: a record is larger than 16777216 bytes".to_owned();
+    assert!(control.emit(&dev, AgentEvent::Failed { message: message.clone() }));
+    assert!(control.emit(&dev, AgentEvent::Exited { code: None }));
+    wait_for_status(&events, &dev, Status::Crashed)?;
+    let view = supervisor.stream(&dev)?;
+    assert_eq!(view.status, Status::Crashed);
+    assert_eq!(view.exit_code, None);
+    let recent = supervisor.recent_events(&dev, None)?;
+    assert!(
+        recent
+            .iter()
+            .any(|logged| matches!(&logged.event, AgentEvent::Failed { message: logged } if logged == &message)),
+        "the reader failure is recorded in the stream log: {recent:?}"
+    );
     Ok(())
 }
 
@@ -389,6 +446,25 @@ fn set_model_updates_the_record_the_backend_and_the_next_launch() -> TestResult 
     supervisor.restart(&dev)?;
     wait_for_status(&events, &dev, Status::Idle)?;
     assert_eq!(control.launches(&dev).get(1).map(|launch| launch.model.clone()), Some(next));
+    Ok(())
+}
+
+#[test]
+fn set_thinking_level_updates_the_view_and_agent_events_update_it_too() -> TestResult {
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    assert_eq!(supervisor.stream(&dev)?.thinking_level, None);
+
+    supervisor.set_thinking_level(&dev, "high".to_owned())?;
+    assert_eq!(supervisor.stream(&dev)?.thinking_level.as_deref(), Some("high"));
+    assert_eq!(control.calls(&dev), vec![FakeCall::SetThinkingLevel("high".to_owned())]);
+
+    assert!(control.emit(&dev, AgentEvent::ThinkingLevelChanged { level: "low".to_owned() }));
+    wait_for_agent_seq(&events, &dev, 2)?;
+    assert_eq!(supervisor.stream(&dev)?.thinking_level.as_deref(), Some("low"));
     Ok(())
 }
 
@@ -877,5 +953,144 @@ fn idle_non_chief_streams_sleep_after_the_timeout_while_the_chief_stays() -> Tes
     assert_eq!(supervisor.stream(&chief)?.status, Status::Idle, "the chief stays awake");
     assert_eq!(supervisor.send(&dev, SendCommand::Prompt("wake".to_owned()))?, SendOutcome::Started);
     assert_eq!(supervisor.stream(&dev)?.status, Status::Working, "a prompt wakes a sleeping stream");
+    Ok(())
+}
+
+#[test]
+fn reasoning_is_bounded_ephemeral_and_marked_finished_at_turn_end() -> TestResult {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos())
+        .unwrap_or(0);
+    let state_dir = std::env::temp_dir().join(format!("orch-supervisor-reasoning-{}-{unique}", std::process::id()));
+    let config = SupervisorConfig { state_dir: Some(state_dir.clone()), ..SupervisorConfig::default() };
+    let (supervisor, control) = setup(config)?;
+    let events = supervisor.subscribe()?;
+    let dev = key("dev")?;
+    supervisor.add_stream(spec("dev", "/tmp/dev", "m1")?)?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("think".to_owned()))?, SendOutcome::Started);
+
+    assert!(control.emit(&dev, AgentEvent::Reasoning { text: "first step\n".to_owned() }));
+    assert!(control.emit(&dev, AgentEvent::Reasoning { text: "second step".to_owned() }));
+    let mut saw_reasoning = false;
+    for _ in 0..40 {
+        if let Ok(SupervisorEvent::Reasoning { key, reasoning, finished }) =
+            events.recv_timeout(Duration::from_millis(50))
+            && key == dev
+            && reasoning.as_deref() == Some("first step\nsecond step")
+        {
+            assert!(!finished, "live reasoning is not finished yet");
+            saw_reasoning = true;
+            break;
+        }
+    }
+    assert!(saw_reasoning, "the supervisor pushes the accumulated reasoning buffer");
+    let view = supervisor.stream(&dev)?;
+    assert_eq!(view.reasoning.as_deref(), Some("first step\nsecond step"));
+    assert!(!view.reasoning_finished);
+
+    let huge = "z".repeat(REASONING_BUFFER_CHAR_LIMIT + 1000);
+    assert!(control.emit(&dev, AgentEvent::Reasoning { text: huge }));
+    let bounded = supervisor.stream(&dev)?.reasoning.unwrap_or_default();
+    assert_eq!(bounded.chars().count(), REASONING_BUFFER_CHAR_LIMIT, "the reasoning buffer is bounded");
+    assert!(bounded.ends_with("zzz"), "the buffer keeps the newest reasoning");
+
+    // Ephemeral: reasoning is not in the logged event ring, snapshot or event log.
+    let recent = supervisor.recent_events(&dev, None)?;
+    assert!(
+        !recent.iter().any(|logged| matches!(logged.event, AgentEvent::Reasoning { .. })),
+        "reasoning stays out of the log ring"
+    );
+    let snapshot = std::fs::read_to_string(state_dir.join("streams/dev.json")).unwrap_or_default();
+    let log = std::fs::read_to_string(state_dir.join("logs/dev.jsonl")).unwrap_or_default();
+    assert!(
+        !snapshot.contains("zzz") && !snapshot.contains("reasoning"),
+        "reasoning is not in the snapshot: {snapshot}"
+    );
+    assert!(!log.contains("zzz") && !log.contains("reasoning"), "reasoning is not in the durable event log: {log}");
+
+    assert!(control.emit(&dev, AgentEvent::TurnEnded));
+    let mut finished = false;
+    let mut status_idle = false;
+    for _ in 0..40 {
+        match events.recv_timeout(Duration::from_millis(50)) {
+            Ok(SupervisorEvent::Reasoning { key, reasoning, finished: done }) if key == dev && done => {
+                assert!(reasoning.is_some());
+                finished = true;
+            }
+            Ok(SupervisorEvent::StatusChanged { key, status: Status::Idle }) if key == dev => status_idle = true,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        if finished && status_idle {
+            break;
+        }
+    }
+    assert!(finished, "turn end marks the reasoning finished");
+    let ended = supervisor.stream(&dev)?;
+    assert!(ended.reasoning_finished && ended.status == Status::Idle);
+
+    supervisor.new_session(&dev)?;
+    let reset = supervisor.stream(&dev)?;
+    assert_eq!(reset.reasoning, None, "a new session clears reasoning");
+    assert!(!reset.reasoning_finished);
+    let _ = std::fs::remove_dir_all(&state_dir);
+    Ok(())
+}
+
+#[test]
+fn chief_access_reports_policy_rules_overrides_builtin_rules_and_shadowed_allows() -> TestResult {
+    let chief = key("chief")?;
+    let builtin = PermissionRules {
+        allow_paths: vec!["*".to_owned(), "**/.env.example".to_owned()],
+        deny_paths: vec!["**/.ssh/**".to_owned()],
+        allow_commands: vec!["*".to_owned()],
+        deny_commands: vec!["sudo *".to_owned()],
+    };
+    let overrides = PermissionRules {
+        allow_paths: vec!["/var/tmp/*".to_owned(), "**/.ssh/**".to_owned()],
+        deny_paths: vec!["**/custom-secret/**".to_owned()],
+        allow_commands: vec!["cargo *".to_owned(), "sudo *".to_owned()],
+        deny_commands: vec!["curl *".to_owned()],
+    };
+    let config = SupervisorConfig {
+        chief: Some(chief.clone()),
+        chief_permission_policy: orch_supervisor::ChiefPermissionPolicy::Auto,
+        chief_permission_rules: vec!["never touch ~/.ssh".to_owned()],
+        chief_permissions: overrides.clone(),
+        config_path: Some(std::path::PathBuf::from("/tmp/orch.json")),
+        ..SupervisorConfig::default()
+    };
+    let (supervisor, control) = setup(config)?;
+    control.set_chief_permission_rules(builtin.clone());
+    supervisor.add_stream(spec("chief", "/tmp/chief", "m1")?)?;
+    let access = supervisor.chief_access()?;
+    assert_eq!(access.chief.as_deref(), Some("chief"));
+    assert_eq!(access.policy, "auto");
+    assert_eq!(access.rules, vec!["never touch ~/.ssh".to_owned()]);
+    assert_eq!(access.overrides, overrides);
+    assert_eq!(access.builtin, builtin);
+    assert_eq!(access.config_path.as_deref(), Some("/tmp/orch.json"));
+    let rule = |kind: &str, action: &str, pattern: &str, source: &str| -> Option<bool> {
+        access
+            .effective
+            .iter()
+            .find(|rule| rule.kind == kind && rule.action == action && rule.pattern == pattern && rule.source == source)
+            .map(|rule| rule.shadowed)
+    };
+    assert_eq!(rule("path", "allow", "*", "built-in"), Some(false));
+    assert_eq!(rule("path", "deny", "**/.ssh/**", "built-in"), Some(false));
+    assert_eq!(rule("path", "allow", "**/.ssh/**", "orch.json"), Some(true), "a deny shadows the same-pattern allow");
+    assert_eq!(rule("path", "allow", "/var/tmp/*", "orch.json"), Some(false));
+    assert_eq!(rule("path", "deny", "**/custom-secret/**", "orch.json"), Some(false));
+    assert_eq!(rule("command", "allow", "*", "built-in"), Some(false));
+    assert_eq!(
+        rule("command", "allow", "sudo *", "orch.json"),
+        Some(true),
+        "a deny shadows the same-pattern command allow"
+    );
+    assert_eq!(rule("command", "deny", "curl *", "orch.json"), Some(false));
+    assert_eq!(rule("command", "allow", "cargo *", "orch.json"), Some(false));
     Ok(())
 }

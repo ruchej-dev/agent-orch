@@ -20,6 +20,7 @@
     clippy::unreachable
 )]
 
+mod chief;
 mod client;
 mod config;
 mod journal;
@@ -30,13 +31,16 @@ pub mod server;
 mod state;
 mod supervisor;
 
+pub use chief::{chief_system_prompt, ensure_chief};
 pub use client::{ClientError, SocketClient};
 pub use config::{ChiefPermissionPolicy, ConfigError, StreamSpec, WorkspaceConfig};
 pub use orch_backend::{
-    AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog, TOOL_SERVER_NAME, ToolServer, fake,
+    AgentBackend, AgentSession, BackendError, EventSink, LaunchSpec, ModelCatalog, PermissionRules, TOOL_SERVER_NAME,
+    ToolServer, fake,
 };
 pub use runtime::{LoggedEvent, StreamView};
 pub use server::{ServerError, SocketServer};
 pub use supervisor::{
-    OpenPermission, SendCommand, SendOutcome, Supervisor, SupervisorConfig, SupervisorError, SupervisorEvent,
+    ChiefAccess, ChiefAccessRule, ChiefAccessUpdate, OpenPermission, ReloadSummary, SendCommand, SendOutcome,
+    Supervisor, SupervisorConfig, SupervisorError, SupervisorEvent,
 };

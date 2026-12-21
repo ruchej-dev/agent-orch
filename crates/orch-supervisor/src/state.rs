@@ -92,6 +92,17 @@ impl StateStore {
         })
     }
 
+    pub(crate) fn remove_record(&self, key: &StreamKey) -> Result<(), SupervisorError> {
+        let path = self.stream_path(key);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => {
+                Err(SupervisorError::new(format!("cannot remove stream snapshot `{}`: {error}", path.display())))
+            }
+        }
+    }
+
     pub(crate) fn append_event(&self, key: &StreamKey, logged: &LoggedEvent) -> Result<(), SupervisorError> {
         let dir = self.logs_dir();
         std::fs::create_dir_all(&dir).map_err(|error| {
@@ -228,7 +239,7 @@ fn parse_record(json: &Json) -> Result<StreamRecord, String> {
     let mut order = 0usize;
     for (name, value) in fields {
         match name.as_str() {
-            "key" | "workdir" | "label" | "backend" | "model" => {
+            "key" | "workdir" | "label" | "group" | "backend" | "model" => {
                 spec_fields.push((name.clone(), value.clone()));
             }
             "status" => {

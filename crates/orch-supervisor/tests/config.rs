@@ -42,7 +42,7 @@ fn the_stream_row_has_no_project_fields() -> Result<(), Box<dyn std::error::Erro
         r#"{ "streams": [ { "key": "dev", "workdir": "/w", "backend": "fake", "model": { "provider": "p", "model": "m" } } ] }"#,
     )?;
     let spec = config.streams.first().ok_or("missing stream")?;
-    let StreamSpec { key: _, workdir: _, label: _, backend: _, model } = spec;
+    let StreamSpec { key: _, workdir: _, label: _, group: _, backend: _, model } = spec;
     let ModelChoice { provider: _, model: _ } = model;
     Ok(())
 }
@@ -177,5 +177,71 @@ fn chief_object_settings_store_instructions_policy_and_rules() -> Result<(), Box
     let bad = r#"{ "streams": [], "chief": { "permission_policy": "maybe" } }"#;
     let error = WorkspaceConfig::parse(bad).err().map(|error| error.0).unwrap_or_default();
     assert!(error.contains("ask") && error.contains("auto"), "policy error names allowed values: {error}");
+    Ok(())
+}
+
+#[test]
+fn idle_sleep_seconds_round_trips_and_refuses_bad_values() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"{ "streams": [ { "key": "dev", "workdir": "/tmp/dev", "backend": "fake", "model": { "model": "m" } } ], "idle_sleep_seconds": 45 }"#;
+    let config = WorkspaceConfig::parse(text)?;
+    assert_eq!(config.idle_sleep_seconds, Some(45));
+    let reparsed = WorkspaceConfig::parse(&config.to_json_string())?;
+    assert_eq!(reparsed, config);
+    for (bad, needle) in [
+        (r#"{ "streams": [], "idle_sleep_seconds": -1 }"#, "non-negative integer"),
+        (r#"{ "streams": [], "idle_sleep_seconds": "soon" }"#, "non-negative integer"),
+        (r#"{ "streams": [], "idle_sleep_seconds": 1.5 }"#, "non-negative integer"),
+    ] {
+        let error = WorkspaceConfig::parse(bad).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains(needle), "expected `{needle}` in `{error}` for {bad}");
+    }
+    Ok(())
+}
+
+#[test]
+fn chief_permission_overrides_parse_and_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"{ "streams": [], "chief": { "stream": null, "permission": { "allow": { "paths": ["/var/tmp/*"], "commands": ["cargo *"] }, "deny": { "paths": ["**/custom-secret/**"], "commands": ["curl *"] } } } }"#;
+    let config = WorkspaceConfig::parse(text)?;
+    assert_eq!(config.chief_permissions.allow_paths, vec!["/var/tmp/*".to_owned()]);
+    assert_eq!(config.chief_permissions.allow_commands, vec!["cargo *".to_owned()]);
+    assert_eq!(config.chief_permissions.deny_paths, vec!["**/custom-secret/**".to_owned()]);
+    assert_eq!(config.chief_permissions.deny_commands, vec!["curl *".to_owned()]);
+    let reparsed = WorkspaceConfig::parse(&config.to_json_string())?;
+    assert_eq!(reparsed, config);
+    for (bad, needle) in [
+        (r#"{ "streams": [], "chief": { "permission": [] } }"#, "must be a JSON object"),
+        (r#"{ "streams": [], "chief": { "permission": { "allow": [] } } }"#, "must be a JSON object"),
+        (r#"{ "streams": [], "chief": { "permission": { "allow": { "ports": ["80"] } } } }"#, "unknown field `ports`"),
+        (r#"{ "streams": [], "chief": { "permission": { "deny": { "paths": [""] } } } }"#, "non-empty string"),
+        (r#"{ "streams": [], "chief": { "permission": { "deny": { "paths": "x" } } } }"#, "must be an array"),
+    ] {
+        let error = WorkspaceConfig::parse(bad).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains(needle), "expected `{needle}` in `{error}` for {bad}");
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_group_round_trips_and_empty_group_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"{
+        "streams": [
+            { "key": "dev", "workdir": "/tmp/dev", "group": "core", "backend": "fake", "model": { "model": "m" } },
+            { "key": "qa", "workdir": "/tmp/qa", "backend": "fake", "model": { "model": "m" } }
+        ]
+    }"#;
+    let config = WorkspaceConfig::parse(text)?;
+    assert_eq!(config.streams.first().and_then(|spec| spec.group.as_deref()), Some("core"));
+    assert_eq!(config.streams.get(1).and_then(|spec| spec.group.as_deref()), None);
+    let serialized = config.to_json_string();
+    assert!(serialized.contains("\"group\":\"core\""), "group serializes: {serialized}");
+    let reparsed = WorkspaceConfig::parse(&serialized)?;
+    assert_eq!(reparsed, config, "group round-trips through json");
+    for empty in ["", "   "] {
+        let bad = format!(
+            r#"{{ "streams": [ {{ "key": "dev", "workdir": "/w", "group": "{empty}", "backend": "fake", "model": {{ "model": "m" }} }} ] }}"#
+        );
+        let error = WorkspaceConfig::parse(&bad).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains("empty `group`"), "empty group is refused: {error}");
+    }
     Ok(())
 }

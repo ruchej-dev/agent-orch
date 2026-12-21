@@ -7,16 +7,17 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec, ModelCatalog, ToolServer};
+use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec, ModelCatalog, PermissionRules, ToolServer};
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, ResourceUsage, Status, StreamKey};
 
-use crate::config::{StreamSpec, WorkspaceConfig};
+use crate::chief::{chief_system_prompt, ensure_chief};
+use crate::config::{ChiefPermissionPolicy, StreamSpec, WorkspaceConfig};
 use crate::journal::Journal;
 use crate::runtime::{LoggedEvent, StreamRuntime, StreamView};
 use crate::state::{LoadedStream, StateStore, StreamRecord};
@@ -55,10 +56,18 @@ pub struct SupervisorConfig {
     pub tool_server: Option<ToolServer>,
     /// Role/system instructions handed to the chief stream's backend launch.
     pub chief_instructions: Option<String>,
+    /// Extra tool permission rules handed to the chief stream's backend launch.
+    pub chief_permissions: PermissionRules,
+    /// Whether the chief may answer permission requests itself or must ask the owner.
+    pub chief_permission_policy: ChiefPermissionPolicy,
+    /// Project guidance lines for the chief's permission decisions.
+    pub chief_permission_rules: Vec<String>,
     /// How often the supervisor samples each stream's CPU and memory.
     pub resource_sample_interval: Duration,
     /// How long an idle non-chief stream keeps its agent process before it sleeps.
     pub stream_idle_sleep: Duration,
+    /// The workspace config file watched and read by live reload, when configured.
+    pub config_path: Option<PathBuf>,
 }
 
 impl Default for SupervisorConfig {
@@ -70,10 +79,25 @@ impl Default for SupervisorConfig {
             chief: None,
             tool_server: None,
             chief_instructions: None,
+            chief_permissions: PermissionRules::default(),
+            chief_permission_policy: ChiefPermissionPolicy::Ask,
+            chief_permission_rules: Vec::new(),
             resource_sample_interval: Duration::from_secs(1),
             stream_idle_sleep: Duration::from_secs(30 * 60),
+            config_path: None,
         }
     }
+}
+
+/// What one live config reload changed, by stream key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReloadSummary {
+    /// Streams added by the reloaded config.
+    pub added: Vec<StreamKey>,
+    /// Streams whose settings or model changed.
+    pub updated: Vec<StreamKey>,
+    /// Streams removed from the supervisor and its state directory.
+    pub removed: Vec<StreamKey>,
 }
 
 /// One open permission request in the supervisor's single inbox.
@@ -83,6 +107,51 @@ pub struct OpenPermission {
     pub stream: StreamKey,
     /// The question the agent waits on.
     pub request: PermissionRequest,
+}
+
+/// One effective chief permission rule as the console shows it, with its source and shadow state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChiefAccessRule {
+    /// Whether this is a filesystem path rule or a shell command rule.
+    pub kind: String,
+    /// `allow` or `deny`.
+    pub action: String,
+    /// The glob pattern the rule names.
+    pub pattern: String,
+    /// Where the rule came from: `built-in` or `orch.json`.
+    pub source: String,
+    /// True when an allow rule is overridden by a deny rule with the same pattern.
+    pub shadowed: bool,
+}
+
+/// The chief's effective access policy, rules and permission overrides for the console.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChiefAccess {
+    /// The configured chief stream key, when there is one.
+    pub chief: Option<String>,
+    /// `ask` or `auto`.
+    pub policy: String,
+    /// Project guidance lines for the chief's permission decisions.
+    pub rules: Vec<String>,
+    /// Path and command overrides from `orch.json`.
+    pub overrides: PermissionRules,
+    /// Built-in default path and command rules reported by the chief's backend.
+    pub builtin: PermissionRules,
+    /// Effective path and command rules with their sources and shadow state.
+    pub effective: Vec<ChiefAccessRule>,
+    /// The workspace config file path, when the supervisor has one configured.
+    pub config_path: Option<String>,
+}
+
+/// A validated request to edit the chief's access settings in `orch.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChiefAccessUpdate {
+    /// New `chief.permission_policy`, when changing it.
+    pub policy: Option<ChiefPermissionPolicy>,
+    /// New `chief.permission_rules` guidance lines, when changing them.
+    pub permission_rules: Option<Vec<String>>,
+    /// New `chief.permission` path/command overrides, when changing them.
+    pub overrides: Option<PermissionRules>,
 }
 
 /// A command sent to one stream.
@@ -117,6 +186,16 @@ pub enum SupervisorEvent {
     /// A new stream was added.
     StreamAdded {
         /// The new stream's key.
+        key: StreamKey,
+    },
+    /// An existing stream's settings changed on a live config reload.
+    StreamUpdated {
+        /// The updated stream's key.
+        key: StreamKey,
+    },
+    /// A stream removed from the reloaded config was stopped and dropped from the board.
+    StreamRemoved {
+        /// The removed stream's key.
         key: StreamKey,
     },
     /// A stream's status changed.
@@ -175,6 +254,15 @@ pub enum SupervisorEvent {
         /// The latest sample, or `None` when the process has no readable statistics.
         resources: Option<ResourceUsage>,
     },
+    /// A stream's ephemeral latest-reasoning buffer changed or was marked finished/cleared.
+    Reasoning {
+        /// The stream whose reasoning changed.
+        key: StreamKey,
+        /// The bounded latest reasoning text, or `None` when cleared.
+        reasoning: Option<String>,
+        /// Whether the latest reasoning block finished (for example at turn end).
+        finished: bool,
+    },
 }
 
 enum Command {
@@ -182,6 +270,7 @@ enum Command {
     AddStream(StreamSpec),
     Send { key: StreamKey, sent_by: String, action: SendCommand },
     SetModel { key: StreamKey, model: ModelChoice },
+    SetThinkingLevel { key: StreamKey, level: String },
     Answer { key: StreamKey, answered_by: String, answer: PermissionAnswer },
     Restart(StreamKey),
     NewSession { key: StreamKey, by: String },
@@ -189,11 +278,14 @@ enum Command {
     StopStream { key: StreamKey, by: String },
     Shell { key: StreamKey, command: String, exclude_from_context: bool },
     Notify { from: String, message: String },
+    Reload,
     ListStreams,
     ListPermissions,
     Stream(StreamKey),
     AvailableModels(StreamKey),
     RecentEvents { key: StreamKey, limit: Option<usize> },
+    ChiefAccess,
+    UpdateChiefAccess { actor: String, update: ChiefAccessUpdate },
     Subscribe,
 }
 
@@ -206,11 +298,13 @@ enum Response {
     Models(ModelCatalog),
     Events(Vec<LoggedEvent>),
     Subscription(Receiver<SupervisorEvent>),
+    Reloaded(ReloadSummary),
+    ChiefAccess(Box<ChiefAccess>),
 }
 
 enum Message {
     Command { command: Command, reply: mpsc::SyncSender<Result<Response, SupervisorError>> },
-    BackendEvent { key: StreamKey, event: AgentEvent },
+    BackendEvent { key: StreamKey, generation: u64, event: AgentEvent },
     Shutdown,
 }
 
@@ -340,6 +434,12 @@ impl Supervisor {
         expect_unit(response, "set_model")
     }
 
+    /// Asks a stream's backend to change its thinking level.
+    pub fn set_thinking_level(&self, key: &StreamKey, level: String) -> Result<(), SupervisorError> {
+        let response = self.request(Command::SetThinkingLevel { key: key.clone(), level })?;
+        expect_unit(response, "set_thinking_level")
+    }
+
     /// Validates, journals and forwards the person's answer to one open permission request.
     pub fn answer(&self, key: &StreamKey, answer: PermissionAnswer) -> Result<(), SupervisorError> {
         self.answer_by(key, "person", answer)
@@ -454,6 +554,38 @@ impl Supervisor {
         expect_unit(response, "notify")
     }
 
+    /// Returns the chief's effective access policy, rules, overrides and built-in defaults.
+    pub fn chief_access(&self) -> Result<ChiefAccess, SupervisorError> {
+        match self.request(Command::ChiefAccess)? {
+            Response::ChiefAccess(access) => Ok(*access),
+            other => Err(wrong_reply("chief_access", &other)),
+        }
+    }
+
+    /// Validates, atomically saves and applies an edit to the chief's access settings.
+    pub fn update_chief_access(
+        &self,
+        actor: impl Into<String>,
+        update: ChiefAccessUpdate,
+    ) -> Result<ChiefAccess, SupervisorError> {
+        let actor = actor.into();
+        if actor.trim().is_empty() {
+            return Err(SupervisorError::new("a chief access update needs a non-empty actor"));
+        }
+        match self.request(Command::UpdateChiefAccess { actor, update })? {
+            Response::ChiefAccess(access) => Ok(*access),
+            other => Err(wrong_reply("update_chief_access", &other)),
+        }
+    }
+
+    /// Reloads the workspace config file, applying new streams, settings and removals live.
+    pub fn reload(&self) -> Result<ReloadSummary, SupervisorError> {
+        match self.request(Command::Reload)? {
+            Response::Reloaded(summary) => Ok(summary),
+            other => Err(wrong_reply("reload", &other)),
+        }
+    }
+
     /// Subscribes to status changes, agent events and other supervisor reports.
     pub fn subscribe(&self) -> Result<Receiver<SupervisorEvent>, SupervisorError> {
         match self.request(Command::Subscribe)? {
@@ -497,6 +629,8 @@ fn wrong_reply(command: &str, response: &Response) -> SupervisorError {
         Response::Models(_) => "a model catalog",
         Response::Events(_) => "events",
         Response::Subscription(_) => "a subscription",
+        Response::Reloaded(_) => "a reload summary",
+        Response::ChiefAccess(_) => "the chief access summary",
     };
     SupervisorError::new(format!("the supervisor answered `{command}` with {kind} instead of its own reply"))
 }
@@ -509,8 +643,12 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         chief,
         tool_server,
         chief_instructions,
+        chief_permissions,
+        chief_permission_policy,
+        chief_permission_rules,
         resource_sample_interval,
         stream_idle_sleep,
+        config_path,
     } = config;
     let mut streams = HashMap::new();
     let mut order = Vec::new();
@@ -530,6 +668,8 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         order.push(key.clone());
         streams.insert(key, runtime);
     }
+    let config_modified =
+        config_path.as_ref().and_then(|path| std::fs::metadata(path).ok()).and_then(|meta| meta.modified().ok());
     let mut state = LoopState {
         event_ring,
         journal: Journal::new(journal),
@@ -538,7 +678,13 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         pending_wakes: Vec::new(),
         tool_server,
         chief_instructions,
+        chief_permissions,
+        chief_permission_policy,
+        chief_permission_rules,
         stream_idle_sleep,
+        config_path,
+        config_modified,
+        next_generation: 0,
         tx,
         backends: HashMap::new(),
         streams,
@@ -553,7 +699,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
                 let result = state.handle_command(command);
                 let _ = reply.send(result);
             }
-            Ok(Message::BackendEvent { key, event }) => state.handle_backend_event(&key, event),
+            Ok(Message::BackendEvent { key, generation, event }) => state.handle_backend_event(&key, generation, event),
             Ok(Message::Shutdown) => break,
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
@@ -574,7 +720,13 @@ struct LoopState {
     pending_wakes: Vec<String>,
     tool_server: Option<ToolServer>,
     chief_instructions: Option<String>,
+    chief_permissions: PermissionRules,
+    chief_permission_policy: ChiefPermissionPolicy,
+    chief_permission_rules: Vec<String>,
     stream_idle_sleep: Duration,
+    config_path: Option<PathBuf>,
+    config_modified: Option<SystemTime>,
+    next_generation: u64,
     tx: Sender<Message>,
     backends: HashMap<String, Box<dyn AgentBackend>>,
     streams: HashMap<StreamKey, StreamRuntime>,
@@ -615,6 +767,9 @@ impl LoopState {
                 self.send_to_stream(&key, &sent_by, action).map(Response::Outcome)
             }
             Command::SetModel { key, model } => self.set_stream_model(&key, model).map(|()| Response::Unit),
+            Command::SetThinkingLevel { key, level } => {
+                self.set_stream_thinking_level(&key, level).map(|()| Response::Unit)
+            }
             Command::Answer { key, answered_by, answer } => {
                 self.answer_stream(&key, &answered_by, answer).map(|()| Response::Unit)
             }
@@ -634,6 +789,7 @@ impl LoopState {
                 broadcast(&mut self.subscribers, SupervisorEvent::Notice { from, message });
                 Ok(Response::Unit)
             }
+            Command::Reload => self.reload_config().map(Response::Reloaded),
             Command::ListStreams => {
                 let views =
                     self.order.iter().filter_map(|key| self.streams.get(key)).map(StreamRuntime::view).collect();
@@ -671,12 +827,90 @@ impl LoopState {
                 let runtime = self.streams.get(&key).ok_or_else(|| unknown_stream(&key))?;
                 Ok(Response::Events(runtime.events.recent(limit)))
             }
+            Command::ChiefAccess => Ok(Response::ChiefAccess(Box::new(self.build_chief_access()))),
+            Command::UpdateChiefAccess { actor, update } => {
+                self.update_chief_access(&actor, update).map(|access| Response::ChiefAccess(Box::new(access)))
+            }
             Command::Subscribe => {
                 let (sender, receiver) = mpsc::channel();
                 self.subscribers.push(sender);
                 Ok(Response::Subscription(receiver))
             }
         }
+    }
+
+    fn build_chief_access(&self) -> ChiefAccess {
+        let chief = self.chief.clone();
+        let backend_name =
+            chief.as_ref().and_then(|key| self.streams.get(key)).map(|runtime| runtime.spec.backend.clone());
+        let builtin = backend_name
+            .as_deref()
+            .and_then(|name| self.backends.get(name))
+            .map(|backend| backend.chief_permission_defaults())
+            .unwrap_or_default();
+        let builtin: PermissionRules = builtin.into();
+        let overrides = self.chief_permissions.clone();
+        let effective = effective_chief_rules(&builtin, &overrides);
+        ChiefAccess {
+            chief: chief.map(|key| key.to_string()),
+            policy: self.chief_permission_policy.word().to_owned(),
+            rules: self.chief_permission_rules.clone(),
+            overrides,
+            builtin,
+            effective,
+            config_path: self.config_path.as_ref().map(|path| path.display().to_string()),
+        }
+    }
+
+    fn update_chief_access(&mut self, actor: &str, update: ChiefAccessUpdate) -> Result<ChiefAccess, SupervisorError> {
+        let Some(path) = self.config_path.clone() else {
+            return Err(SupervisorError::new(
+                "this supervisor has no config file to edit; start `orch serve --config <path>`",
+            ));
+        };
+        if let Some(chief) = &self.chief
+            && let Some(runtime) = self.streams.get(chief)
+            && is_busy_status(runtime.status)
+        {
+            return Err(SupervisorError::new(format!(
+                "cannot change chief access while stream `{chief}` is {}; finish or abort its turn first",
+                runtime.status.word()
+            )));
+        }
+        let mut workspace = WorkspaceConfig::load(&path).map_err(|error| {
+            SupervisorError::new(format!("cannot read config `{}` before editing: {}", path.display(), error.0))
+        })?;
+        if let Some(policy) = update.policy {
+            workspace.chief_permission_policy = policy;
+        }
+        if let Some(rules) = update.permission_rules {
+            if rules.iter().any(|rule| rule.trim().is_empty()) {
+                return Err(SupervisorError::new("every `chief.permission_rules` entry must be non-empty"));
+            }
+            workspace.chief_permission_rules = rules;
+        }
+        if let Some(overrides) = update.overrides {
+            workspace.chief_permissions = overrides;
+        }
+        // Round-trip through WorkspaceConfig::parse so the exact schema validation applies.
+        let text = workspace.to_json_string();
+        let validated = WorkspaceConfig::parse(&text)
+            .map_err(|error| SupervisorError::new(format!("chief access update is invalid: {}", error.0)))?;
+        validated.save(&path).map_err(|error| {
+            SupervisorError::new(format!("cannot save chief access to `{}`: {}", path.display(), error.0))
+        })?;
+        self.reload_config()?;
+        self.journal
+            .record_chief_access(
+                actor,
+                self.chief_permission_policy.word(),
+                &self.chief_permission_rules,
+                &self.chief_permissions,
+            )
+            .map_err(|error| {
+                SupervisorError::new(format!("chief access was saved but could not be journaled: {}", error.0))
+            })?;
+        Ok(self.build_chief_access())
     }
 
     fn add_stream(&mut self, spec: StreamSpec) -> Result<StreamView, SupervisorError> {
@@ -704,7 +938,16 @@ impl LoopState {
         } else {
             let tool_server = self.tool_server_for(&spec.key);
             let instructions = self.instructions_for(&spec.key);
-            match launch_session(&self.backends, &self.tx, &spec, None, tool_server, instructions) {
+            let permissions = self.permissions_for(&spec.key);
+            let generation = self.next_generation();
+            runtime.generation = generation;
+            match launch_session(
+                &self.backends,
+                &self.tx,
+                &spec,
+                None,
+                LaunchOptions { tool_server, instructions, permissions, generation },
+            ) {
                 Ok(session) => {
                     let token = session.session_token();
                     runtime.session = Some(session);
@@ -748,6 +991,10 @@ impl LoopState {
         if self.chief.as_ref() == Some(key) { self.chief_instructions.clone() } else { None }
     }
 
+    fn permissions_for(&self, key: &StreamKey) -> PermissionRules {
+        if self.chief.as_ref() == Some(key) { self.chief_permissions.clone() } else { PermissionRules::default() }
+    }
+
     fn uses_sleep(&self) -> bool {
         self.chief.is_some()
     }
@@ -756,10 +1003,17 @@ impl LoopState {
         self.chief.as_ref() == Some(key)
     }
 
+    fn next_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.saturating_add(1);
+        self.next_generation
+    }
+
     /// Launches the agent process of a sleeping stream, keeping its resume token when supported.
     fn launch_runtime_session(&mut self, key: &StreamKey) -> Result<(), SupervisorError> {
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
+        let permissions = self.permissions_for(key);
+        let generation = self.next_generation();
         let mut out = Vec::new();
         let mut logged_for_disk = Vec::new();
         let result = (|| -> Result<(), SupervisorError> {
@@ -770,7 +1024,14 @@ impl LoopState {
             let spec = runtime.spec.clone();
             let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
             let resume = if supports_resume { runtime.resume_token() } else { None };
-            match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions) {
+            runtime.generation = generation;
+            match launch_session(
+                &self.backends,
+                &self.tx,
+                &spec,
+                resume,
+                LaunchOptions { tool_server, instructions, permissions, generation },
+            ) {
                 Ok(session) => {
                     let token = session.session_token();
                     runtime.session = Some(session);
@@ -873,6 +1134,7 @@ impl LoopState {
             runtime.clear_waiting("the stream was stopped");
             runtime.clear_pending_prompts();
             runtime.clear_resources();
+            runtime.clear_reasoning();
             runtime.exit_code = None;
             runtime.set_status(Status::Sleeping);
             session
@@ -886,13 +1148,335 @@ impl LoopState {
         self.persist_record(key);
         broadcast(&mut self.subscribers, SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Sleeping });
         broadcast(&mut self.subscribers, SupervisorEvent::ResourcesChanged { key: key.clone(), resources: None });
+        broadcast(
+            &mut self.subscribers,
+            SupervisorEvent::Reasoning { key: key.clone(), reasoning: None, finished: false },
+        );
         let view = self.streams.get(key).ok_or_else(|| unknown_stream(key))?.view();
         Ok(view)
+    }
+
+    fn poll_config_file(&mut self) {
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        let modified = std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok());
+        if modified == self.config_modified {
+            return;
+        }
+        self.config_modified = modified;
+        if let Err(error) = self.reload_config() {
+            broadcast(
+                &mut self.subscribers,
+                SupervisorEvent::Notice {
+                    from: "supervisor".to_owned(),
+                    message: format!("config reload failed: {}", error.0),
+                },
+            );
+        }
+    }
+
+    fn reload_config(&mut self) -> Result<ReloadSummary, SupervisorError> {
+        let Some(path) = self.config_path.clone() else {
+            return Err(SupervisorError::new(
+                "this supervisor has no config file to reload; start `orch serve --config <path>`",
+            ));
+        };
+        let root = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let root_abs = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+        let mut workspace = WorkspaceConfig::load(&path)
+            .map_err(|error| SupervisorError::new(format!("cannot reload config `{}`: {}", path.display(), error.0)))?;
+        let new_chief = ensure_chief(&mut workspace, &root_abs).map_err(|error| {
+            SupervisorError::new(format!("cannot prepare the chief stream from `{}`: {error}", path.display()))
+        })?;
+        if let Some(old) = &self.chief
+            && old != &new_chief
+        {
+            return Err(SupervisorError::new(format!(
+                "changing `chief.stream` from `{old}` to `{new_chief}` requires a supervisor restart"
+            )));
+        }
+        let new_instructions = Some(chief_system_prompt(&workspace));
+        let new_policy = workspace.chief_permission_policy;
+        let new_rules = workspace.chief_permission_rules.clone();
+        let new_permissions = workspace.chief_permissions.clone();
+        let new_idle_sleep = workspace
+            .idle_sleep_seconds
+            .map(Duration::from_secs)
+            .unwrap_or_else(|| SupervisorConfig::default().stream_idle_sleep);
+        let chief_changed = new_instructions != self.chief_instructions || new_permissions != self.chief_permissions;
+        if chief_changed
+            && let Some(runtime) = self.streams.get(&new_chief)
+            && is_busy_status(runtime.status)
+        {
+            return Err(SupervisorError::new(format!(
+                "cannot apply changed chief settings while stream `{new_chief}` is {}; finish or abort its turn first",
+                runtime.status.word()
+            )));
+        }
+        let new_by_key: HashMap<StreamKey, &StreamSpec> =
+            workspace.streams.iter().map(|spec| (spec.key.clone(), spec)).collect();
+        let removed: Vec<StreamKey> = self.order.iter().filter(|key| !new_by_key.contains_key(*key)).cloned().collect();
+        for key in &removed {
+            if let Some(runtime) = self.streams.get(key)
+                && is_busy_status(runtime.status)
+            {
+                return Err(SupervisorError::new(format!(
+                    "cannot remove stream `{key}` while it is {}; finish or abort its turn first",
+                    runtime.status.word()
+                )));
+            }
+        }
+        for spec in &workspace.streams {
+            let existing = self.streams.get(&spec.key);
+            let spec_relaunch = existing
+                .is_some_and(|runtime| runtime.spec.workdir != spec.workdir || runtime.spec.backend != spec.backend);
+            if spec_relaunch
+                && let Some(runtime) = existing
+                && is_busy_status(runtime.status)
+            {
+                return Err(SupervisorError::new(format!(
+                    "cannot change workdir or backend of stream `{}` while it is {}; finish or abort its turn first",
+                    spec.key,
+                    runtime.status.word()
+                )));
+            }
+            let needs_check = match existing {
+                None => true,
+                Some(runtime) => spec_relaunch || runtime.spec.model != spec.model,
+            };
+            if needs_check {
+                let backend = self.backends.get(&spec.backend).ok_or_else(|| {
+                    SupervisorError::new(format!("unknown backend `{}` for stream `{}`", spec.backend, spec.key))
+                })?;
+                let catalog = backend.available_models(&spec.workdir).map_err(|error| {
+                    SupervisorError::new(format!(
+                        "could not list models for stream `{}` from backend `{}`: {error}",
+                        spec.key, spec.backend
+                    ))
+                })?;
+                if let Err(reason) = catalog.check(&spec.model) {
+                    return Err(SupervisorError::new(format!(
+                        "stream `{}` has an invalid model profile: {reason}",
+                        spec.key
+                    )));
+                }
+            }
+        }
+        if self.chief.is_none() {
+            self.chief = Some(new_chief.clone());
+        }
+        let mut summary = ReloadSummary::default();
+        let policy_changed = new_policy != self.chief_permission_policy;
+        let rules_changed = new_rules != self.chief_permission_rules;
+        if chief_changed {
+            self.chief_instructions = new_instructions;
+            self.chief_permissions = new_permissions;
+        }
+        if policy_changed {
+            self.chief_permission_policy = new_policy;
+            update_tool_server_policy(&mut self.tool_server, new_policy);
+        }
+        if rules_changed {
+            self.chief_permission_rules = new_rules;
+        }
+        self.stream_idle_sleep = new_idle_sleep;
+        for key in removed {
+            let mut runtime = self.streams.remove(&key).ok_or_else(|| unknown_stream(&key))?;
+            if let Some(mut session) = runtime.session.take() {
+                let _ = session.shutdown();
+            }
+            if let Some(store) = &self.state {
+                store.remove_record(&key)?;
+            }
+            broadcast(&mut self.subscribers, SupervisorEvent::StreamRemoved { key: key.clone() });
+            summary.removed.push(key);
+        }
+        let specs = workspace.streams.clone();
+        let mut chief_relaunched = false;
+        for spec in &specs {
+            let generation = self.next_generation();
+            let tool_server = self.tool_server_for(&spec.key);
+            let instructions = self.instructions_for(&spec.key);
+            let permissions = self.permissions_for(&spec.key);
+            let mut out_events = Vec::new();
+            let mut logged_failed = None;
+            {
+                let Some(runtime) = self.streams.get_mut(&spec.key) else {
+                    continue;
+                };
+                let old_spec = runtime.spec.clone();
+                let relaunch = old_spec.workdir != spec.workdir || old_spec.backend != spec.backend;
+                let model_changed = old_spec.model != spec.model;
+                let label_changed = old_spec.label != spec.label;
+                let group_changed = old_spec.group != spec.group;
+                if !relaunch && !model_changed && !label_changed && !group_changed {
+                    continue;
+                }
+                let mut updated = false;
+                if model_changed && !relaunch {
+                    if let Some(session) = runtime.session.as_mut() {
+                        session.set_model(spec.model.clone()).map_err(|error| {
+                            SupervisorError::new(format!(
+                                "stream `{}` refused model `{}`: {error}",
+                                spec.key, spec.model.model
+                            ))
+                        })?;
+                    }
+                    runtime.spec.model = spec.model.clone();
+                    out_events.push(SupervisorEvent::ModelChanged { key: spec.key.clone(), model: spec.model.clone() });
+                    updated = true;
+                }
+                if label_changed {
+                    runtime.spec.label = spec.label.clone();
+                    updated = true;
+                }
+                if group_changed {
+                    runtime.spec.group = spec.group.clone();
+                    updated = true;
+                }
+                if relaunch {
+                    if old_spec.backend != spec.backend {
+                        runtime.set_resume_token(None);
+                    }
+                    runtime.spec = spec.clone();
+                    updated = true;
+                    if model_changed {
+                        out_events
+                            .push(SupervisorEvent::ModelChanged { key: spec.key.clone(), model: spec.model.clone() });
+                    }
+                    if runtime.status == Status::Idle && runtime.session.is_some() {
+                        if let Some(mut old_session) = runtime.session.take() {
+                            let _ = old_session.shutdown();
+                        }
+                        let supports_resume =
+                            self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
+                        let resume = if supports_resume { runtime.resume_token() } else { None };
+                        runtime.generation = generation;
+                        match launch_session(
+                            &self.backends,
+                            &self.tx,
+                            spec,
+                            resume,
+                            LaunchOptions { tool_server, instructions, permissions, generation },
+                        ) {
+                            Ok(session) => {
+                                let token = session.session_token();
+                                runtime.session = Some(session);
+                                if token.is_some() {
+                                    runtime.set_resume_token(token);
+                                }
+                            }
+                            Err(error) => {
+                                runtime.set_status(Status::Crashed);
+                                let failed = runtime.record(AgentEvent::Failed { message: error.0 });
+                                out_events.push(SupervisorEvent::Agent {
+                                    key: spec.key.clone(),
+                                    seq: failed.seq,
+                                    event: failed.event.clone(),
+                                });
+                                out_events.push(SupervisorEvent::StatusChanged {
+                                    key: spec.key.clone(),
+                                    status: Status::Crashed,
+                                });
+                                logged_failed = Some(failed);
+                            }
+                        }
+                    }
+                    if spec.key == new_chief && chief_changed {
+                        chief_relaunched = true;
+                    }
+                }
+                if updated {
+                    summary.updated.push(spec.key.clone());
+                    out_events.push(SupervisorEvent::StreamUpdated { key: spec.key.clone() });
+                }
+            }
+            if let Some(logged) = logged_failed {
+                self.persist_event(&spec.key, &logged);
+            }
+            self.persist_record(&spec.key);
+            for event in out_events {
+                broadcast(&mut self.subscribers, event);
+            }
+        }
+        for spec in &specs {
+            if !self.streams.contains_key(&spec.key) {
+                self.add_stream(spec.clone())?;
+                summary.added.push(spec.key.clone());
+            }
+        }
+        if chief_changed && !chief_relaunched {
+            let key = new_chief.clone();
+            let generation = self.next_generation();
+            let tool_server = self.tool_server_for(&key);
+            let instructions = self.instructions_for(&key);
+            let permissions = self.permissions_for(&key);
+            let mut out_events = Vec::new();
+            let mut logged_failed = None;
+            if let Some(runtime) = self.streams.get_mut(&key)
+                && runtime.status == Status::Idle
+                && runtime.session.is_some()
+            {
+                if let Some(mut old_session) = runtime.session.take() {
+                    let _ = old_session.shutdown();
+                }
+                let supports_resume =
+                    self.backends.get(&runtime.spec.backend).is_some_and(|backend| backend.supports_resume());
+                let resume = if supports_resume { runtime.resume_token() } else { None };
+                let spec = runtime.spec.clone();
+                runtime.generation = generation;
+                match launch_session(
+                    &self.backends,
+                    &self.tx,
+                    &spec,
+                    resume,
+                    LaunchOptions { tool_server, instructions, permissions, generation },
+                ) {
+                    Ok(session) => {
+                        let token = session.session_token();
+                        runtime.session = Some(session);
+                        if token.is_some() {
+                            runtime.set_resume_token(token);
+                        }
+                    }
+                    Err(error) => {
+                        runtime.set_status(Status::Crashed);
+                        let failed = runtime.record(AgentEvent::Failed { message: error.0 });
+                        out_events.push(SupervisorEvent::Agent {
+                            key: key.clone(),
+                            seq: failed.seq,
+                            event: failed.event.clone(),
+                        });
+                        out_events.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
+                        logged_failed = Some(failed);
+                    }
+                }
+            }
+            if let Some(logged) = logged_failed {
+                self.persist_event(&key, &logged);
+            }
+            if chief_changed && !summary.updated.contains(&key) {
+                summary.updated.push(key.clone());
+            }
+            self.persist_record(&key);
+            for event in out_events {
+                broadcast(&mut self.subscribers, event);
+            }
+        }
+        self.order = specs.iter().map(|spec| spec.key.clone()).filter(|key| self.streams.contains_key(key)).collect();
+        let modified = std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok());
+        self.config_modified = modified;
+        for key in &self.order {
+            self.persist_record(key);
+        }
+        Ok(summary)
     }
 
     fn tick(&mut self) {
         let now = Instant::now();
         self.sample_resources(now);
+        self.poll_config_file();
         let Some(chief) = self.chief.clone() else {
             return;
         };
@@ -959,6 +1543,10 @@ impl LoopState {
         }
         self.persist_record(key);
         broadcast(&mut self.subscribers, SupervisorEvent::SessionReset { key: key.clone() });
+        broadcast(
+            &mut self.subscribers,
+            SupervisorEvent::Reasoning { key: key.clone(), reasoning: None, finished: false },
+        );
         self.flush_pending_wakes();
         Ok(())
     }
@@ -1074,6 +1662,8 @@ impl LoopState {
         let mut logged_for_disk = Vec::new();
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
+        let permissions = self.permissions_for(key);
+        let generation = self.next_generation();
         {
             let Some(runtime) = self.streams.get_mut(key) else {
                 return;
@@ -1095,7 +1685,14 @@ impl LoopState {
                 logged_for_disk.push(failed);
             } else {
                 let resume = if supports_resume { runtime.resume_token() } else { None };
-                match launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions) {
+                runtime.generation = generation;
+                match launch_session(
+                    &self.backends,
+                    &self.tx,
+                    &spec,
+                    resume,
+                    LaunchOptions { tool_server, instructions, permissions, generation },
+                ) {
                     Ok(session) => {
                         let token = session.session_token();
                         runtime.session = Some(session);
@@ -1142,6 +1739,7 @@ impl LoopState {
             SendCommand::Abort => String::new(),
         };
         let mut out = Vec::new();
+        let mut logged_for_disk = Vec::new();
         let wake = matches!(&action, SendCommand::Prompt(_))
             && self.streams.get(key).is_some_and(|runtime| runtime.status == Status::Sleeping);
         if wake {
@@ -1169,9 +1767,16 @@ impl LoopState {
                     }
                     Status::Idle => {
                         let session = runtime.session.as_mut().ok_or_else(|| no_session(key))?;
-                        session.prompt(text).map_err(|error| {
+                        session.prompt(text.clone()).map_err(|error| {
                             SupervisorError::new(format!("stream `{key}` refused the prompt: {error}"))
                         })?;
+                        let logged = runtime.record(AgentEvent::Prompt { sent_by: sent_by.to_owned(), text });
+                        out.push(SupervisorEvent::Agent {
+                            key: key.clone(),
+                            seq: logged.seq,
+                            event: logged.event.clone(),
+                        });
+                        logged_for_disk.push(logged);
                         if runtime.set_status(Status::Working) {
                             out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Working });
                         }
@@ -1183,7 +1788,14 @@ impl LoopState {
                                 "stream `{key}` already has {MAX_QUEUED_PROMPTS} queued prompts"
                             )));
                         }
-                        runtime.pending_prompt(text);
+                        runtime.pending_prompt(text.clone());
+                        let logged = runtime.record(AgentEvent::Prompt { sent_by: sent_by.to_owned(), text });
+                        out.push(SupervisorEvent::Agent {
+                            key: key.clone(),
+                            seq: logged.seq,
+                            event: logged.event.clone(),
+                        });
+                        logged_for_disk.push(logged);
                         SendOutcome::Queued
                     }
                 },
@@ -1206,9 +1818,16 @@ impl LoopState {
                     }
                     Status::Working | Status::WaitingForPermission => {
                         let session = runtime.session.as_mut().ok_or_else(|| no_session(key))?;
-                        session.steer(text).map_err(|error| {
+                        session.steer(text.clone()).map_err(|error| {
                             SupervisorError::new(format!("stream `{key}` refused the steering message: {error}"))
                         })?;
+                        let logged = runtime.record(AgentEvent::Prompt { sent_by: sent_by.to_owned(), text });
+                        out.push(SupervisorEvent::Agent {
+                            key: key.clone(),
+                            seq: logged.seq,
+                            event: logged.event.clone(),
+                        });
+                        logged_for_disk.push(logged);
                         SendOutcome::Steered
                     }
                 },
@@ -1236,6 +1855,9 @@ impl LoopState {
         };
         if sent_by != "person" {
             self.journal.record_send(key, action_word, &action_text, sent_by)?;
+        }
+        for logged in &logged_for_disk {
+            self.persist_event(key, logged);
         }
         self.persist_record(key);
         for event in out {
@@ -1272,6 +1894,30 @@ impl LoopState {
         for event in out {
             broadcast(&mut self.subscribers, event);
         }
+        Ok(())
+    }
+
+    fn set_stream_thinking_level(&mut self, key: &StreamKey, level: String) -> Result<(), SupervisorError> {
+        {
+            let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
+            if runtime.status == Status::Crashed {
+                return Err(SupervisorError::new(format!(
+                    "stream `{key}` is crashed; restart it before changing its thinking level"
+                )));
+            }
+            if runtime.status == Status::Resuming {
+                return Err(SupervisorError::new(format!(
+                    "stream `{key}` is resuming; wait for its first event before changing its thinking level"
+                )));
+            }
+            if let Some(session) = runtime.session.as_mut() {
+                session.set_thinking_level(level.clone()).map_err(|error| {
+                    SupervisorError::new(format!("stream `{key}` refused thinking level `{level}`: {error}"))
+                })?;
+            }
+            runtime.thinking_level = Some(level);
+        }
+        self.persist_record(key);
         Ok(())
     }
 
@@ -1324,6 +1970,8 @@ impl LoopState {
         let mut out = Vec::new();
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
+        let permissions = self.permissions_for(key);
+        let generation = self.next_generation();
         let view = {
             let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
             if runtime.status != Status::Crashed {
@@ -1335,7 +1983,14 @@ impl LoopState {
             let spec = runtime.spec.clone();
             let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
             let resume = if supports_resume { runtime.resume_token() } else { None };
-            let session = launch_session(&self.backends, &self.tx, &spec, resume, tool_server, instructions)?;
+            runtime.generation = generation;
+            let session = launch_session(
+                &self.backends,
+                &self.tx,
+                &spec,
+                resume,
+                LaunchOptions { tool_server, instructions, permissions, generation },
+            )?;
             let token = session.session_token();
             runtime.session = Some(session);
             if token.is_some() {
@@ -1357,7 +2012,7 @@ impl LoopState {
         Ok(view)
     }
 
-    fn handle_backend_event(&mut self, key: &StreamKey, event: AgentEvent) {
+    fn handle_backend_event(&mut self, key: &StreamKey, generation: u64, event: AgentEvent) {
         let mut out = Vec::new();
         let mut wake: Option<String> = None;
         let logged_for_disk;
@@ -1366,112 +2021,152 @@ impl LoopState {
             let Some(runtime) = self.streams.get_mut(key) else {
                 return;
             };
+            if runtime.generation != generation {
+                return;
+            }
             if runtime.status == Status::Sleeping && runtime.session.is_none() {
                 return;
             }
             runtime.touch(Instant::now());
-            let name = describe_stream(key, runtime.spec.label.as_deref());
-            let logged = runtime.record(event);
-            logged_for_disk = logged.clone();
-            out.push(SupervisorEvent::Agent { key: key.clone(), seq: logged.seq, event: logged.event.clone() });
-            if runtime.status == Status::Resuming
-                && !matches!(logged.event, AgentEvent::Exited { .. })
-                && runtime.set_status(Status::Idle)
-            {
-                out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
-            }
-            match logged.event {
-                AgentEvent::Permission(request) => {
-                    if runtime.status != Status::Crashed {
-                        let request_id = request.id.clone();
-                        let title = request.title.clone();
-                        runtime.push_permission(request);
-                        if runtime.set_status(Status::WaitingForPermission) {
-                            out.push(SupervisorEvent::StatusChanged {
+            if let AgentEvent::Reasoning { text } = &event {
+                runtime.note_reasoning(text);
+                out.push(SupervisorEvent::Reasoning {
+                    key: key.clone(),
+                    reasoning: runtime.reasoning.clone(),
+                    finished: runtime.reasoning_finished,
+                });
+                logged_for_disk = None;
+            } else {
+                let name = describe_stream(key, runtime.spec.label.as_deref());
+                let logged = runtime.record(event);
+                logged_for_disk = Some(logged.clone());
+                out.push(SupervisorEvent::Agent { key: key.clone(), seq: logged.seq, event: logged.event.clone() });
+                if runtime.status == Status::Resuming
+                    && !matches!(logged.event, AgentEvent::Exited { .. })
+                    && runtime.set_status(Status::Idle)
+                {
+                    out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
+                }
+                match logged.event {
+                    AgentEvent::Permission(request) => {
+                        if runtime.status != Status::Crashed {
+                            let request_id = request.id.clone();
+                            let title = request.title.clone();
+                            runtime.push_permission(request);
+                            if runtime.set_status(Status::WaitingForPermission) {
+                                out.push(SupervisorEvent::StatusChanged {
+                                    key: key.clone(),
+                                    status: Status::WaitingForPermission,
+                                });
+                            }
+                            if !is_chief {
+                                wake = Some(format!(
+                                    "{name} is waiting for a permission request `{request_id}`: {title}."
+                                ));
+                            }
+                        }
+                    }
+                    AgentEvent::Exited { code } => {
+                        runtime.session = None;
+                        runtime.exit_code = code;
+                        let reason = match code {
+                            Some(code) => format!("the agent process exited with code {code}"),
+                            None => "the agent process exited".to_owned(),
+                        };
+                        runtime.clear_waiting(&reason);
+                        runtime.clear_pending_prompts();
+                        if runtime.finish_reasoning() {
+                            out.push(SupervisorEvent::Reasoning {
                                 key: key.clone(),
-                                status: Status::WaitingForPermission,
+                                reasoning: runtime.reasoning.clone(),
+                                finished: true,
                             });
                         }
+                        if runtime.set_status(Status::Crashed) {
+                            out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
+                        }
                         if !is_chief {
-                            wake = Some(format!("{name} is waiting for a permission request `{request_id}`: {title}."));
+                            wake = Some(format!("{name} crashed: {reason}."));
                         }
                     }
-                }
-                AgentEvent::Exited { code } => {
-                    runtime.session = None;
-                    runtime.exit_code = code;
-                    let reason = match code {
-                        Some(code) => format!("the agent process exited with code {code}"),
-                        None => "the agent process exited".to_owned(),
-                    };
-                    runtime.clear_waiting(&reason);
-                    runtime.clear_pending_prompts();
-                    if runtime.set_status(Status::Crashed) {
-                        out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
-                    }
-                    if !is_chief {
-                        wake = Some(format!("{name} crashed: {reason}."));
-                    }
-                }
-                AgentEvent::TurnEnded => {
-                    if runtime.status != Status::Crashed {
-                        if !runtime.open_permissions().is_empty() {
-                            runtime.clear_waiting("the turn ended without an answer");
-                        }
-                        if runtime.set_status(Status::Idle) {
-                            out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
-                        }
-                        if let Some(text) = runtime.pop_pending_prompt() {
-                            let prompt_result = match runtime.session.as_mut() {
-                                Some(session) => session.prompt(text).map_err(|error| error.0),
-                                None => Err(format!("stream `{key}` has no running session")),
-                            };
-                            match prompt_result {
-                                Ok(()) => {
-                                    if runtime.set_status(Status::Working) {
-                                        out.push(SupervisorEvent::StatusChanged {
+                    AgentEvent::TurnEnded => {
+                        if runtime.status != Status::Crashed {
+                            if runtime.finish_reasoning() {
+                                out.push(SupervisorEvent::Reasoning {
+                                    key: key.clone(),
+                                    reasoning: runtime.reasoning.clone(),
+                                    finished: true,
+                                });
+                            }
+                            if !runtime.open_permissions().is_empty() {
+                                runtime.clear_waiting("the turn ended without an answer");
+                            }
+                            if runtime.set_status(Status::Idle) {
+                                out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Idle });
+                            }
+                            if let Some(text) = runtime.pop_pending_prompt() {
+                                let prompt_result = match runtime.session.as_mut() {
+                                    Some(session) => session.prompt(text).map_err(|error| error.0),
+                                    None => Err(format!("stream `{key}` has no running session")),
+                                };
+                                match prompt_result {
+                                    Ok(()) => {
+                                        if runtime.set_status(Status::Working) {
+                                            out.push(SupervisorEvent::StatusChanged {
+                                                key: key.clone(),
+                                                status: Status::Working,
+                                            });
+                                        }
+                                    }
+                                    Err(message) => {
+                                        let failed = runtime.record(AgentEvent::Failed {
+                                            message: format!(
+                                                "could not send the queued prompt on stream `{key}`: {message}"
+                                            ),
+                                        });
+                                        out.push(SupervisorEvent::Agent {
                                             key: key.clone(),
-                                            status: Status::Working,
+                                            seq: failed.seq,
+                                            event: failed.event,
                                         });
                                     }
                                 }
-                                Err(message) => {
-                                    let failed = runtime.record(AgentEvent::Failed {
-                                        message: format!(
-                                            "could not send the queued prompt on stream `{key}`: {message}"
-                                        ),
-                                    });
-                                    out.push(SupervisorEvent::Agent {
-                                        key: key.clone(),
-                                        seq: failed.seq,
-                                        event: failed.event,
-                                    });
-                                }
+                            }
+                            if !is_chief && runtime.status == Status::Idle {
+                                wake = Some(format!("{name} finished its turn and is idle."));
                             }
                         }
-                        if !is_chief && runtime.status == Status::Idle {
-                            wake = Some(format!("{name} finished its turn and is idle."));
-                        }
                     }
+                    AgentEvent::Usage(usage) => {
+                        runtime.usage.apply(&usage);
+                    }
+                    AgentEvent::ThinkingLevelChanged { level } => {
+                        runtime.thinking_level = Some(level);
+                    }
+                    AgentEvent::Started { .. }
+                    | AgentEvent::Message { .. }
+                    | AgentEvent::Prompt { .. }
+                    | AgentEvent::Reasoning { .. }
+                    | AgentEvent::ToolCall { .. }
+                    | AgentEvent::ToolResult { .. }
+                    | AgentEvent::Image { .. }
+                    | AgentEvent::Command { .. }
+                    | AgentEvent::CommandOutput { .. }
+                    | AgentEvent::CommandFinished { .. }
+                    | AgentEvent::Failed { .. } => {}
                 }
-                AgentEvent::Usage(usage) => {
-                    runtime.usage.apply(&usage);
-                }
-                AgentEvent::Started { .. }
-                | AgentEvent::Message { .. }
-                | AgentEvent::ToolCall { .. }
-                | AgentEvent::ToolResult { .. }
-                | AgentEvent::Image { .. }
-                | AgentEvent::Command { .. }
-                | AgentEvent::CommandOutput { .. }
-                | AgentEvent::CommandFinished { .. }
-                | AgentEvent::Failed { .. } => {}
             }
         }
-        self.persist_event(key, &logged_for_disk);
-        self.persist_record(key);
+        if let Some(logged) = &logged_for_disk {
+            self.persist_event(key, logged);
+            self.persist_record(key);
+        }
+        let reasoning_only = logged_for_disk.is_none();
         for event in out {
             broadcast(&mut self.subscribers, event);
+        }
+        if reasoning_only {
+            return;
         }
         if let Some(text) = wake {
             self.wake_chief(text);
@@ -1539,19 +2234,91 @@ impl LoopState {
     }
 }
 
+fn is_busy_status(status: Status) -> bool {
+    matches!(status, Status::Working | Status::WaitingForPermission | Status::Resuming)
+}
+
+fn effective_chief_rules(builtin: &PermissionRules, overrides: &PermissionRules) -> Vec<ChiefAccessRule> {
+    let mut rules = Vec::new();
+    for (kind, builtin_allow, builtin_deny, override_allow, override_deny) in [
+        ("path", &builtin.allow_paths, &builtin.deny_paths, &overrides.allow_paths, &overrides.deny_paths),
+        (
+            "command",
+            &builtin.allow_commands,
+            &builtin.deny_commands,
+            &overrides.allow_commands,
+            &overrides.deny_commands,
+        ),
+    ] {
+        for (action, patterns, source) in [
+            ("allow", builtin_allow, "built-in"),
+            ("deny", builtin_deny, "built-in"),
+            ("allow", override_allow, "orch.json"),
+            ("deny", override_deny, "orch.json"),
+        ] {
+            for pattern in patterns {
+                rules.push(ChiefAccessRule {
+                    kind: kind.to_owned(),
+                    action: action.to_owned(),
+                    pattern: pattern.clone(),
+                    source: source.to_owned(),
+                    shadowed: false,
+                });
+            }
+        }
+    }
+    let denied: Vec<(String, String)> = rules
+        .iter()
+        .filter(|rule| rule.action == "deny")
+        .map(|rule| (rule.kind.clone(), rule.pattern.clone()))
+        .collect();
+    for rule in &mut rules {
+        if rule.action == "allow" && denied.iter().any(|(kind, pattern)| kind == &rule.kind && pattern == &rule.pattern)
+        {
+            rule.shadowed = true;
+        }
+    }
+    rules
+}
+
+fn update_tool_server_policy(tool_server: &mut Option<ToolServer>, policy: ChiefPermissionPolicy) {
+    let Some(server) = tool_server.as_mut() else {
+        return;
+    };
+    let word = policy.word().to_owned();
+    if let Some(index) = server.args.iter().position(|arg| arg == "--permission-policy") {
+        if let Some(next) = server.args.get_mut(index.saturating_add(1)) {
+            *next = word;
+        } else {
+            server.args.push(word);
+        }
+    } else {
+        server.args.push("--permission-policy".to_owned());
+        server.args.push(word);
+    }
+}
+
 /// How many prompts may wait behind one running turn before the supervisor refuses another.
 const MAX_QUEUED_PROMPTS: usize = 64;
 
 struct SupervisorSink {
     key: StreamKey,
+    generation: u64,
     tx: Mutex<Sender<Message>>,
 }
 
 impl EventSink for SupervisorSink {
     fn emit(&self, event: AgentEvent) {
         let sender = self.tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = sender.send(Message::BackendEvent { key: self.key.clone(), event });
+        let _ = sender.send(Message::BackendEvent { key: self.key.clone(), generation: self.generation, event });
     }
+}
+
+struct LaunchOptions {
+    tool_server: Option<ToolServer>,
+    instructions: Option<String>,
+    permissions: PermissionRules,
+    generation: u64,
 }
 
 fn launch_session(
@@ -1559,8 +2326,7 @@ fn launch_session(
     tx: &Sender<Message>,
     spec: &StreamSpec,
     resume: Option<String>,
-    tool_server: Option<ToolServer>,
-    instructions: Option<String>,
+    options: LaunchOptions,
 ) -> Result<Box<dyn AgentSession>, SupervisorError> {
     let backend = backends
         .get(&spec.backend)
@@ -1570,10 +2336,12 @@ fn launch_session(
         workdir: spec.workdir.clone(),
         model: spec.model.clone(),
         resume,
-        tool_server,
-        instructions,
+        tool_server: options.tool_server,
+        instructions: options.instructions,
+        permissions: options.permissions,
     };
-    let sink = Arc::new(SupervisorSink { key: spec.key.clone(), tx: Mutex::new(tx.clone()) });
+    let sink =
+        Arc::new(SupervisorSink { key: spec.key.clone(), generation: options.generation, tx: Mutex::new(tx.clone()) });
     backend.launch(launch_spec, sink).map_err(|error| {
         SupervisorError::new(format!("could not start backend `{}` for stream `{}`: {error}", spec.backend, spec.key))
     })

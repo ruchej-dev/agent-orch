@@ -11,7 +11,10 @@ use orch_core::jsonl::JsonlReader;
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, Status, StreamKey};
 use orch_supervisor::fake::{FakeBackend, FakeCall, FakeControl};
 use orch_supervisor::protocol::{agent_event_from_json, stream_view_from_json};
-use orch_supervisor::{SocketClient, SocketServer, StreamSpec, Supervisor, WorkspaceConfig};
+use orch_supervisor::{
+    ChiefAccessUpdate, ChiefPermissionPolicy, PermissionRules, SocketClient, SocketServer, StreamSpec, Supervisor,
+    SupervisorConfig, WorkspaceConfig,
+};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -87,17 +90,20 @@ fn next_agent_event(client: &mut SocketClient, want_kind: &str) -> Result<(Strin
         let current = match &event {
             AgentEvent::Started { .. } => "started",
             AgentEvent::Message { .. } => "message",
+            AgentEvent::Prompt { .. } => "prompt",
             AgentEvent::ToolCall { .. } => "tool_call",
             AgentEvent::ToolResult { .. } => "tool_result",
             AgentEvent::Permission(_) => "permission",
             AgentEvent::TurnEnded => "turn_ended",
             AgentEvent::Usage(_) => "usage",
+            AgentEvent::ThinkingLevelChanged { .. } => "thinking_level_changed",
             AgentEvent::Image { .. } => "image",
             AgentEvent::Command { .. } => "command",
             AgentEvent::CommandOutput { .. } => "command_output",
             AgentEvent::CommandFinished { .. } => "command_finished",
             AgentEvent::Failed { .. } => "failed",
             AgentEvent::Exited { .. } => "exited",
+            AgentEvent::Reasoning { .. } => "reasoning",
         };
         if want_kind.is_empty() || current == want_kind {
             return Ok((stream, seq, event));
@@ -132,11 +138,14 @@ fn a_client_lists_streams_and_runs_every_command() -> TestResult {
     ]))?;
     assert_eq!(prompt.get("outcome").and_then(Json::as_str), Some("started"));
     assert_eq!(control.calls(&dev).first(), Some(&FakeCall::Prompt("hello".to_owned())));
+    let (_, seq, event) = next_agent_event(&mut client, "prompt")?;
+    assert_eq!(seq, 2, "the person's prompt is logged and pushed");
+    assert_eq!(event, AgentEvent::Prompt { sent_by: "person".to_owned(), text: "hello".to_owned() });
 
     assert!(control.emit(&dev, AgentEvent::Message { text: "hi back".to_owned() }));
     let (stream, seq, event) = next_agent_event(&mut client, "message")?;
     assert_eq!(stream, "dev");
-    assert_eq!(seq, 2);
+    assert_eq!(seq, 3);
     assert_eq!(event, AgentEvent::Message { text: "hi back".to_owned() });
 
     let steer = client.request(Json::object(vec![
@@ -145,6 +154,9 @@ fn a_client_lists_streams_and_runs_every_command() -> TestResult {
         ("text", Json::string("be careful")),
     ]))?;
     assert_eq!(steer.get("outcome").and_then(Json::as_str), Some("steered"));
+    let (_, seq, event) = next_agent_event(&mut client, "prompt")?;
+    assert_eq!(seq, 4, "the steering message is logged and pushed");
+    assert_eq!(event, AgentEvent::Prompt { sent_by: "person".to_owned(), text: "be careful".to_owned() });
     let abort = client
         .request(Json::object(vec![("command", Json::string("abort")), ("stream", Json::string(dev.as_str()))]))?;
     assert_eq!(abort.get("outcome").and_then(Json::as_str), Some("aborted"));
@@ -161,6 +173,15 @@ fn a_client_lists_streams_and_runs_every_command() -> TestResult {
         ModelChoice { provider: Some("other".to_owned()), model: "m2".to_owned() }
     );
 
+    let thinking = client.request(Json::object(vec![
+        ("command", Json::string("set_thinking_level")),
+        ("stream", Json::string(dev.as_str())),
+        ("level", Json::string("high")),
+    ]))?;
+    assert_eq!(thinking.get("level").and_then(Json::as_str), Some("high"));
+    assert_eq!(supervisor.stream(&dev)?.thinking_level.as_deref(), Some("high"));
+    assert_eq!(control.calls(&dev).last(), Some(&FakeCall::SetThinkingLevel("high".to_owned())));
+
     let request = PermissionRequest {
         id: "r1".to_owned(),
         title: "Run?".to_owned(),
@@ -169,7 +190,7 @@ fn a_client_lists_streams_and_runs_every_command() -> TestResult {
     };
     assert!(control.emit(&dev, AgentEvent::Permission(request.clone())));
     let (_, seq, event) = next_agent_event(&mut client, "permission")?;
-    assert_eq!(seq, 3);
+    assert_eq!(seq, 5);
     assert_eq!(event, AgentEvent::Permission(request));
     let answer = PermissionAnswer { request_id: "r1".to_owned(), choice: "Allow once".to_owned() };
     client.request(Json::object(vec![
@@ -188,7 +209,7 @@ fn a_client_lists_streams_and_runs_every_command() -> TestResult {
     let events = log.get("events").and_then(Json::as_array).ok_or("missing events")?;
     assert_eq!(events.len(), 2);
     let last = events.last().ok_or("missing last event")?;
-    assert_eq!(last.get("seq").and_then(Json::as_i64), Some(3));
+    assert_eq!(last.get("seq").and_then(Json::as_i64), Some(5));
     assert!(last.get("event").is_some());
     Ok(())
 }
@@ -416,5 +437,133 @@ fn the_socket_lists_models_and_refuses_an_unavailable_switch_with_the_backend_re
         .unwrap_or_default();
     assert!(error.contains("Model not found: q/m9"), "backend reason is surfaced: {error}");
     assert_eq!(supervisor.stream(&dev)?.model, model("m1"));
+    Ok(())
+}
+
+#[test]
+fn shutdown_command_answers_then_stops_the_server_and_releases_the_socket() -> TestResult {
+    let temp = TempSocket::new("shutdown")?;
+    let supervisor = Arc::new(Supervisor::new()?);
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let shutdown = server.shutdown_handle();
+    assert!(!shutdown.load(Ordering::Relaxed));
+    let mut client = SocketClient::connect(server.path())?;
+    let reply = client.request(Json::object(vec![("command", Json::string("shutdown"))]))?;
+    assert_eq!(reply.get("shutdown").and_then(Json::as_bool), Some(true), "shutdown acknowledges first");
+    for _ in 0..100 {
+        if shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(shutdown.load(Ordering::Relaxed), "shutdown sets the serve loop flag");
+    drop(server);
+    assert!(!temp.path().exists(), "dropping the server releases the socket file");
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    assert!(SocketClient::connect(server.path()).is_ok(), "a new server can bind the released path");
+    Ok(())
+}
+
+#[test]
+fn chief_access_round_trips_over_the_socket_with_builtin_and_config_sources() -> TestResult {
+    let temp = TempSocket::new("access")?;
+    let chief = key("chief")?;
+    let builtin = PermissionRules {
+        allow_paths: vec!["*".to_owned()],
+        deny_paths: vec!["**/.ssh/**".to_owned()],
+        allow_commands: vec!["*".to_owned()],
+        deny_commands: vec!["sudo *".to_owned()],
+    };
+    let overrides = PermissionRules {
+        allow_paths: vec!["/var/tmp/*".to_owned()],
+        deny_paths: vec!["**/secret/**".to_owned()],
+        allow_commands: vec!["cargo *".to_owned(), "sudo *".to_owned()],
+        deny_commands: vec!["sudo *".to_owned()],
+    };
+    let supervisor = Arc::new(Supervisor::with_config(SupervisorConfig {
+        chief: Some(chief.clone()),
+        chief_permission_policy: ChiefPermissionPolicy::Auto,
+        chief_permission_rules: vec!["never read .env".to_owned()],
+        chief_permissions: overrides.clone(),
+        config_path: Some(PathBuf::from("/tmp/orch.json")),
+        ..SupervisorConfig::default()
+    })?);
+    let (backend, control) = FakeBackend::new();
+    control.set_chief_permission_rules(builtin.clone());
+    supervisor.register_backend("fake", Box::new(backend))?;
+    supervisor.add_stream(StreamSpec::new(chief.clone(), "/tmp/chief", "fake", model("m1")))?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut client = SocketClient::connect(server.path())?;
+    let access = client.chief_access().map_err(|error| std::io::Error::other(error.0))?;
+    assert_eq!(access.policy, "auto");
+    assert_eq!(access.chief.as_deref(), Some("chief"));
+    assert_eq!(access.rules, vec!["never read .env".to_owned()]);
+    assert_eq!(access.overrides, overrides);
+    assert_eq!(access.builtin, builtin);
+    assert_eq!(access.config_path.as_deref(), Some("/tmp/orch.json"));
+    assert!(access.effective.iter().any(|rule| {
+        rule.kind == "command"
+            && rule.action == "allow"
+            && rule.pattern == "sudo *"
+            && rule.source == "orch.json"
+            && rule.shadowed
+    }));
+    Ok(())
+}
+
+#[test]
+fn update_chief_access_over_the_socket_validates_saves_reloads_and_journals_actor() -> TestResult {
+    let temp = TempSocket::new("access-edit")?;
+    let config_path = temp.dir.join("orch.json");
+    let chief = key("chief")?;
+    let initial = r#"{ "streams": [{ "key": "chief", "workdir": "/tmp/chief", "backend": "fake", "model": { "provider": "p", "model": "m1" } }], "chief": { "stream": "chief", "permission_policy": "ask" } }"#;
+    std::fs::write(&config_path, initial)?;
+    let supervisor = Arc::new(Supervisor::with_config(SupervisorConfig {
+        chief: Some(chief.clone()),
+        config_path: Some(config_path.clone()),
+        journal: Some(temp.dir.join("journal.jsonl")),
+        ..SupervisorConfig::default()
+    })?);
+    let (backend, _control) = FakeBackend::new();
+    supervisor.register_backend("fake", Box::new(backend))?;
+    supervisor.add_stream(StreamSpec::new(chief.clone(), "/tmp/chief", "fake", model("m1")))?;
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut client = SocketClient::connect(server.path())?;
+
+    let update = ChiefAccessUpdate {
+        policy: Some(ChiefPermissionPolicy::Auto),
+        permission_rules: Some(vec!["ask before network".to_owned()]),
+        overrides: Some(PermissionRules {
+            allow_paths: vec!["/var/tmp/*".to_owned()],
+            deny_paths: vec!["**/secrets/**".to_owned()],
+            allow_commands: vec!["cargo *".to_owned()],
+            deny_commands: vec!["curl *".to_owned()],
+        }),
+    };
+    let access = client.update_chief_access("chief-agent", &update).map_err(|error| std::io::Error::other(error.0))?;
+    assert_eq!(access.policy, "auto");
+    assert_eq!(access.rules, vec!["ask before network".to_owned()]);
+    assert_eq!(access.overrides, update.overrides.clone().unwrap_or_default());
+    let saved = WorkspaceConfig::load(&config_path)?;
+    assert_eq!(saved.chief_permission_policy, ChiefPermissionPolicy::Auto);
+    let journal = std::fs::read_to_string(temp.dir.join("journal.jsonl"))?;
+    assert!(journal.contains("\"actor\":\"chief-agent\""), "socket update journals the actor: {journal}");
+
+    let error = client
+        .request(Json::object(vec![
+            ("command", Json::string("update_chief_access")),
+            ("actor", Json::string("person")),
+            ("policy", Json::string("sometimes")),
+        ]))
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(error.contains("`ask` or `auto`"), "invalid policy is refused readably: {error}");
+    let error = client
+        .request(Json::object(vec![("command", Json::string("update_chief_access")), ("actor", Json::string(""))]))
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(error.contains("`actor` must not be empty"), "empty actor is refused: {error}");
     Ok(())
 }

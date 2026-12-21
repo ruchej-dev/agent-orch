@@ -7,16 +7,17 @@
 use std::fmt;
 use std::io::Read;
 
-/// The largest single protocol record the reader accepts, in bytes.
-const MAX_RECORD_BYTES: usize = 4 * 1024 * 1024;
+/// The largest single record `JsonlReader::new` accepts by default, in bytes.
+pub const DEFAULT_MAX_RECORD_BYTES: usize = 4 * 1024 * 1024;
 
 /// The byte stream could not produce another record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LineError {
     /// The underlying reader failed.
     Io(String),
-    /// The record exceeded [`MAX_RECORD_BYTES`] before its terminating LF.
-    TooLong,
+    /// The record exceeded the reader's cap before its terminating LF; the rest of the record was
+    /// discarded so the next call can read the following record.
+    TooLong { limit: usize },
     /// The record was not valid UTF-8.
     InvalidUtf8,
 }
@@ -25,7 +26,7 @@ impl fmt::Display for LineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(message) => write!(f, "cannot read the stream: {message}"),
-            Self::TooLong => write!(f, "a record is larger than {MAX_RECORD_BYTES} bytes"),
+            Self::TooLong { limit } => write!(f, "a record is larger than {limit} bytes"),
             Self::InvalidUtf8 => f.write_str("a record is not valid UTF-8"),
         }
     }
@@ -38,53 +39,110 @@ pub struct JsonlReader<R: Read> {
     inner: R,
     pending: Vec<u8>,
     eof: bool,
+    max_record_bytes: usize,
+    discarding: bool,
+    scan_from: usize,
 }
 
 impl<R: Read> JsonlReader<R> {
-    /// Wraps `inner`; no bytes are read until [`JsonlReader::next_record`] is called.
+    /// Wraps `inner` with the default [`DEFAULT_MAX_RECORD_BYTES`] cap; no bytes are read until
+    /// [`JsonlReader::next_record`] is called.
     pub fn new(inner: R) -> Self {
-        Self { inner, pending: Vec::new(), eof: false }
+        Self::with_max_record_bytes(inner, DEFAULT_MAX_RECORD_BYTES)
+    }
+
+    /// Wraps `inner` with a custom record cap, for wires that carry large tool results.
+    pub fn with_max_record_bytes(inner: R, max_record_bytes: usize) -> Self {
+        Self {
+            inner,
+            pending: Vec::new(),
+            eof: false,
+            max_record_bytes: max_record_bytes.max(1),
+            discarding: false,
+            scan_from: 0,
+        }
+    }
+
+    /// The largest record, in bytes, this reader accepts before its terminating LF.
+    pub fn max_record_bytes(&self) -> usize {
+        self.max_record_bytes
     }
 
     /// Reads one record without its terminating LF and optional CR; `None` means clean EOF.
+    ///
+    /// An oversized record is consumed through its LF and reported once as [`LineError::TooLong`];
+    /// memory stays bounded and the next call resumes with the following record.
     pub fn next_record(&mut self) -> Result<Option<String>, LineError> {
         loop {
-            if let Some(index) = self.pending.iter().position(|byte| *byte == b'\n') {
+            if self.discarding {
+                if let Some(index) = self.pending.iter().position(|byte| *byte == b'\n') {
+                    self.pending.drain(..=index);
+                    self.discarding = false;
+                    return Err(LineError::TooLong { limit: self.max_record_bytes });
+                }
+                self.pending.clear();
+                if self.eof {
+                    self.discarding = false;
+                    return Err(LineError::TooLong { limit: self.max_record_bytes });
+                }
+                self.read_chunk()?;
+                continue;
+            }
+            let newline = self
+                .pending
+                .get(self.scan_from..)
+                .and_then(|tail| tail.iter().position(|byte| *byte == b'\n'))
+                .map(|offset| self.scan_from.saturating_add(offset));
+            if let Some(index) = newline {
                 let mut line: Vec<u8> = self.pending.drain(..=index).collect();
+                self.scan_from = 0;
                 line.pop();
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }
-                if line.len() > MAX_RECORD_BYTES {
-                    return Err(LineError::TooLong);
+                if line.len() > self.max_record_bytes {
+                    return Err(LineError::TooLong { limit: self.max_record_bytes });
                 }
                 return String::from_utf8(line).map(Some).map_err(|_| LineError::InvalidUtf8);
             }
-            if self.pending.len() > MAX_RECORD_BYTES {
-                return Err(LineError::TooLong);
+            if self.pending.len() > self.max_record_bytes {
+                self.pending.clear();
+                self.scan_from = 0;
+                self.discarding = true;
+                continue;
             }
             if self.eof {
                 if self.pending.is_empty() {
                     return Ok(None);
                 }
                 let mut line = std::mem::take(&mut self.pending);
+                self.scan_from = 0;
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }
+                if line.len() > self.max_record_bytes {
+                    return Err(LineError::TooLong { limit: self.max_record_bytes });
+                }
                 return String::from_utf8(line).map(Some).map_err(|_| LineError::InvalidUtf8);
             }
-            let mut chunk = [0u8; 8192];
-            match self.inner.read(&mut chunk) {
-                Ok(0) => self.eof = true,
-                Ok(count) => {
-                    if let Some(bytes) = chunk.get(..count) {
-                        self.pending.extend_from_slice(bytes);
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(LineError::Io(error.to_string())),
-            }
+            self.scan_from = self.pending.len();
+            self.read_chunk()?;
         }
+    }
+
+    fn read_chunk(&mut self) -> Result<(), LineError> {
+        let mut chunk = [0u8; 8192];
+        match self.inner.read(&mut chunk) {
+            Ok(0) => self.eof = true,
+            Ok(count) => {
+                if let Some(bytes) = chunk.get(..count) {
+                    self.pending.extend_from_slice(bytes);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(LineError::Io(error.to_string())),
+        }
+        Ok(())
     }
 }
 
@@ -132,5 +190,28 @@ mod tests {
     fn refuses_invalid_utf8_instead_of_panicking() {
         let mut reader = JsonlReader::new(Cursor::new([0xff, b'\n']));
         assert_eq!(reader.next_record(), Err(LineError::InvalidUtf8));
+    }
+
+    #[test]
+    fn accepts_a_custom_cap_and_resumes_after_an_oversized_record() -> Result<(), LineError> {
+        let input = "12345\nabcdefgh\nok\n";
+        let mut reader = JsonlReader::with_max_record_bytes(Cursor::new(input.as_bytes()), 4);
+        assert_eq!(reader.max_record_bytes(), 4);
+        assert_eq!(reader.next_record(), Err(LineError::TooLong { limit: 4 }));
+        assert_eq!(reader.next_record(), Err(LineError::TooLong { limit: 4 }));
+        assert_eq!(reader.next_record()?.as_deref(), Some("ok"));
+        assert_eq!(reader.next_record()?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_bounded_reader_keeps_the_next_record_after_a_long_unterminated_chunk() -> Result<(), LineError> {
+        let mut bytes = vec![b'x'; 100_000];
+        bytes.extend_from_slice(b"\nafter\n");
+        let mut reader = JsonlReader::with_max_record_bytes(OneByte(Cursor::new(bytes)), 1024);
+        assert_eq!(reader.next_record(), Err(LineError::TooLong { limit: 1024 }));
+        assert_eq!(reader.next_record()?.as_deref(), Some("after"));
+        assert_eq!(reader.next_record()?, None);
+        Ok(())
     }
 }

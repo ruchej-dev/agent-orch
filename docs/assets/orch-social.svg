@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="Orch — parallel coding agents, one console">
+  <defs>
+    <linearGradient id="bg" x1="180" y1="20" x2="1060" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#121821"/>
+      <stop offset="0.55" stop-color="#0c1016"/>
+      <stop offset="1" stop-color="#080b0f"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(284 322) rotate(90) scale(290)">
+      <stop offset="0" stop-color="#2b3545" stop-opacity="0.7"/>
+      <stop offset="1" stop-color="#2b3545" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tile" x1="104" y1="152" x2="440" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1c232d"/>
+      <stop offset="1" stop-color="#0a0d12"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="132" y1="142" x2="356" y2="406" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#bcc7d6"/>
+    </linearGradient>
+    <linearGradient id="baton" x1="332" y1="180" x2="412" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffe08a"/>
+      <stop offset="1" stop-color="#ffc83d"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <circle cx="284" cy="322" r="320" fill="url(#glow)"/>
+  <g opacity="0.2" stroke="#2b3441" stroke-width="1">
+    <path d="M0 128 H1280"/>
+    <path d="M0 512 H1280"/>
+  </g>
+  <g transform="translate(104 152) scale(0.65625)">
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#tile)"/>
+    <rect x="17" y="17" width="478" height="478" rx="111" fill="none" stroke="#2f3948" stroke-width="2"/>
+    <circle cx="238" cy="274" r="132" fill="none" stroke="url(#ring)" stroke-width="34"/>
+    <path d="M174 228 H292" fill="none" stroke="#6fe38a" stroke-width="24" stroke-linecap="round"/>
+    <rect x="302" y="216" width="26" height="24" rx="6" fill="#ffd75f"/>
+    <path d="M160 274 H336" fill="none" stroke="#5fd7e5" stroke-width="24" stroke-linecap="round"/>
+    <path d="M180 320 H300" fill="none" stroke="#7d8797" stroke-width="24" stroke-linecap="round"/>
+    <path d="M331 181 L414 98" fill="none" stroke="#11161d" stroke-width="44" stroke-linecap="round"/>
+    <path d="M331 181 L414 98" fill="none" stroke="url(#baton)" stroke-width="24" stroke-linecap="round"/>
+  </g>
+  <text x="520" y="286" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="150" font-weight="700" letter-spacing="-4" fill="#f0f4fa">orch</text>
+  <text x="522" y="354" font-family="Inter, ui-sans-serif, system-ui, 'DejaVu Sans', sans-serif" font-size="34" font-weight="600" fill="#d6deea">Parallel coding agents, one console.</text>
+  <text x="526" y="418" font-family="Inter, ui-sans-serif, system-ui, 'DejaVu Sans', sans-serif" font-size="24" fill="#8491a6">Rust TUI · local Unix-socket supervisor</text>
+  <text x="526" y="454" font-family="Inter, ui-sans-serif, system-ui, 'DejaVu Sans', sans-serif" font-size="24" fill="#8491a6">one permission inbox · a chief agent over MCP</text>
+  <rect x="524" y="514" width="312" height="58" rx="16" fill="#151c26" stroke="#2a3544" stroke-width="2"/>
+  <text x="548" y="552" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="26" font-weight="700" fill="#6fe38a">$</text>
+  <text x="578" y="552" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="26" fill="#dbe4f0">orch tui</text>
+  <rect x="720" y="532" width="14" height="24" rx="3" fill="#ffd75f"/>
+</svg>

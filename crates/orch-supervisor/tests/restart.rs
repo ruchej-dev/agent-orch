@@ -202,6 +202,12 @@ fn two_streams_survive_a_restart_with_labels_models_logs_and_resume_or_relaunch(
         "the stream log is rebuilt from disk"
     );
     assert!(
+        restored_log
+            .iter()
+            .any(|logged| logged.event == AgentEvent::Prompt { sent_by: "person".to_owned(), text: "work".to_owned() }),
+        "the person's prompt survives the restart"
+    );
+    assert!(
         second
             .recent_events(&qa, None)?
             .iter()

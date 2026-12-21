@@ -21,6 +21,7 @@ mod tui;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,13 +44,15 @@ commands:
   serve [--config <path>] [--socket <path>]   run the supervisor that owns the agent streams
   status [--socket <path>]                    print each stream's status and model
   prompt [--socket <path>] <stream> <text>    send a prompt and print its events
+  reload [--socket <path>]                    reload the config file into the running supervisor
   permissions [--socket <path>]               list every open permission request across streams
   answer [--socket <path>] <stream> <id> <choice>   answer one open permission request
   new-session [--socket <path>] <stream>      start a fresh agent session in one stream (resets context)
   models [--socket <path>] <stream>           list the providers and models the stream's backend offers
   model [--socket <path>] <stream> <model> [--provider <name>]   switch the stream's model profile
+  thinking [--socket <path>] <stream> <level>  set the stream's thinking level
   mcp [--socket <path>] [--actor <name>] [--permission-policy ask|auto]   serve the supervisor commands as MCP tools for the chief agent
-  tui [--system-colors] [--socket <path>]     open the terminal console against a running supervisor
+  tui [--system-colors] [--notify] [--socket <path>]   open the terminal console against a running supervisor
   man [--print]                               show the manual page through man (--print prints it raw)
   help                                        print this text
 ";
@@ -66,11 +69,13 @@ fn main() {
         Some("serve") => finish(run_serve(&args[1..])),
         Some("status") => finish(run_status(&args[1..])),
         Some("prompt") => finish(run_prompt(&args[1..])),
+        Some("reload") => finish(run_reload(&args[1..])),
         Some("permissions") => finish(run_permissions(&args[1..])),
         Some("answer") => finish(run_answer(&args[1..])),
         Some("new-session") => finish(run_new_session(&args[1..])),
         Some("models") => finish(run_models(&args[1..])),
         Some("model") => finish(run_model(&args[1..])),
+        Some("thinking") => finish(run_thinking(&args[1..])),
         Some("mcp") => finish(run_mcp(&args[1..])),
         Some("tui") => finish(run_tui(&args[1..])),
         Some("man") => finish(man::run(&args[1..])),
@@ -117,6 +122,7 @@ fn run_serve(args: &[String]) -> Result<(), String> {
         }
     }
     let config_path = config_path.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG));
+    let config_abs = std::path::absolute(&config_path).unwrap_or_else(|_| config_path.clone());
     let root = config_path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let socket_path = socket_path.unwrap_or_else(|| root.join(DEFAULT_SOCKET));
     let abs_socket = std::path::absolute(&socket_path).unwrap_or_else(|_| socket_path.clone());
@@ -140,12 +146,21 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             workspace.chief_permission_policy.word().to_owned(),
         ],
     };
+    let stream_idle_sleep = workspace
+        .idle_sleep_seconds
+        .map(std::time::Duration::from_secs)
+        .unwrap_or_else(|| SupervisorConfig::default().stream_idle_sleep);
     let config = SupervisorConfig {
         journal: Some(state_dir.join("journal.jsonl")),
         state_dir: Some(state_dir),
         chief: Some(chief_key),
         tool_server: Some(tool_server),
         chief_instructions: Some(chief_instructions),
+        chief_permissions: workspace.chief_permissions.clone(),
+        chief_permission_policy: workspace.chief_permission_policy,
+        chief_permission_rules: workspace.chief_permission_rules.clone(),
+        stream_idle_sleep,
+        config_path: Some(config_abs),
         ..SupervisorConfig::default()
     };
     let supervisor = Arc::new(Supervisor::with_config(config).map_err(|error| error.0)?);
@@ -159,11 +174,14 @@ fn run_serve(args: &[String]) -> Result<(), String> {
     }
     let views = supervisor.list_streams().map_err(|error| error.0)?;
     let server = SocketServer::start(&socket_path, Arc::clone(&supervisor)).map_err(|error| error.0)?;
+    let shutdown = server.shutdown_handle();
     eprintln!("orch: serving {} stream(s) on {}", views.len(), server.path().display());
     spawn_lifecycle_logger(lifecycle);
-    loop {
-        std::thread::park();
+    while !shutdown.load(Ordering::Relaxed) {
+        std::thread::park_timeout(std::time::Duration::from_millis(100));
     }
+    drop(server);
+    Ok(())
 }
 
 fn run_status(args: &[String]) -> Result<(), String> {
@@ -201,6 +219,9 @@ fn run_status(args: &[String]) -> Result<(), String> {
         let mut line = format!("{:<12} {:<8} {}", view.key.as_str(), view.status.word(), model);
         if let Some(label) = &view.label {
             line.push_str(&format!("  ({label})"));
+        }
+        if let Some(group) = &view.group {
+            line.push_str(&format!("  [{group}]"));
         }
         line.push_str(&format!("  {}", view.workdir.display()));
         if let Some(code) = view.exit_code {
@@ -285,6 +306,24 @@ fn run_prompt(args: &[String]) -> Result<(), String> {
             _ => {}
         }
     }
+}
+
+fn run_reload(args: &[String]) -> Result<(), String> {
+    let socket_path = parse_socket_only(args, "reload")?.unwrap_or_else(default_socket);
+    let mut client = SocketClient::connect(&socket_path).map_err(|error| error.0)?;
+    let result = client.request(Json::object(vec![("command", Json::string("reload"))])).map_err(|error| error.0)?;
+    let count = |field: &str| -> usize { result.get(field).and_then(Json::as_array).map(<[Json]>::len).unwrap_or(0) };
+    println!("reloaded config: {} added, {} updated, {} removed", count("added"), count("updated"), count("removed"));
+    for field in ["added", "updated", "removed"] {
+        if let Some(items) = result.get(field).and_then(Json::as_array) {
+            for item in items {
+                if let Some(key) = item.as_str() {
+                    println!("  {field}: {key}");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn run_permissions(args: &[String]) -> Result<(), String> {
@@ -439,9 +478,50 @@ fn run_model(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn run_thinking(args: &[String]) -> Result<(), String> {
+    let mut socket_path = None;
+    let mut words: Vec<&str> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args.get(index).map(String::as_str) {
+            Some("--socket") => {
+                let value = args.get(index + 1).ok_or("`--socket` needs a path")?;
+                socket_path = Some(PathBuf::from(value));
+                index += 2;
+            }
+            Some(other) if other.starts_with("--") => {
+                return Err(format!("`thinking` does not take `{other}`\n\n{USAGE}"));
+            }
+            Some(other) => {
+                words.push(other);
+                index += 1;
+            }
+            None => break,
+        }
+    }
+    if words.len() != 2 {
+        return Err(format!("`thinking` needs a stream key and a level\n\n{USAGE}"));
+    }
+    let stream_text = words.first().copied().unwrap_or_default();
+    let level = words.get(1).copied().unwrap_or_default();
+    let key = StreamKey::new(stream_text).map_err(|error| error.0)?;
+    let socket_path = socket_path.unwrap_or_else(default_socket);
+    let mut client = SocketClient::connect(&socket_path).map_err(|error| error.0)?;
+    let request = vec![
+        ("command".to_owned(), Json::string("set_thinking_level")),
+        ("stream".to_owned(), Json::string(key.as_str())),
+        ("level".to_owned(), Json::string(level)),
+    ];
+    let result = client.request(Json::Object(request)).map_err(|error| error.0)?;
+    let level = result.get("level").and_then(Json::as_str).unwrap_or(level);
+    println!("{key}: thinking level set to {level}");
+    Ok(())
+}
+
 fn run_tui(args: &[String]) -> Result<(), String> {
     let mut socket_path = None;
     let mut system_colors = false;
+    let mut notify = false;
     let mut index = 0;
     while index < args.len() {
         match args.get(index).map(String::as_str) {
@@ -454,12 +534,16 @@ fn run_tui(args: &[String]) -> Result<(), String> {
                 system_colors = true;
                 index += 1;
             }
+            Some("--notify") => {
+                notify = true;
+                index += 1;
+            }
             Some(other) => return Err(format!("`tui` does not take `{other}`\n\n{USAGE}")),
             None => break,
         }
     }
     let socket_path = socket_path.unwrap_or_else(default_socket);
-    tui::run(socket_path, system_colors)
+    tui::run(socket_path, system_colors, notify)
 }
 
 fn run_mcp(args: &[String]) -> Result<(), String> {
@@ -550,6 +634,8 @@ fn utc_clock() -> String {
 fn format_lifecycle_event(event: &SupervisorEvent) -> Option<String> {
     match event {
         SupervisorEvent::StreamAdded { key } => Some(format!("stream `{key}` added")),
+        SupervisorEvent::StreamUpdated { key } => Some(format!("stream `{key}` updated")),
+        SupervisorEvent::StreamRemoved { key } => Some(format!("stream `{key}` removed")),
         SupervisorEvent::StatusChanged { key, status } => match status {
             Status::Working => Some(format!("stream `{key}` working")),
             Status::Idle => Some(format!("stream `{key}` idle")),
@@ -568,9 +654,7 @@ fn format_lifecycle_event(event: &SupervisorEvent) -> Option<String> {
                 Some(code) => format!("stream `{key}` process exited (code {code})"),
                 None => format!("stream `{key}` process exited"),
             }),
-            AgentEvent::Command { command, exclude_from_context } => {
-                Some(format!("stream `{key}` runs {}{command}", if *exclude_from_context { "!! " } else { "$ " }))
-            }
+            AgentEvent::Command { command, .. } => Some(format!("stream `{key}` runs $ {command}")),
             AgentEvent::CommandFinished { exit_code, cancelled } => Some(if *cancelled {
                 format!("stream `{key}` command cancelled")
             } else {
@@ -595,6 +679,7 @@ fn format_lifecycle_event(event: &SupervisorEvent) -> Option<String> {
         SupervisorEvent::SessionReset { key } => Some(format!("stream `{key}` new session")),
         SupervisorEvent::Notice { from, message } => Some(format!("notice from {from}: {message}")),
         SupervisorEvent::ResourcesChanged { .. } => None,
+        SupervisorEvent::Reasoning { .. } => None,
     }
 }
 
@@ -602,6 +687,7 @@ fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
     match event {
         AgentEvent::Started { detail } => println!("{key}: started: {detail}"),
         AgentEvent::Message { text } => println!("{key}: message: {text}"),
+        AgentEvent::Prompt { sent_by, text } => println!("{key}: prompt from {sent_by}: {text}"),
         AgentEvent::ToolCall { name, summary } => println!("{key}: tool call {name}: {summary}"),
         AgentEvent::ToolResult { name, ok, summary } => {
             let status = if *ok { "ok" } else { "error" };
@@ -621,10 +707,10 @@ fn print_agent_event(key: &StreamKey, event: &AgentEvent) {
             usage.cost_micros / 1_000_000,
             (usage.cost_micros % 1_000_000) / 1000
         ),
+        AgentEvent::ThinkingLevelChanged { level } => println!("{key}: thinking level changed to {level}"),
+        AgentEvent::Reasoning { text } => println!("{key}: reasoning: {text}"),
         AgentEvent::Image { path } => println!("{key}: image: {path}"),
-        AgentEvent::Command { command, exclude_from_context } => {
-            println!("{key}: command: {}{command}", if *exclude_from_context { "!! " } else { "" });
-        }
+        AgentEvent::Command { command, .. } => println!("{key}: command: {command}"),
         AgentEvent::CommandOutput { text } => println!("{key}: command output:\n{text}"),
         AgentEvent::CommandFinished { exit_code, cancelled } => {
             if *cancelled {
@@ -720,7 +806,7 @@ mod tests {
                 event: AgentEvent::Command { command: "ls".to_owned(), exclude_from_context: true },
             })
             .as_deref(),
-            Some("stream `dev` runs !! ls")
+            Some("stream `dev` runs $ ls")
         );
         assert_eq!(
             format_lifecycle_event(&SupervisorEvent::Agent {

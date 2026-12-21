@@ -43,6 +43,70 @@ pub struct ToolServer {
     pub args: Vec<String>,
 }
 
+/// Extra allow/deny rules the person configured for a stream's own tool permissions.
+///
+/// Paths are glob patterns matching filesystem targets; commands are glob patterns matching shell
+/// commands. A backend merges them with its built-in defaults, with deny winning on a collision.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PermissionRules {
+    /// Extra filesystem paths the stream may read, write, edit or reach outside its workdir.
+    pub allow_paths: Vec<String>,
+    /// Filesystem paths the stream must not read, write, edit or reach.
+    pub deny_paths: Vec<String>,
+    /// Extra shell command patterns the stream may run.
+    pub allow_commands: Vec<String>,
+    /// Shell command patterns the stream must not run.
+    pub deny_commands: Vec<String>,
+}
+
+impl PermissionRules {
+    /// Whether no override rule was configured.
+    pub fn is_empty(&self) -> bool {
+        self.allow_paths.is_empty()
+            && self.deny_paths.is_empty()
+            && self.allow_commands.is_empty()
+            && self.deny_commands.is_empty()
+    }
+}
+
+/// The built-in chief permission rules a backend installs before project overrides apply.
+///
+/// They are reported for inspection (`/access`) and used only for the chief stream: broad allows
+/// with critical deny patterns, plus project overrides from `orch.json` (deny wins on a collision).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChiefPermissionDefaults {
+    /// Path patterns the chief may read, write, edit or reach.
+    pub allow_paths: Vec<String>,
+    /// Path patterns the chief must not touch.
+    pub deny_paths: Vec<String>,
+    /// Command patterns the chief may run.
+    pub allow_commands: Vec<String>,
+    /// Command patterns the chief must not run.
+    pub deny_commands: Vec<String>,
+}
+
+impl From<PermissionRules> for ChiefPermissionDefaults {
+    fn from(rules: PermissionRules) -> Self {
+        Self {
+            allow_paths: rules.allow_paths,
+            deny_paths: rules.deny_paths,
+            allow_commands: rules.allow_commands,
+            deny_commands: rules.deny_commands,
+        }
+    }
+}
+
+impl From<ChiefPermissionDefaults> for PermissionRules {
+    fn from(defaults: ChiefPermissionDefaults) -> Self {
+        Self {
+            allow_paths: defaults.allow_paths,
+            deny_paths: defaults.deny_paths,
+            allow_commands: defaults.allow_commands,
+            deny_commands: defaults.deny_commands,
+        }
+    }
+}
+
 /// What a backend needs to launch one stream's agent session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -58,6 +122,8 @@ pub struct LaunchSpec {
     pub tool_server: Option<ToolServer>,
     /// Extra role/system instructions for this session, when the stream needs them.
     pub instructions: Option<String>,
+    /// Extra tool permission rules for this session, when the stream needs them.
+    pub permissions: PermissionRules,
 }
 
 /// Where a backend reports the events of one session.
@@ -85,6 +151,11 @@ pub trait AgentSession: Send {
     /// Starts a fresh session for this stream (like pi `/new`), resetting the conversation context.
     fn new_session(&mut self) -> Result<(), BackendError> {
         Err(BackendError::new("this backend does not support starting a new session"))
+    }
+    /// Sets the thinking level the agent uses for its next responses.
+    fn set_thinking_level(&mut self, level: String) -> Result<(), BackendError> {
+        let _ = level;
+        Err(BackendError::new("this backend does not support changing the thinking level"))
     }
     /// Answers an open permission request.
     fn answer_permission(&mut self, answer: PermissionAnswer) -> Result<(), BackendError>;
@@ -177,6 +248,13 @@ pub trait AgentBackend: Send {
     /// Whether this backend can resume a session from the reference stored in a stream snapshot.
     fn supports_resume(&self) -> bool {
         false
+    }
+    /// The built-in chief permission rules this backend installs before `orch.json` overrides.
+    ///
+    /// The default is empty; a backend that grants the chief a default policy reports it here so
+    /// clients can show the effective rules and their sources.
+    fn chief_permission_defaults(&self) -> ChiefPermissionDefaults {
+        ChiefPermissionDefaults::default()
     }
     /// Starts one session for `spec`; events emitted through `events` belong to that stream.
     fn launch(&self, spec: LaunchSpec, events: Arc<dyn EventSink>) -> Result<Box<dyn AgentSession>, BackendError>;
