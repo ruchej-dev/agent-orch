@@ -21,7 +21,11 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Now
 
 ## Bugs
-- `[ ]` **X22** A stream with a missing workdir prevents the supervisor from starting
+
+## Next
+
+## Done
+- `[x]` **X22** A stream with a missing workdir prevents the supervisor from starting
   Why: A stream row whose workdir was deleted (for example a temporary stream left in orch.json
    after /tmp cleanup) makes orch serve fail during startup while validating model profiles:
    backend.available_models is called in the missing directory and the whole supervisor exits
@@ -38,11 +42,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    or orch tui from starting, its status and log name the stream and missing path, live reload
    refuses it readably without disturbing other streams, and tests/docs/CHANGELOG cover the
    behaviour.
-  `files: crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/config.rs,crates/orch-supervisor/tests/config.rs,crates/orch-supervisor/tests/reload.rs,crates/orch-supervisor/tests/restart.rs,crates/orch-supervisor/tests/supervisor.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+  `files: crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/config.rs,crates/orch-supervisor/tests/config.rs,crates/orch-supervisor/tests/reload.rs,crates/orch-supervisor/tests/restart.rs,crates/orch-supervisor/tests/supervisor.rs,crates/orch-supervisor/tests/permissions.rs,crates/orch-supervisor/tests/socket.rs,crates/orch-mcp/tests/mcp.rs,app/tests/cli.rs,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `975ae14`
 
-## Next
-
-## Done
 - `[x]` **D6** Chief agent can power off the host when all tasks finish
   Why: The chief agent can coordinate streams and answer permissions but has no way to power
    the machine off after all work is finished, so an unattended batch still needs the owner to
