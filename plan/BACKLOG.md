@@ -21,6 +21,24 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Now
 
 ## Bugs
+- `[ ]` **X22** A stream with a missing workdir prevents the supervisor from starting
+  Why: A stream row whose workdir was deleted (for example a temporary stream left in orch.json
+   after /tmp cleanup) makes orch serve fail during startup while validating model profiles:
+   backend.available_models is called in the missing directory and the whole supervisor exits
+   before listening, so orch tui cannot start and prints only 'supervisor exited before
+   listening'. Existing restart recovery already isolates a missing-workdir stream as crashed,
+   but initial config load and live reload do not.
+  Shape: Check that a stream workdir exists before asking its backend to list models in initial
+   config loading and live reload. On initial startup keep the supervisor listening and report
+   only that stream as failed/crashed with a message naming its key and missing path while
+   other streams work; on live reload refuse the new row with the same actionable sentence and
+   keep the old config. Cover config-load/reload/restart paths with tests using a missing
+   workdir directory and update README/man/CHANGELOG.
+  Done: A stale stream with a deleted workdir no longer prevents the supervisor from listening
+   or orch tui from starting, its status and log name the stream and missing path, live reload
+   refuses it readably without disturbing other streams, and tests/docs/CHANGELOG cover the
+   behaviour.
+  `files: crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/config.rs,crates/orch-supervisor/tests/config.rs,crates/orch-supervisor/tests/reload.rs,crates/orch-supervisor/tests/restart.rs,crates/orch-supervisor/tests/supervisor.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Next
 
