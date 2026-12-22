@@ -29,6 +29,9 @@ fn spec(key_text: &str, workdir: &str, model_name: &str) -> Result<StreamSpec, B
 }
 
 fn setup(config: SupervisorConfig) -> Result<(Supervisor, FakeControl), Box<dyn std::error::Error>> {
+    for dir in ["/tmp/dev", "/tmp/qa", "/tmp/chief", "/tmp/bad"] {
+        std::fs::create_dir_all(dir)?;
+    }
     let supervisor = Supervisor::with_config(config)?;
     let (backend, control) = FakeBackend::new();
     supervisor.register_backend("fake", Box::new(backend))?;
@@ -340,6 +343,57 @@ fn a_backend_stream_failure_is_logged_and_moves_the_stream_out_of_working() -> T
             .any(|logged| matches!(&logged.event, AgentEvent::Failed { message: logged } if logged == &message)),
         "the reader failure is recorded in the stream log: {recent:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_stream_with_a_missing_workdir_is_crashed_while_other_streams_run() -> TestResult {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!("orch-supervisor-missing-{}-{unique}", std::process::id()));
+    let ok_dir = root.join("ok");
+    let gone_dir = root.join("gone");
+    std::fs::create_dir_all(&ok_dir)?;
+    let (supervisor, control) = setup(SupervisorConfig::default())?;
+    let events = supervisor.subscribe()?;
+    let workspace = WorkspaceConfig::parse(&format!(
+        r#"{{ "streams": [
+            {{ "key": "dev", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m1" }} }},
+            {{ "key": "stale", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m2" }} }}
+        ] }}"#,
+        ok_dir.display(),
+        gone_dir.display()
+    ))?;
+    let added = supervisor.add_streams(&workspace)?;
+    assert_eq!(added.len(), 2, "the stale row is added instead of aborting startup");
+    let dev = key("dev")?;
+    let stale = key("stale")?;
+    wait_for_agent_seq(&events, &dev, 1)?;
+    assert_eq!(supervisor.stream(&dev)?.status, Status::Idle);
+    assert_eq!(supervisor.stream(&stale)?.status, Status::Crashed);
+    assert!(control.launches(&stale).is_empty(), "the missing-workdir stream never launches");
+    let logged = supervisor.recent_events(&stale, None)?;
+    let message = logged
+        .iter()
+        .find_map(|logged| match &logged.event {
+            AgentEvent::Failed { message } => Some(message.clone()),
+            _ => None,
+        })
+        .ok_or("missing workdir must be logged as a Failed event")?;
+    assert!(message.contains("stale"), "the failure names the stream: {message}");
+    assert!(message.contains(&gone_dir.display().to_string()), "the failure names the missing path: {message}");
+    assert!(message.contains("no longer exists"), "the failure is actionable: {message}");
+
+    assert_eq!(supervisor.send(&dev, SendCommand::Prompt("still works".to_owned()))?, SendOutcome::Started);
+    assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("still works".to_owned())]);
+    let model_error = supervisor.available_models(&stale).err().map(|error| error.0).unwrap_or_default();
+    assert!(
+        model_error.contains("stale") && model_error.contains(&gone_dir.display().to_string()),
+        "listing models reports the missing workdir instead of asking the backend: {model_error}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

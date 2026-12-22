@@ -6920,6 +6920,9 @@ mod tests {
     #[test]
     fn a_driven_terminal_snapshot_follows_streams_prompts_permissions_and_models()
     -> Result<(), Box<dyn std::error::Error>> {
+        for workdir in ["/tmp/dev", "/tmp/qa"] {
+            std::fs::create_dir_all(workdir)?;
+        }
         let temp = TempDir::new("drive")?;
         let supervisor = Arc::new(Supervisor::new()?);
         let (backend, control) = FakeBackend::new();

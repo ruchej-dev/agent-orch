@@ -20,6 +20,9 @@ struct TempDir {
 
 impl TempDir {
     fn new(name: &str) -> Result<Self, Box<dyn Error>> {
+        for workdir in ["/tmp/dev", "/tmp/chief"] {
+            std::fs::create_dir_all(workdir)?;
+        }
         let unique = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("orch-mcp-{name}-{}-{unique}", std::process::id()));
         std::fs::create_dir_all(&path)?;

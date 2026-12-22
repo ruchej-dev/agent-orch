@@ -245,3 +245,37 @@ fn optional_group_round_trips_and_empty_group_is_refused() -> Result<(), Box<dyn
     }
     Ok(())
 }
+
+#[test]
+fn config_load_keeps_a_stream_with_a_missing_workdir_for_startup_reporting() -> Result<(), Box<dyn std::error::Error>> {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!("orch-config-missing-{}-{unique}", std::process::id()));
+    let ok_dir = root.join("ok");
+    let gone_dir = root.join("gone");
+    std::fs::create_dir_all(&ok_dir)?;
+    let config_path = root.join("orch.json");
+    let text = format!(
+        r#"{{ "streams": [
+            {{ "key": "dev", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m1" }} }},
+            {{ "key": "stale", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m2" }} }}
+        ] }}"#,
+        ok_dir.display(),
+        gone_dir.display()
+    );
+    std::fs::write(&config_path, text)?;
+    let config = WorkspaceConfig::load(&config_path)?;
+    assert_eq!(config.streams.len(), 2, "the missing-workdir row stays in the loaded config");
+    let dev = config.streams.first().ok_or("missing dev")?;
+    assert_eq!(dev.missing_workdir_message(), None, "an existing workdir needs no warning");
+    let stale = config.streams.get(1).ok_or("missing stale")?;
+    assert_eq!(stale.workdir, gone_dir);
+    let message = stale.missing_workdir_message().ok_or("missing workdir must be reported")?;
+    assert!(message.contains("stale"), "message names the stream: {message}");
+    assert!(message.contains(&gone_dir.display().to_string()), "message names the path: {message}");
+    assert!(message.contains("no longer exists"), "message is actionable: {message}");
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

@@ -360,7 +360,8 @@ impl Supervisor {
         self.register_backend(name, backend)
     }
 
-    /// Adds the streams of `config`, stopping at the first refused row.
+    /// Adds the streams of `config` in order, stopping at the first refused row; a stream whose
+    /// workdir is missing is added as crashed with a named failure instead of being refused.
     pub fn add_streams(&self, config: &WorkspaceConfig) -> Result<Vec<StreamView>, SupervisorError> {
         let mut views = Vec::with_capacity(config.streams.len());
         for spec in &config.streams {
@@ -369,7 +370,8 @@ impl Supervisor {
         Ok(views)
     }
 
-    /// Adds one stream and launches its agent session.
+    /// Adds one stream and launches its agent session, or adds it as crashed when its workdir
+    /// is missing.
     pub fn add_stream(&self, spec: StreamSpec) -> Result<StreamView, SupervisorError> {
         match self.request(Command::AddStream(spec))? {
             Response::Stream(view) => Ok(*view),
@@ -832,6 +834,9 @@ impl LoopState {
                 let backend = self.backends.get(&runtime.spec.backend).ok_or_else(|| {
                     SupervisorError::new(format!("unknown backend `{}` for stream `{key}`", runtime.spec.backend))
                 })?;
+                if let Some(message) = runtime.spec.missing_workdir_message() {
+                    return Err(SupervisorError::new(message));
+                }
                 let catalog = backend.available_models(&runtime.spec.workdir).map_err(|error| {
                     SupervisorError::new(format!(
                         "could not list models for stream `{key}` from backend `{}`: {error}",
@@ -950,19 +955,31 @@ impl LoopState {
         let backend = self.backends.get(&spec.backend).ok_or_else(|| {
             SupervisorError::new(format!("unknown backend `{}` for stream `{}`", spec.backend, spec.key))
         })?;
-        let catalog = backend.available_models(&spec.workdir).map_err(|error| {
-            SupervisorError::new(format!(
-                "could not list models for stream `{}` from backend `{}`: {error}",
-                spec.key, spec.backend
-            ))
-        })?;
-        if let Err(reason) = catalog.check(&spec.model) {
-            return Err(SupervisorError::new(format!("stream `{}` has an invalid model profile: {reason}", spec.key)));
+        let missing_workdir = spec.missing_workdir_message();
+        if missing_workdir.is_none() {
+            let catalog = backend.available_models(&spec.workdir).map_err(|error| {
+                SupervisorError::new(format!(
+                    "could not list models for stream `{}` from backend `{}`: {error}",
+                    spec.key, spec.backend
+                ))
+            })?;
+            if let Err(reason) = catalog.check(&spec.model) {
+                return Err(SupervisorError::new(format!(
+                    "stream `{}` has an invalid model profile: {reason}",
+                    spec.key
+                )));
+            }
         }
         let mut runtime = StreamRuntime::new(spec.clone(), self.event_ring);
         let mut out = Vec::new();
         let mut logged_for_disk = Vec::new();
-        if self.uses_sleep() && !self.is_chief(&spec.key) {
+        if let Some(message) = missing_workdir {
+            runtime.set_status(Status::Crashed);
+            let failed = runtime.record(AgentEvent::Failed { message });
+            out.push(SupervisorEvent::Agent { key: spec.key.clone(), seq: failed.seq, event: failed.event.clone() });
+            out.push(SupervisorEvent::StatusChanged { key: spec.key.clone(), status: Status::Crashed });
+            logged_for_disk.push(failed);
+        } else if self.uses_sleep() && !self.is_chief(&spec.key) {
             runtime.set_status(Status::Sleeping);
             out.push(SupervisorEvent::StatusChanged { key: spec.key.clone(), status: Status::Sleeping });
         } else {
@@ -1276,6 +1293,9 @@ impl LoopState {
                 Some(runtime) => spec_relaunch || runtime.spec.model != spec.model,
             };
             if needs_check {
+                if let Some(message) = spec.missing_workdir_message() {
+                    return Err(SupervisorError::new(message));
+                }
                 let backend = self.backends.get(&spec.backend).ok_or_else(|| {
                     SupervisorError::new(format!("unknown backend `{}` for stream `{}`", spec.backend, spec.key))
                 })?;
@@ -1703,11 +1723,7 @@ impl LoopState {
             }
             let spec = runtime.spec.clone();
             let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
-            if !spec.workdir.is_dir() {
-                let message = format!(
-                    "stream `{key}` cannot resume: working directory `{}` no longer exists",
-                    spec.workdir.display()
-                );
+            if let Some(message) = spec.missing_workdir_message() {
                 runtime.set_status(Status::Crashed);
                 let failed = runtime.record(AgentEvent::Failed { message });
                 out.push(SupervisorEvent::Agent { key: key.clone(), seq: failed.seq, event: failed.event.clone() });
@@ -2011,6 +2027,9 @@ impl LoopState {
                 )));
             }
             let spec = runtime.spec.clone();
+            if let Some(message) = spec.missing_workdir_message() {
+                return Err(SupervisorError::new(message));
+            }
             let supports_resume = self.backends.get(&spec.backend).is_some_and(|backend| backend.supports_resume());
             let resume = if supports_resume { runtime.resume_token() } else { None };
             runtime.generation = generation;

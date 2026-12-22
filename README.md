@@ -138,6 +138,11 @@ Current limits to know:
   streams.
   Changing a stream's workdir/backend or removing it is refused with a sentence while that stream
   is working or waiting for permission; changing chief settings is refused while the chief is busy.
+  A new or changed stream row whose `workdir` does not exist is refused with a sentence naming the
+  stream and missing path, keeping the previous config and the other streams unchanged.
+- On `orch serve` startup a stream row whose `workdir` is missing is added as `crashed` with a log
+  line naming the stream and missing path, so the supervisor still listens and other streams work;
+  restore the directory or fix/remove the row and reload.
 - Existing keys are restored on `orch serve` from their snapshot in `.orch/streams/<key>.json`,
   which wins over an edited `workdir`/`label`/`group`/`backend` row until the next live reload; a reload
   updates the runtime and snapshot, and a removed row deletes its snapshot (the event log is kept).
@@ -579,4 +584,5 @@ through its resume token when the backend supports it (pi receives `--session-id
 non-chief streams are restored as `sleeping` without a process and wake on their first prompt or
 manual start, resuming their saved session when supported. A stream whose workdir no longer exists
 becomes `crashed` with a named error when it tries to start (the chief on restore), while other
-streams keep working.
+streams keep working; a fresh config row with a missing workdir is likewise added `crashed` at
+startup with a log line naming the stream and path instead of aborting `serve`.

@@ -68,7 +68,9 @@ fn setup_with(journal: Option<PathBuf>) -> Result<(Supervisor, FakeControl), Box
 
 fn add_stream(supervisor: &Supervisor, name: &str) -> Result<StreamKey, Box<dyn Error>> {
     let stream = key(name)?;
-    supervisor.add_stream(StreamSpec::new(stream.clone(), format!("/tmp/{name}"), "fake", model("m1")))?;
+    let workdir = format!("/tmp/{name}");
+    std::fs::create_dir_all(&workdir)?;
+    supervisor.add_stream(StreamSpec::new(stream.clone(), workdir, "fake", model("m1")))?;
     Ok(stream)
 }
 

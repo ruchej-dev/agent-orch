@@ -468,6 +468,16 @@ apply without restarting
 .B serve
 or interrupting unchanged streams.  Changing or removing a stream that is working or waiting for
 permission, or changing chief settings while the chief is busy, is refused with a sentence.
+A new or changed stream row whose
+.I workdir
+does not exist is refused with a sentence naming the stream and missing path, keeping the previous
+config and the other streams unchanged.  On
+.B serve
+startup a stream row whose
+.I workdir
+is missing is added as
+.I crashed
+with a log line naming the stream and path, so the supervisor still listens and other streams work.
 Changing
 .I chief.stream
 needs a restart.  An existing key is restored from
@@ -796,7 +806,11 @@ supported. A stream whose workdir no longer exists becomes
 .I crashed
 with a named
 .I Failed
-event when it tries to start (the chief on restore) while other streams keep working. An
+event when it tries to start (the chief on restore) while other streams keep working; a fresh
+config row with a missing workdir is likewise added
+.I crashed
+at startup with a log line naming the stream and path instead of aborting
+.BR serve . An
 existing key is restored from its
 .I streams/<key>.json
 snapshot, which overrides a changed workdir/label/backend row in

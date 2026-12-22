@@ -27,6 +27,9 @@ struct TempSocket {
 
 impl TempSocket {
     fn new(name: &str) -> Result<Self, Box<dyn Error>> {
+        for workdir in ["/tmp/dev", "/tmp/qa", "/tmp/chief", "/tmp/dev2"] {
+            std::fs::create_dir_all(workdir)?;
+        }
         let unique = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("orch-socket-{name}-{}-{unique}", std::process::id()));
         std::fs::create_dir_all(&dir)?;

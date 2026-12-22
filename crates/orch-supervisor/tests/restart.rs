@@ -323,6 +323,14 @@ fn a_missing_workdir_is_a_named_error_while_the_other_streams_work() -> TestResu
         errors.iter().any(|logged| logged.event == AgentEvent::Message { text: "before deletion".to_owned() }),
         "the failed stream keeps its previous log"
     );
+    let restart_error = second.restart(&gone).err().map(|error| error.0).unwrap_or_default();
+    assert!(
+        restart_error.contains("gone")
+            && restart_error.contains("no longer exists")
+            && restart_error.contains(&gone_dir.display().to_string()),
+        "restarting a missing-workdir stream names the stream and path: {restart_error}"
+    );
+    assert_eq!(second.stream(&gone)?.status, Status::Crashed);
     assert_eq!(second.send(&dev, SendCommand::Prompt("still works".to_owned()))?, SendOutcome::Started);
     assert_eq!(control.calls(&dev), vec![FakeCall::Prompt("still works".to_owned())]);
     second.set_model(&dev, ModelChoice { provider: Some("p".to_owned()), model: "m9".to_owned() })?;

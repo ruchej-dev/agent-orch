@@ -95,6 +95,18 @@ impl StreamSpec {
         self.group = Some(group.into());
         self
     }
+
+    /// Returns an actionable sentence when the stream's working directory is missing.
+    pub fn missing_workdir_message(&self) -> Option<String> {
+        if self.workdir.is_dir() {
+            return None;
+        }
+        Some(format!(
+            "stream `{}` cannot start: working directory `{}` no longer exists; restore it or update `workdir` in orch.json",
+            self.key,
+            self.workdir.display()
+        ))
+    }
 }
 
 /// The workspace config: the list of streams the supervisor owns.

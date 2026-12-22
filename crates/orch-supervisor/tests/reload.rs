@@ -629,3 +629,45 @@ fn reload_updates_stream_group_live_and_persists_it_in_the_snapshot() -> TestRes
     assert_eq!(control.launches(&chief).len(), chief_launches, "chief is unaffected by a group reload");
     Ok(())
 }
+
+#[test]
+fn reload_refuses_a_missing_workdir_row_with_a_sentence_and_keeps_the_old_config() -> TestResult {
+    let temp = TempRoot::new("missing-workdir")?;
+    let config_path = temp.path().join("orch.json");
+    let dev_dir = temp.path().join("dev");
+    let chief_dir = temp.path().join("chief");
+    let gone_dir = temp.path().join("gone");
+    std::fs::create_dir_all(&dev_dir)?;
+    std::fs::create_dir_all(&chief_dir)?;
+    let initial = config_text(None, "m1", "dev", &dev_dir, &chief_dir, "initial");
+    let (supervisor, control) = start_supervisor(&temp, &config_path, &initial, Duration::from_secs(1))?;
+    let dev = key("dev")?;
+    let chief = key("chief")?;
+    let stale = key("stale")?;
+    let chief_launches = control.launches(&chief).len();
+
+    let extra = format!(
+        "{{ \"key\": \"stale\", \"workdir\": \"{}\", \"backend\": \"fake\", \"model\": {{ \"provider\": \"p\", \"model\": \"m4\" }} }}",
+        gone_dir.display()
+    );
+    let with_missing = config_text(Some(&extra), "m1", "dev", &dev_dir, &chief_dir, "initial");
+    write_config(&config_path, &with_missing)?;
+    let error = supervisor.reload().err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("stale"), "the refusal names the stream: {error}");
+    assert!(error.contains(&gone_dir.display().to_string()), "the refusal names the missing path: {error}");
+    assert!(error.contains("no longer exists"), "the refusal is actionable: {error}");
+    assert!(supervisor.stream(&stale).is_err(), "the missing-workdir row is not added");
+    assert_eq!(supervisor.stream(&dev)?.workdir, dev_dir, "the old config stays in effect");
+    assert_eq!(control.launches(&chief).len(), chief_launches, "the chief is not relaunched");
+    assert_eq!(supervisor.stream(&chief)?.status, Status::Idle);
+
+    let moved = config_text(None, "m1", "dev", &gone_dir, &chief_dir, "initial");
+    write_config(&config_path, &moved)?;
+    let error = supervisor.reload().err().map(|error| error.0).unwrap_or_default();
+    assert!(
+        error.contains("dev") && error.contains(&gone_dir.display().to_string()),
+        "changing to a missing workdir is refused: {error}"
+    );
+    assert_eq!(supervisor.stream(&dev)?.workdir, dev_dir, "the refused workdir change is not applied");
+    Ok(())
+}

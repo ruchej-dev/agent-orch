@@ -3,6 +3,15 @@
 What a person using Orch notices, newest first. One line per change with its task id. Groups per
 release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edits add no line.
 
+## Unreleased
+
+### Fixed
+
+- A stream row whose `workdir` was deleted no longer prevents `orch serve` from starting: on
+  startup it is added as `crashed` with a failure naming its key and missing path while other
+  streams keep working, and a live reload refuses a new or changed missing-workdir row with a
+  sentence while keeping the previous config (X22).
+
 ## 0.7.0 - 2026-12-22
 
 ### Added
