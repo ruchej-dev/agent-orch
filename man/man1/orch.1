@@ -646,9 +646,10 @@ Ctrl+P move to the next or previous match, Esc cancels, and a missing match is n
 .B y / Y
 Yank the message at the transcript message cursor (y), or the selected stream's last agent reply
 (Y), as original contiguous text without transcript prefixes or TUI wrapping, keeping source
-newlines.  The text goes to the clipboard through OSC 52, falling back to a system clipboard
-helper (wl-copy, xclip, xsel, pbcopy) when available; a notice names the copied stream and
-message.  Copied text is capped at 1000000 characters.
+newlines.  In the modal log cursor mode (s) y copies the visual selection, or the current rendered
+transcript line when nothing is selected.  The text goes to the clipboard through OSC 52, falling
+back to a system clipboard helper (wl-copy, xclip, xsel, pbcopy) when available; a notice names
+the copied stream and message.  Copied text is capped at 1000000 characters.
 .TP
 .B Space
 Jump to the chief stream, or when the chief is already selected, return to the last other stream
@@ -713,7 +714,8 @@ while Esc cancels a wizard or confirmation back to the overlay.
 .TP
 .B v
 Open a scrollable live reasoning overlay for the selected stream: j/k, PgUp/PgDn and g/G scroll
-and Esc, v or q closes it.  While a stream is working its card shows a compact
+and Esc, v or q closes it.  Inside the modal log cursor mode (s), v instead starts a visual text
+selection.  While a stream is working its card shows a compact
 .I "thinking: <last line>"
 indicator.  The backend maps thinking deltas and final thinking blocks into a bounded ephemeral
 buffer that is not written to the journal or snapshots, is marked finished at turn end and is
@@ -764,10 +766,14 @@ numbered options stay pinned in a separate bottom part of the popup.  Without an
 they scroll the transcript.
 .TP
 .B s
-Toggle select/copy mode.  In select mode terminal mouse capture is released so dragging over the
-log selects text and the terminal's copy shortcut works; press
-.B s
-again to restore mouse capture for image clicks.
+Enter or leave the modal log cursor mode (also available as /select).  It releases terminal mouse
+capture so dragging over the log selects text with the terminal's copy shortcut, and shows a
+visible cursor over the rendered transcript without changing ordinary fast j/k scrolling outside
+the mode.  Move with h/j/k/l or arrows, w/b/e, 0/^/$, gg/G, counts, PgUp/PgDn and Ctrl+U/Ctrl+D.
+Press v for a characterwise or V for a linewise visual selection, o to swap the selection ends,
+and y to copy the selection (or the current line) through the same clipboard path with a notice.
+Esc cancels visual selection first and a second Esc, or s, leaves the mode and restores mouse
+capture for image clicks.
 Agent replies render a Markdown subset: headings, emphasis, inline code and links, bullet and
 numbered lists, task checkboxes, blockquotes, horizontal rules, fenced code blocks with a labeled
 background frame (fence length is respected and `markdown`/`md` fences render recursively as

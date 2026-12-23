@@ -329,15 +329,17 @@ full body.
   a highlighted message cursor between logged events and `G` returns to the tail; the transcript
   only follows new events while at the bottom, keeps the scrolled rows anchored otherwise and
   shows `↓ N new line(s) below` in the title. `Enter` on the cursor expands or collapses a long
-  tool result or command-output block
+  tool result or command-output block. Normal `j`/`k` scrolling stays as fast as before; pressing
+  `s` enters an explicit modal vim-like log cursor mode described below
 - `/` in normal mode opens transcript search (outside the prompt input): type the query, `Enter`
   finds the next matching message from the cursor and wraps around, `Ctrl+N` / `Ctrl+P` repeat
   next / previous match, `Esc` cancels and a missing match is named
 - `y` — yank the message at the transcript cursor, and `Y` the selected stream's last agent
   reply, as their original contiguous text (no transcript prefix or TUI wrapping, source newlines
   kept) to the clipboard through OSC 52, falling back to a system clipboard helper (`wl-copy`,
-  `xclip`, `xsel`, `pbcopy`) when available; a notice names the copied stream and message. Text is
-  capped at 1,000,000 characters
+  `xclip`, `xsel`, `pbcopy`) when available; a notice names the copied stream and message. In the
+  log cursor mode `y` copies the visual selection, or the current rendered transcript line when
+  nothing is selected. Text is capped at 1,000,000 characters
 - `[` / `]` — jump to the previous / next stream that needs the owner (a waiting permission, a
   crash or unread events), wrapping around the board and loading its transcript; Russian `х`/`ъ`
   work too
@@ -414,18 +416,24 @@ full body.
   open
 - `PgUp` / `PgDn` — scroll the open permission popup's question and detail text while a
   request is waiting (the options stay pinned below); otherwise scroll the log
-- `s` — toggle select/copy mode: releases terminal mouse capture so dragging over the log selects
-  text and your terminal's copy shortcut works; press `s` again to restore image-path clicks
+- `s` (or `/select`) — enter/leave modal log cursor mode: it releases terminal mouse capture so
+  dragging over the log still selects text with your terminal shortcut, and puts a visible cursor
+  over the rendered transcript so normal fast scrolling is untouched until you opt in. In cursor
+  mode move with `h`/`j`/`k`/`l` or arrows, `w`/`b`/`e`, `0`/`^`/`$`, `gg`/`G`, counts and
+  `PgUp`/`PgDn` or `Ctrl+U`/`Ctrl+D`; press `v` for a characterwise or `V` for a linewise visual
+  selection, `o` to swap the selection ends, and `y` to copy the selection (or the current line)
+  through the same clipboard path. `Esc` cancels visual selection first and a second `Esc` (or
+  `s`) returns to ordinary navigation and image clicks
 - `p` (or `/supervisor`) — open the Supervisor panel: connection state, socket path, owned PID or
   `attached`, the tail of `serve.log`, and the actions `r` reload the config live, `R` restart the
   supervisor (asks for `y`/`Enter` confirmation and warns that active turns are interrupted; the
   old supervisor shuts down over the socket, a new detached one starts and the console reconnects),
   and `p`/`Esc` close the panel
 - `r` — refresh, `q` — quit
-- Letter shortcuts (`j`/`k`, `h`/`l`, `gg`/`G`, `J`/`K`, `y`/`Y`, `/`, `Ctrl+N`/`Ctrl+P`, `i`, `m`, `t`,
-  `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers and the picker/confirmation keys) accept
-  both Latin and Russian ЙЦУКЕН keys on the same physical keys; the prompt editor still inserts
-  Cyrillic text as typed
+- Letter shortcuts (`j`/`k`, `h`/`l`, `gg`/`G`, `J`/`K`, `y`/`Y`, `v`/`V`/`o`, `/`,
+  `Ctrl+N`/`Ctrl+P`, `i`, `m`, `t`, `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers and the
+  picker/confirmation keys) accept both Latin and Russian ЙЦУКЕН keys on the same physical keys;
+  the prompt editor still inserts Cyrillic text as typed
 
 Agent replies are rendered as a Markdown subset in the transcript: headings, bold/italic,
 inline code, links, bullet and numbered lists, task checkboxes, blockquotes, horizontal rules,

@@ -7,6 +7,13 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- `orch tui` select/copy mode (`s` or `/select`) is now an explicit modal vim-like log cursor over
+  the rendered transcript: `h`/`j`/`k`/`l`, arrows, `w`/`b`/`e`, `0`/`^`/`$`, `gg`/`G`, counts
+  and paging move the cursor, `v`/`V` make characterwise/linewise visual selections with `o` to
+  swap ends, `y` copies the selection or current line through OSC 52/helper, and `Esc` steps out
+  of visual selection then leaves the mode; normal `j`/`k` scrolling stays untouched outside it
+  (B39).
+
 - The assistant stream is pinned directly above the chief with a brain icon (also in its
   transcript title and prompt target), remains reachable by normal navigation, and is excluded
   from the Space chief toggle's targets (B31).

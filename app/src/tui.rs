@@ -115,7 +115,11 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "abort", args: "", description: "Abort the selected stream's running turn" },
     SlashCommand { name: "wake", args: "", description: "Start the selected sleeping stream's agent process" },
     SlashCommand { name: "sleep", args: "", description: "Stop the selected stream's agent process" },
-    SlashCommand { name: "select", args: "", description: "Toggle terminal select/copy mode" },
+    SlashCommand {
+        name: "select",
+        args: "",
+        description: "Enter or leave the modal log cursor and visual select mode",
+    },
     SlashCommand { name: "zoom", args: "", description: "Toggle zooming the focused pane to the full body" },
     SlashCommand { name: "refresh", args: "", description: "Reload streams, permissions and the selected log" },
     SlashCommand { name: "supervisor", args: "", description: "Open the supervisor panel (start/reload/restart)" },
@@ -502,6 +506,27 @@ struct LastPermissionAnswer {
     request_id: String,
     choice: String,
     actor: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogVisualKind {
+    Char,
+    Line,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LogVisual {
+    anchor_row: usize,
+    anchor_col: usize,
+    kind: LogVisualKind,
+}
+
+/// The explicit modal cursor over the rendered transcript used by select/copy mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LogCursor {
+    row: usize,
+    col: usize,
+    visual: Option<LogVisual>,
 }
 
 fn thinking_picker_filtered(picker: &ThinkingPickerState) -> Vec<&String> {
@@ -996,6 +1021,7 @@ pub struct TuiApp {
     pending_notification: bool,
     refresh_needed: bool,
     select_mode: bool,
+    log_cursor: Option<LogCursor>,
     zoom: bool,
     confirm_new_session: Option<StreamKey>,
     confirm_stop_stream: Option<StreamKey>,
@@ -1069,6 +1095,7 @@ impl TuiApp {
             pending_notification: false,
             refresh_needed: false,
             select_mode: false,
+            log_cursor: None,
             zoom: false,
             confirm_new_session: None,
             confirm_stop_stream: None,
@@ -1237,6 +1264,11 @@ impl TuiApp {
         }
         self.scroll = 0;
         self.message_cursor = None;
+        self.log_cursor = None;
+        if self.select_mode {
+            let lines = self.selected_log_text_lines();
+            self.log_cursor = Some(self.initial_log_cursor(&lines));
+        }
         self.pending_count = None;
         self.pending_g = false;
         if let Some(key) = self.selected_key() {
@@ -2570,7 +2602,7 @@ impl TuiApp {
                     return None;
                 }
                 "select" => {
-                    self.select_mode = !self.select_mode;
+                    self.toggle_select_mode();
                     return None;
                 }
                 "zoom" => {
@@ -2933,10 +2965,298 @@ impl TuiApp {
         }
     }
 
+    fn toggle_select_mode(&mut self) {
+        if self.select_mode {
+            self.leave_select_mode();
+        } else {
+            self.enter_select_mode();
+        }
+    }
+
+    fn enter_select_mode(&mut self) {
+        self.select_mode = true;
+        self.pending_count = None;
+        self.pending_g = false;
+        let lines = self.selected_log_text_lines();
+        let cursor = self.initial_log_cursor(&lines);
+        let row = cursor.row;
+        self.log_cursor = Some(cursor);
+        self.reveal_log_row(row, lines.len());
+    }
+
+    fn leave_select_mode(&mut self) {
+        self.select_mode = false;
+        self.log_cursor = None;
+        self.pending_count = None;
+        self.pending_g = false;
+    }
+
+    fn initial_log_cursor(&self, lines: &[String]) -> LogCursor {
+        let mut row = lines.len().saturating_sub(1);
+        if let (Some(key), Some(message_index)) = (self.selected_key(), self.message_cursor) {
+            let width = self.transcript_width.get().max(1);
+            let entries = self.transcript_entries(&key, width);
+            if let Some(position) = entries.iter().position(|(_, _, tag)| *tag == Some(message_index)) {
+                row = position;
+            }
+        }
+        LogCursor { row, col: 0, visual: None }
+    }
+
+    fn selected_log_text_lines(&self) -> Vec<String> {
+        let Some(key) = self.selected_key() else {
+            return Vec::new();
+        };
+        let width = self.transcript_width.get().max(1);
+        self.transcript_entries(&key, width).into_iter().map(|(line, _, _)| log_line_text(&line)).collect()
+    }
+
+    fn reveal_log_row(&mut self, row: usize, total: usize) {
+        let visible = self.transcript_height.get().max(1);
+        let max_scroll = total.saturating_sub(visible);
+        let scroll = self.scroll.min(max_scroll);
+        let end = total.saturating_sub(scroll);
+        let start = end.saturating_sub(visible);
+        let new_scroll = if row < start {
+            let desired_end = row.saturating_add(visible).min(total);
+            total.saturating_sub(desired_end)
+        } else if row >= end {
+            let desired_end = row.saturating_add(1).min(total);
+            total.saturating_sub(desired_end)
+        } else {
+            scroll
+        };
+        self.scroll = new_scroll.min(max_scroll);
+        self.transcript_max_scroll.set(max_scroll);
+        if self.scroll == 0
+            && let Some(key) = self.selected_key()
+        {
+            self.mark_seen(&key);
+        }
+    }
+
+    fn handle_log_vim_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::Char('c') && ctrl {
+            return Some(Action::Quit);
+        }
+        match key.code {
+            KeyCode::Esc => {
+                let had_visual = self.log_cursor.as_mut().is_some_and(|cursor| cursor.visual.take().is_some());
+                self.pending_count = None;
+                self.pending_g = false;
+                if !had_visual {
+                    self.leave_select_mode();
+                }
+                return None;
+            }
+            KeyCode::Char('s') if !ctrl => {
+                self.leave_select_mode();
+                return None;
+            }
+            _ => {}
+        }
+        if let KeyCode::Char(ch) = key.code
+            && ch.is_ascii_digit()
+            && !ctrl
+        {
+            if ch == '0' && self.pending_count.is_none() {
+                // Zero is the line-start motion unless a count is already being typed.
+            } else {
+                if let Some(digit) = ch.to_digit(10) {
+                    let count =
+                        self.pending_count.unwrap_or(0).saturating_mul(10).saturating_add(digit as usize).min(9999);
+                    self.pending_count = Some(count);
+                }
+                return None;
+            }
+        }
+        if self.pending_g {
+            self.pending_g = false;
+            if key.code == KeyCode::Char('g') {
+                let count = self.pending_count.take();
+                let lines = self.selected_log_text_lines();
+                if lines.is_empty() {
+                    self.last_error = Some("this stream has no transcript text to move through".to_owned());
+                    return None;
+                }
+                let row = count.map(|n| n.saturating_sub(1)).unwrap_or(0);
+                let mut cursor = self.log_cursor.clone().unwrap_or(LogCursor { row, col: 0, visual: None });
+                cursor.row = row;
+                cursor.col = 0;
+                let cursor = clamp_log_cursor(cursor, &lines);
+                let target = cursor.row;
+                self.log_cursor = Some(cursor);
+                self.reveal_log_row(target, lines.len());
+                return None;
+            }
+        }
+        if key.code == KeyCode::Char('g') && !ctrl {
+            self.pending_g = true;
+            return None;
+        }
+        let count_opt = self.pending_count.take();
+        let count = count_opt.unwrap_or(1).max(1);
+        let lines = self.selected_log_text_lines();
+        if lines.is_empty() {
+            self.last_error = Some("this stream has no transcript text to move through".to_owned());
+            return None;
+        }
+        let mut cursor = self.log_cursor.clone().unwrap_or_else(|| self.initial_log_cursor(&lines));
+        cursor = clamp_log_cursor(cursor, &lines);
+        let half = (self.transcript_height.get().max(1) / 2).max(1);
+        match key.code {
+            KeyCode::Char('h') | KeyCode::Left => {
+                cursor.col = cursor.col.saturating_sub(count);
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                cursor.col = cursor.col.saturating_add(count);
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                cursor.row = cursor.row.saturating_add(count).min(lines.len().saturating_sub(1));
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                cursor.row = cursor.row.saturating_sub(count);
+            }
+            KeyCode::Char('0') | KeyCode::Home => cursor.col = 0,
+            KeyCode::Char('^') => {
+                cursor.col = lines
+                    .get(cursor.row)
+                    .map(|line| line.chars().take_while(|ch| ch.is_whitespace()).count())
+                    .unwrap_or(0);
+            }
+            KeyCode::Char('$') | KeyCode::End => {
+                cursor.col = lines.get(cursor.row).map(|line| line.chars().count().saturating_sub(1)).unwrap_or(0);
+            }
+            KeyCode::Char('w') => {
+                let (row, col) = log_word_forward(&lines, cursor.row, cursor.col, count);
+                cursor.row = row;
+                cursor.col = col;
+            }
+            KeyCode::Char('b') => {
+                let (row, col) = log_word_backward(&lines, cursor.row, cursor.col, count);
+                cursor.row = row;
+                cursor.col = col;
+            }
+            KeyCode::Char('e') => {
+                let (row, col) = log_word_end(&lines, cursor.row, cursor.col, count);
+                cursor.row = row;
+                cursor.col = col;
+            }
+            KeyCode::Char('G') => {
+                cursor.row = if count_opt.is_some() {
+                    count.saturating_sub(1).min(lines.len().saturating_sub(1))
+                } else {
+                    lines.len().saturating_sub(1)
+                };
+            }
+            KeyCode::PageDown => {
+                let page = self.transcript_height.get().max(1);
+                cursor.row = cursor.row.saturating_add(page.saturating_mul(count)).min(lines.len().saturating_sub(1));
+            }
+            KeyCode::PageUp => {
+                let page = self.transcript_height.get().max(1);
+                cursor.row = cursor.row.saturating_sub(page.saturating_mul(count));
+            }
+            KeyCode::Char('d') if ctrl => {
+                cursor.row = cursor.row.saturating_add(half.saturating_mul(count)).min(lines.len().saturating_sub(1));
+            }
+            KeyCode::Char('u') if ctrl => {
+                cursor.row = cursor.row.saturating_sub(half.saturating_mul(count));
+            }
+            KeyCode::Char('v') if !ctrl => {
+                cursor.visual = match cursor.visual {
+                    Some(visual) if visual.kind == LogVisualKind::Char => None,
+                    Some(visual) => Some(LogVisual {
+                        anchor_row: visual.anchor_row,
+                        anchor_col: visual.anchor_col,
+                        kind: LogVisualKind::Char,
+                    }),
+                    None => {
+                        Some(LogVisual { anchor_row: cursor.row, anchor_col: cursor.col, kind: LogVisualKind::Char })
+                    }
+                };
+            }
+            KeyCode::Char('V') if !ctrl => {
+                cursor.visual = match cursor.visual {
+                    Some(visual) if visual.kind == LogVisualKind::Line => None,
+                    Some(visual) => Some(LogVisual {
+                        anchor_row: visual.anchor_row,
+                        anchor_col: visual.anchor_col,
+                        kind: LogVisualKind::Line,
+                    }),
+                    None => {
+                        Some(LogVisual { anchor_row: cursor.row, anchor_col: cursor.col, kind: LogVisualKind::Line })
+                    }
+                };
+            }
+            KeyCode::Char('o') if !ctrl => {
+                if let Some(visual) = &mut cursor.visual {
+                    std::mem::swap(&mut visual.anchor_row, &mut cursor.row);
+                    std::mem::swap(&mut visual.anchor_col, &mut cursor.col);
+                }
+            }
+            KeyCode::Char('y') if !ctrl => {
+                let key = self.selected_key()?;
+                let (text, label) = if let Some(visual) = cursor.visual {
+                    let Some(text) = log_visual_text(&cursor, &lines) else {
+                        self.last_error = Some("nothing is selected to yank".to_owned());
+                        return None;
+                    };
+                    if text.is_empty() {
+                        self.last_error = Some("nothing is selected to yank".to_owned());
+                        return None;
+                    }
+                    let label = match visual.kind {
+                        LogVisualKind::Char => "selected text".to_owned(),
+                        LogVisualKind::Line => {
+                            let first = visual.anchor_row.min(cursor.row).saturating_add(1);
+                            let last = visual.anchor_row.max(cursor.row).saturating_add(1);
+                            if first == last {
+                                format!("log line {first}")
+                            } else {
+                                format!("log lines {first}-{last}")
+                            }
+                        }
+                    };
+                    cursor.visual = None;
+                    (text, label)
+                } else {
+                    let Some(line) = lines.get(cursor.row) else {
+                        self.last_error = Some("nothing is selected to yank".to_owned());
+                        return None;
+                    };
+                    if line.is_empty() {
+                        self.last_error = Some("this transcript line is empty".to_owned());
+                        return None;
+                    }
+                    (line.clone(), format!("log line {}", cursor.row.saturating_add(1)))
+                };
+                self.log_cursor = Some(clamp_log_cursor(cursor, &lines));
+                let bounded = bounded_clipboard_text(&text);
+                let label = if bounded.truncated {
+                    format!("{label} (truncated to {CLIPBOARD_CHAR_LIMIT} characters)")
+                } else {
+                    label
+                };
+                return Some(Action::Copy { text: bounded.text, stream: key.to_string(), label });
+            }
+            _ => return None,
+        }
+        let cursor = clamp_log_cursor(cursor, &lines);
+        let row = cursor.row;
+        self.log_cursor = Some(cursor);
+        self.reveal_log_row(row, lines.len());
+        None
+    }
+
     fn handle_normal_key(&mut self, mut key: KeyEvent) -> Option<Action> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if key.code == KeyCode::Char('c') && ctrl {
             return Some(Action::Quit);
+        }
+        if self.select_mode {
+            return self.handle_log_vim_key(key);
         }
         if ctrl {
             match key.code {
@@ -3128,7 +3448,7 @@ impl TuiApp {
             }
             KeyCode::Char('n') => self.new_session_action(),
             KeyCode::Char('s') => {
-                self.select_mode = !self.select_mode;
+                self.toggle_select_mode();
                 None
             }
             KeyCode::Char('o') | KeyCode::Char('O') => {
@@ -4291,6 +4611,13 @@ impl TuiApp {
         let end = total.saturating_sub(scroll);
         let start = end.saturating_sub(visible);
         let entries = lines.get(start..end).map(<[(Line, Option<String>, Option<usize>)]>::to_vec).unwrap_or_default();
+        let log_text_lines: Vec<String> =
+            if self.select_mode { lines.iter().map(|(line, _, _)| log_line_text(line)).collect() } else { Vec::new() };
+        let log_cursor = if self.select_mode {
+            self.log_cursor.as_ref().map(|cursor| clamp_log_cursor(cursor.clone(), &log_text_lines))
+        } else {
+            None
+        };
         let inner_x = area.x.saturating_add(1);
         let inner_y = area.y.saturating_add(1);
         let bottom = area.y.saturating_add(area.height).saturating_sub(1);
@@ -4318,9 +4645,18 @@ impl TuiApp {
             }
             nearest.map(|(_, tag)| tag)
         });
+        let selection_style = Style::default().bg(self.palette.selected_bg).add_modifier(Modifier::BOLD);
+        let cursor_style = Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
         let shown: Vec<Line> = entries
             .into_iter()
-            .map(|(mut line, _, tag)| {
+            .enumerate()
+            .map(|(offset, (mut line, _, tag))| {
+                if let Some(cursor) = &log_cursor {
+                    let absolute_row = start.saturating_add(offset);
+                    let selection = log_visual_range(cursor, &log_text_lines, absolute_row);
+                    let cursor_col = (cursor.row == absolute_row).then_some(cursor.col);
+                    return style_log_line(&line, selection, cursor_col, selection_style, cursor_style);
+                }
                 if cursor_tag.is_some() && tag == cursor_tag {
                     for span in &mut line.spans {
                         span.style = span.style.bg(self.palette.selected_bg).add_modifier(Modifier::BOLD);
@@ -4347,11 +4683,16 @@ impl TuiApp {
         } else {
             String::new()
         };
+        let mode_suffix = if self.select_mode {
+            if log_cursor.as_ref().is_some_and(|cursor| cursor.visual.is_some()) { " · VISUAL" } else { " · CURSOR" }
+        } else {
+            ""
+        };
         let title = match &view.label {
             Some(label) if !is_chief_stream(&view.key) => {
-                format!("{icon}Stream `{}` ({label}) — transcript{search_suffix}{follow_suffix}", view.key)
+                format!("{icon}Stream `{}` ({label}) — transcript{mode_suffix}{search_suffix}{follow_suffix}", view.key)
             }
-            _ => format!("{icon}Stream `{}` — transcript{search_suffix}{follow_suffix}", view.key),
+            _ => format!("{icon}Stream `{}` — transcript{mode_suffix}{search_suffix}{follow_suffix}", view.key),
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -4585,11 +4926,25 @@ impl TuiApp {
             }
             Mode::Normal => {
                 let segments: Vec<&str> = if self.select_mode {
-                    vec![
-                        "SELECT MODE: mouse released — drag log text to select",
-                        "copy with your terminal shortcut",
-                        "s return to mouse clicks",
-                    ]
+                    let visual = self.log_cursor.as_ref().is_some_and(|cursor| cursor.visual.is_some());
+                    if visual {
+                        vec![
+                            "VISUAL: hjkl/w/b extend",
+                            "V line",
+                            "o swap ends",
+                            "y copy selection",
+                            "Esc cancel visual",
+                            "s leave mode",
+                        ]
+                    } else {
+                        vec![
+                            "SELECT MODE: hjkl/w/b/gg/G move cursor",
+                            "v select text",
+                            "V lines",
+                            "y copy line",
+                            "Esc/s exit",
+                        ]
+                    }
                 } else {
                     match self.focus {
                         Focus::Streams => vec![
@@ -4617,6 +4972,7 @@ impl TuiApp {
                             "Enter collapse/expand",
                             "J/K message",
                             "y/Y copy",
+                            "s cursor/select",
                             "/ search",
                             "Ctrl+N/P next/prev",
                             "o zoom",
@@ -5229,13 +5585,14 @@ impl TuiApp {
             entry("v", "open the scrollable live reasoning overlay for the selected stream"),
             entry("n / x", "new session (confirm) / abort the running turn"),
             entry("w / z", "wake (start) / sleep (stop) a stream process (z confirms)"),
-            entry("s", "toggle terminal select/copy mode"),
+            entry("s", "enter/leave modal log cursor mode (mouse released for drag-copy)"),
             Line::raw(""),
             heading("Transcript pane"),
             entry("j / k, Ctrl+U / D, PgUp / PgDn", "scroll; gg / G jump to the top / tail"),
             entry("J / K", "move the highlighted message cursor"),
             entry("Enter", "expand or collapse the long block at the cursor"),
-            entry("y / Y", "yank the message / last agent reply as plain text"),
+            entry("y / Y", "yank message/reply; in log cursor mode y copies selection/line"),
+            entry("s / v / V / Esc (cursor)", "hjkl/w/b/e/0/^/$/gg/G, v/V select, o swap, y copy"),
             entry("/ ; Ctrl+N / Ctrl+P", "search the transcript; next / previous match"),
             entry("Space", "toggle between the chief and the last other stream"),
             Line::raw(""),
@@ -5262,7 +5619,6 @@ impl TuiApp {
             entry("type / Backspace / Ctrl+U", "filter the list / edit the query / clear it"),
             entry("arrows, Ctrl+N / P, PgUp / PgDn", "move the selection; Home / End jump; Ctrl+D pages"),
             entry("Enter / Esc", "choose the selected entry / cancel"),
-            Line::raw(""),
             heading("Slash commands in the prompt input"),
             entry("/model [provider/model]", "open the model picker or switch the stream model"),
             entry("/thinking [level]", "open the thinking-level picker or set the level"),
@@ -6576,6 +6932,253 @@ fn wrap_styled_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
         rows.push(Line::default());
     }
     rows
+}
+
+fn log_line_text(line: &Line<'static>) -> String {
+    let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+    text.trim_end_matches([' ', '\t']).to_owned()
+}
+
+fn clamp_line_col(line: Option<&String>, col: usize) -> usize {
+    let len = line.map(|text| text.chars().count()).unwrap_or(0);
+    if len == 0 { 0 } else { col.min(len.saturating_sub(1)) }
+}
+
+fn clamp_log_cursor(mut cursor: LogCursor, lines: &[String]) -> LogCursor {
+    if lines.is_empty() {
+        cursor.row = 0;
+        cursor.col = 0;
+        if let Some(visual) = &mut cursor.visual {
+            visual.anchor_row = 0;
+            visual.anchor_col = 0;
+        }
+        return cursor;
+    }
+    let last = lines.len().saturating_sub(1);
+    cursor.row = cursor.row.min(last);
+    cursor.col = clamp_line_col(lines.get(cursor.row), cursor.col);
+    if let Some(visual) = &mut cursor.visual {
+        visual.anchor_row = visual.anchor_row.min(last);
+        visual.anchor_col = clamp_line_col(lines.get(visual.anchor_row), visual.anchor_col);
+    }
+    cursor
+}
+
+fn log_visual_range(cursor: &LogCursor, lines: &[String], row: usize) -> Option<(usize, usize)> {
+    let visual = cursor.visual.as_ref()?;
+    let len = lines.get(row)?.chars().count();
+    if len == 0 {
+        return None;
+    }
+    match visual.kind {
+        LogVisualKind::Line => {
+            let first = visual.anchor_row.min(cursor.row);
+            let last = visual.anchor_row.max(cursor.row);
+            if row >= first && row <= last { Some((0, len.saturating_sub(1))) } else { None }
+        }
+        LogVisualKind::Char => {
+            let anchor = (visual.anchor_row, visual.anchor_col);
+            let head = (cursor.row, cursor.col);
+            let (start, end) = if anchor <= head { (anchor, head) } else { (head, anchor) };
+            if row < start.0 || row > end.0 {
+                return None;
+            }
+            let from = if row == start.0 { start.1.min(len.saturating_sub(1)) } else { 0 };
+            let to = if row == end.0 { end.1.min(len.saturating_sub(1)) } else { len.saturating_sub(1) };
+            if from <= to { Some((from, to)) } else { None }
+        }
+    }
+}
+
+fn log_visual_text(cursor: &LogCursor, lines: &[String]) -> Option<String> {
+    let visual = cursor.visual.as_ref()?;
+    if lines.is_empty() {
+        return None;
+    }
+    match visual.kind {
+        LogVisualKind::Line => {
+            let first = visual.anchor_row.min(cursor.row);
+            let last = visual.anchor_row.max(cursor.row);
+            let selected = lines.get(first..=last)?;
+            Some(selected.join("\n"))
+        }
+        LogVisualKind::Char => {
+            let anchor = (visual.anchor_row, visual.anchor_col);
+            let head = (cursor.row, cursor.col);
+            let (start, end) = if anchor <= head { (anchor, head) } else { (head, anchor) };
+            let mut rows = Vec::new();
+            for row in start.0..=end.0 {
+                let text = lines.get(row)?;
+                let chars: Vec<char> = text.chars().collect();
+                if chars.is_empty() {
+                    rows.push(String::new());
+                    continue;
+                }
+                let from = if row == start.0 { start.1.min(chars.len().saturating_sub(1)) } else { 0 };
+                let to =
+                    if row == end.0 { end.1.min(chars.len().saturating_sub(1)) } else { chars.len().saturating_sub(1) };
+                if from > to {
+                    rows.push(String::new());
+                } else {
+                    let segment = chars.get(from..=to).map(|chars| chars.iter().collect()).unwrap_or_default();
+                    rows.push(segment);
+                }
+            }
+            Some(rows.join("\n"))
+        }
+    }
+}
+
+fn style_log_line(
+    line: &Line<'static>,
+    selection: Option<(usize, usize)>,
+    cursor_col: Option<usize>,
+    selection_style: Style,
+    cursor_style: Style,
+) -> Line<'static> {
+    let mut cells: Vec<(char, Style)> = Vec::new();
+    for span in &line.spans {
+        for ch in span.content.chars() {
+            cells.push((ch, span.style));
+        }
+    }
+    if cells.is_empty() {
+        if cursor_col.is_some() {
+            return Line::from(Span::styled(" ".to_owned(), cursor_style));
+        }
+        return Line::default();
+    }
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut buffer = String::new();
+    let mut current: Option<Style> = None;
+    for (index, (ch, base)) in cells.into_iter().enumerate() {
+        let mut style = base;
+        if selection.is_some_and(|(from, to)| index >= from && index <= to) {
+            style = style.patch(selection_style);
+        }
+        if cursor_col == Some(index) {
+            style = style.patch(cursor_style);
+        }
+        match current {
+            Some(active) if active == style => buffer.push(ch),
+            Some(active) => {
+                spans.push(Span::styled(std::mem::take(&mut buffer), active));
+                buffer.push(ch);
+                current = Some(style);
+            }
+            None => {
+                buffer.push(ch);
+                current = Some(style);
+            }
+        }
+    }
+    if let Some(active) = current {
+        spans.push(Span::styled(buffer, active));
+    }
+    Line::from(spans)
+}
+
+fn flatten_log_lines(lines: &[String]) -> (Vec<char>, Vec<usize>) {
+    let mut chars = Vec::new();
+    let mut starts = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        starts.push(chars.len());
+        chars.extend(line.chars());
+        if index.saturating_add(1) < lines.len() {
+            chars.push('\n');
+        }
+    }
+    (chars, starts)
+}
+
+fn log_pos_to_flat(lines: &[String], starts: &[usize], row: usize, col: usize) -> usize {
+    let base = starts.get(row).copied().unwrap_or(0);
+    let len = lines.get(row).map(|line| line.chars().count()).unwrap_or(0);
+    if len == 0 { base } else { base.saturating_add(col.min(len.saturating_sub(1))) }
+}
+
+fn log_flat_to_pos(chars: &[char], lines: &[String], starts: &[usize], index: usize) -> (usize, usize) {
+    if lines.is_empty() || chars.is_empty() {
+        return (0, 0);
+    }
+    let index = index.min(chars.len().saturating_sub(1));
+    let row = starts.partition_point(|start| *start <= index).saturating_sub(1).min(lines.len().saturating_sub(1));
+    let line_len = lines.get(row).map(|line| line.chars().count()).unwrap_or(0);
+    if line_len == 0 {
+        return (row, 0);
+    }
+    let col = index.saturating_sub(starts.get(row).copied().unwrap_or(0));
+    (row, col.min(line_len.saturating_sub(1)))
+}
+
+fn log_word_forward(lines: &[String], row: usize, col: usize, count: usize) -> (usize, usize) {
+    let (chars, starts) = flatten_log_lines(lines);
+    if chars.is_empty() {
+        return (row, col);
+    }
+    let is_space = |ch: char| ch.is_whitespace();
+    let mut index = log_pos_to_flat(lines, &starts, row, col);
+    for _ in 0..count.max(1) {
+        if index < chars.len() && !is_space(chars[index]) {
+            while index < chars.len() && !is_space(chars[index]) {
+                index = index.saturating_add(1);
+            }
+        }
+        while index < chars.len() && is_space(chars[index]) {
+            index = index.saturating_add(1);
+        }
+        if index >= chars.len() {
+            index = chars.len().saturating_sub(1);
+            break;
+        }
+    }
+    log_flat_to_pos(&chars, lines, &starts, index)
+}
+
+fn log_word_backward(lines: &[String], row: usize, col: usize, count: usize) -> (usize, usize) {
+    let (chars, starts) = flatten_log_lines(lines);
+    if chars.is_empty() {
+        return (row, col);
+    }
+    let is_space = |ch: char| ch.is_whitespace();
+    let mut index = log_pos_to_flat(lines, &starts, row, col);
+    for _ in 0..count.max(1) {
+        if index > 0 {
+            index = index.saturating_sub(1);
+        }
+        while index > 0 && is_space(chars[index]) {
+            index = index.saturating_sub(1);
+        }
+        while index > 0 && !is_space(chars[index.saturating_sub(1)]) {
+            index = index.saturating_sub(1);
+        }
+    }
+    log_flat_to_pos(&chars, lines, &starts, index)
+}
+
+fn log_word_end(lines: &[String], row: usize, col: usize, count: usize) -> (usize, usize) {
+    let (chars, starts) = flatten_log_lines(lines);
+    if chars.is_empty() {
+        return (row, col);
+    }
+    let is_space = |ch: char| ch.is_whitespace();
+    let mut index = log_pos_to_flat(lines, &starts, row, col);
+    for _ in 0..count.max(1) {
+        if index.saturating_add(1) < chars.len() {
+            index = index.saturating_add(1);
+        }
+        while index < chars.len() && is_space(chars[index]) {
+            index = index.saturating_add(1);
+        }
+        if index >= chars.len() {
+            index = chars.len().saturating_sub(1);
+            break;
+        }
+        while index.saturating_add(1) < chars.len() && !is_space(chars[index.saturating_add(1)]) {
+            index = index.saturating_add(1);
+        }
+    }
+    log_flat_to_pos(&chars, lines, &starts, index)
 }
 
 fn skip_ansi_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, style: &mut Style, default_style: Style) {
@@ -8503,7 +9106,9 @@ mod tests {
         let _ = press(&mut app, KeyCode::Char('i'));
         app.input.insert_text("/select");
         assert!(press(&mut app, KeyCode::Enter).is_none());
-        assert!(app.select_mode, "/select toggles select mode");
+        assert!(app.select_mode, "/select enters select mode");
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(!app.select_mode, "Esc leaves select mode before normal input resumes");
         let _ = press(&mut app, KeyCode::Char('i'));
         app.input.insert_text("/quit");
         assert_eq!(press(&mut app, KeyCode::Enter), Some(Action::Quit));
@@ -9581,11 +10186,159 @@ mod tests {
         assert!(!app.mouse_capture_enabled(), "s releases the mouse for terminal selection");
         let select = snapshot(&app, 110, 20)?;
         assert!(select.contains("SELECT MODE"), "select mode is named: {select}");
-        assert!(select.contains("drag log text to select"), "select mode hints selection: {select}");
+        assert!(
+            select.contains("v select text") && select.contains("y copy"),
+            "select mode hints vim selection: {select}"
+        );
         let _ = press(&mut app, KeyCode::Char('s'));
         assert!(app.mouse_capture_enabled(), "s again restores image clicks");
         let normal = snapshot(&app, 110, 20)?;
         assert!(!normal.contains("SELECT MODE"), "select hint disappears: {normal}");
+        Ok(())
+    }
+
+    #[test]
+    fn log_cursor_mode_moves_selects_and_copies_text() -> Result<(), Box<dyn std::error::Error>> {
+        let dev = key("dev")?;
+        let mut app = TuiApp::new();
+        app.streams.push(tui_stream_view("dev")?);
+        app.logs.insert(
+            dev.clone(),
+            vec![
+                LoggedEvent { seq: 1, event: AgentEvent::Message { text: "alpha beta gamma".to_owned() } },
+                LoggedEvent { seq: 2, event: AgentEvent::Message { text: "delta epsilon".to_owned() } },
+            ],
+        );
+        let _ = press(&mut app, KeyCode::Char('s'));
+        assert!(app.select_mode && app.log_cursor.is_some(), "s enters the modal log cursor mode");
+        let lines = app.selected_log_text_lines();
+        let first = lines.iter().position(|line| line.contains("alpha beta")).ok_or("first rendered line")?;
+        let col = lines.get(first).and_then(|line| line.find("alpha")).ok_or("alpha text")?;
+        assert!(lines.iter().any(|line| line.contains("delta epsilon")), "second message renders");
+        assert!(first.saturating_add(1) < lines.len(), "another transcript row follows");
+
+        app.log_cursor = Some(LogCursor { row: first, col, visual: None });
+        let _ = press(&mut app, KeyCode::Char('v'));
+        assert!(app.log_cursor.as_ref().is_some_and(|cursor| cursor.visual.is_some()), "v begins visual selection");
+        let _ = press(&mut app, KeyCode::Char('4'));
+        let _ = press(&mut app, KeyCode::Char('l'));
+        assert_eq!(app.log_cursor.as_ref().map(|cursor| cursor.col), Some(col.saturating_add(4)));
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y copies the visual selection")?;
+        match action {
+            Action::Copy { text, stream, label } => {
+                assert_eq!(text, "alpha", "characterwise selection copies its inclusive range");
+                assert_eq!(stream, "dev");
+                assert!(label.contains("selected text"), "label names the selection: {label}");
+            }
+            other => return Err(format!("expected a copy action, got {other:?}").into()),
+        }
+        assert!(app.select_mode, "copying keeps the modal cursor mode active");
+        assert!(app.log_cursor.as_ref().is_some_and(|cursor| cursor.visual.is_none()), "y leaves visual mode");
+
+        let line = lines.get(first).cloned().unwrap_or_default();
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y without selection copies the current line")?;
+        match action {
+            Action::Copy { text, label, .. } => {
+                assert_eq!(text, line);
+                assert!(label.contains("log line"), "label names the copied line: {label}");
+            }
+            other => return Err(format!("expected a copy action, got {other:?}").into()),
+        }
+
+        app.log_cursor = Some(LogCursor { row: first, col: 0, visual: None });
+        let _ = press(&mut app, KeyCode::Char('V'));
+        let _ = press(&mut app, KeyCode::Char('j'));
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y copies the linewise selection")?;
+        let next_line = lines.get(first.saturating_add(1)).cloned().unwrap_or_default();
+        match action {
+            Action::Copy { text, label, .. } => {
+                assert_eq!(text, format!("{line}\n{next_line}"), "linewise selection joins whole rows");
+                assert!(label.contains("log lines"), "label names the line range: {label}");
+            }
+            other => return Err(format!("expected a copy action, got {other:?}").into()),
+        }
+
+        let _ = press(&mut app, KeyCode::Char('v'));
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(app.select_mode, "first Esc only cancels visual selection");
+        assert!(app.log_cursor.as_ref().is_some_and(|cursor| cursor.visual.is_none()));
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(!app.select_mode && app.log_cursor.is_none(), "second Esc leaves the modal cursor mode");
+        Ok(())
+    }
+
+    #[test]
+    fn log_cursor_motions_clamp_and_highlight_the_cursor_cell() -> Result<(), Box<dyn std::error::Error>> {
+        let dev = key("dev")?;
+        let mut app = TuiApp::new();
+        app.streams.push(tui_stream_view("dev")?);
+        app.logs.insert(
+            dev,
+            vec![
+                LoggedEvent { seq: 1, event: AgentEvent::Message { text: "alpha beta gamma".to_owned() } },
+                LoggedEvent { seq: 2, event: AgentEvent::Message { text: "delta epsilon".to_owned() } },
+            ],
+        );
+        let _ = press(&mut app, KeyCode::Char('s'));
+        let lines = app.selected_log_text_lines();
+        let first = lines.iter().position(|line| line.contains("alpha beta")).ok_or("first rendered line")?;
+        let col = lines.get(first).and_then(|line| line.find("alpha")).ok_or("alpha text")?;
+        app.log_cursor = Some(LogCursor { row: first, col, visual: None });
+
+        let _ = press(&mut app, KeyCode::Char('w'));
+        let after_w = app.log_cursor.clone().ok_or("cursor remains")?;
+        let tail: String =
+            lines.get(after_w.row).map(|line| line.chars().skip(after_w.col).collect()).unwrap_or_default();
+        assert!(tail.starts_with("beta"), "w jumps to the next word: {tail}");
+        let _ = press(&mut app, KeyCode::Char('b'));
+        assert_eq!(app.log_cursor.as_ref().map(|cursor| cursor.col), Some(col), "b returns to the word start");
+        let _ = press(&mut app, KeyCode::Char('e'));
+        let end_tail: String = {
+            let cursor = app.log_cursor.clone().ok_or("cursor remains")?;
+            lines.get(cursor.row).map(|line| line.chars().skip(cursor.col).collect()).unwrap_or_default()
+        };
+        assert!(end_tail.starts_with('a') && end_tail.contains(' '), "e lands on the word end: {end_tail}");
+
+        let _ = press(&mut app, KeyCode::Char('0'));
+        assert_eq!(app.log_cursor.as_ref().map(|cursor| cursor.col), Some(0));
+        let _ = press(&mut app, KeyCode::Char('$'));
+        let last_col = lines
+            .get(app.log_cursor.as_ref().map(|cursor| cursor.row).unwrap_or(0))
+            .map(|line| line.chars().count().saturating_sub(1))
+            .unwrap_or(0);
+        assert_eq!(app.log_cursor.as_ref().map(|cursor| cursor.col), Some(last_col));
+
+        let _ = press(&mut app, KeyCode::Char('g'));
+        let _ = press(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.log_cursor.as_ref().map(|cursor| cursor.row), Some(0), "gg jumps to the top row");
+        let _ = press(&mut app, KeyCode::Char('G'));
+        assert_eq!(
+            app.log_cursor.as_ref().map(|cursor| cursor.row),
+            Some(lines.len().saturating_sub(1)),
+            "G jumps to the last row"
+        );
+        let _ = press(&mut app, KeyCode::Char('h'));
+        assert_eq!(app.log_cursor.as_ref().map(|cursor| cursor.col), Some(0), "h clamps at line start");
+        let _ = press(&mut app, KeyCode::Char('3'));
+        let _ = press(&mut app, KeyCode::Char('k'));
+        let _ = press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.log_cursor.as_ref().map(|cursor| cursor.row), Some(0), "k clamps at the first row");
+
+        app.log_cursor = Some(LogCursor { row: first, col, visual: None });
+        let backend = TestBackend::new(110, 30);
+        let mut terminal = Terminal::new(backend).expect("test terminal starts");
+        terminal.draw(|frame| app.render(frame)).expect("test frame draws");
+        let buffer = terminal.backend().buffer();
+        let reversed = (0..buffer.area.height).any(|y| {
+            (0..buffer.area.width)
+                .any(|x| buffer.cell((x, y)).is_some_and(|cell| cell.modifier.contains(Modifier::REVERSED)))
+        });
+        assert!(reversed, "the log cursor cell renders with the reversed modifier");
+        let rendered = snapshot(&app, 110, 30)?;
+        assert!(
+            rendered.contains("S (log cursor mode)") || rendered.contains("CURSOR"),
+            "cursor title renders: {rendered}"
+        );
         Ok(())
     }
     #[test]
