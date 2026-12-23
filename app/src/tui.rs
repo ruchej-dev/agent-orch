@@ -261,27 +261,27 @@ impl Palette {
         }
     }
 
-    fn event_lines(&self, event: &AgentEvent) -> Vec<Line<'static>> {
+    fn event_lines(&self, event: &AgentEvent, chief: bool) -> Vec<Line<'static>> {
         match event {
             AgentEvent::Started { detail } => {
                 vec![prefixed("started: ".to_owned(), self.started, detail.clone(), self.started)]
             }
-            AgentEvent::Message { text } => text
-                .lines()
-                .map(|part| prefixed("agent: ".to_owned(), self.agent, part.to_owned(), self.text))
-                .collect(),
+            AgentEvent::Message { text } => {
+                let prefix = if chief { format!("{CHIEF_ICON} ") } else { "agent: ".to_owned() };
+                text.lines().map(|part| prefixed(prefix.clone(), self.agent, part.to_owned(), self.text)).collect()
+            }
             AgentEvent::Prompt { sent_by, text } => {
                 let prefix = if sent_by == "person" { "you: ".to_owned() } else { format!("{sent_by}: ") };
                 text.lines().map(|part| prefixed(prefix.clone(), self.cyan, part.to_owned(), self.text)).collect()
             }
             AgentEvent::ToolCall { name, summary } => {
-                vec![prefixed(format!("tool call {name}: "), self.tool_call, summary.clone(), self.text)]
+                vec![prefixed(format!("{TOOL_ICON} {name}: "), self.tool_call, summary.clone(), self.text)]
             }
             AgentEvent::ToolResult { name, ok, summary } => {
                 if *ok {
-                    vec![prefixed(format!("tool result {name} ok: "), self.tool_ok, summary.clone(), self.text)]
+                    vec![prefixed(format!("{TOOL_ICON} {name} ok: "), self.tool_ok, summary.clone(), self.text)]
                 } else {
-                    vec![prefixed(format!("tool result {name} error: "), self.tool_err, summary.clone(), self.text)]
+                    vec![prefixed(format!("{TOOL_ICON} {name} error: "), self.tool_err, summary.clone(), self.text)]
                 }
             }
             AgentEvent::Permission(request) => vec![prefixed(
@@ -3225,7 +3225,7 @@ impl TuiApp {
             AgentEvent::ToolResult { .. } => {
                 let rows: usize = self
                     .palette
-                    .event_lines(&logged.event)
+                    .event_lines(&logged.event, is_chief_stream(key))
                     .iter()
                     .map(|line| wrap_styled_line(line, width).len())
                     .sum();
@@ -3392,9 +3392,9 @@ impl TuiApp {
         }
     }
 
-    fn event_search_text(&self, event: &AgentEvent) -> String {
+    fn event_search_text(&self, key: &StreamKey, event: &AgentEvent) -> String {
         self.palette
-            .event_lines(event)
+            .event_lines(event, is_chief_stream(key))
             .iter()
             .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>())
             .collect::<Vec<_>>()
@@ -3417,7 +3417,7 @@ impl TuiApp {
             .map(|events| {
                 events
                     .iter()
-                    .map(|logged| self.event_search_text(&logged.event).to_lowercase().contains(&needle))
+                    .map(|logged| self.event_search_text(&key, &logged.event).to_lowercase().contains(&needle))
                     .collect()
             })
             .unwrap_or_default();
@@ -3947,7 +3947,11 @@ impl TuiApp {
         };
         let selected = index == self.selected && self.selected_group.is_none();
         let marker = if selected { "> " } else { "  " };
-        let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
+        let label = if is_chief_stream(&view.key) {
+            String::new()
+        } else {
+            view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default()
+        };
         let activity = self.last_activity.get(&view.key).cloned().unwrap_or_default();
         let base = if selected {
             Style::default().bg(self.palette.selected_bg).add_modifier(Modifier::BOLD)
@@ -3984,6 +3988,9 @@ impl TuiApp {
                 .push(Span::styled(format!(" · ● {unread}"), base.fg(self.palette.cyan).add_modifier(Modifier::BOLD)));
         }
         let head = Line::from(head_spans);
+        if is_chief_stream(&view.key) {
+            return vec![head];
+        }
         let mut detail_spans = vec![Span::styled("   ".to_owned(), base.fg(status_style))];
         let mut detail_has_content = false;
         if let Some(level) = &view.thinking_level {
@@ -4074,8 +4081,8 @@ impl TuiApp {
         let top_rows = self.top_rows();
         let has_others = !top_rows.is_empty();
         let chief_rows = match chief_index {
-            Some(_) if !has_others => 2,
-            Some(_) => 3,
+            Some(_) if !has_others => 1,
+            Some(_) => 2,
             None => 0,
         };
         let chief_height = u16::try_from(chief_rows).unwrap_or(0).min(inner.height);
@@ -4121,7 +4128,7 @@ impl TuiApp {
             && chief_height > 0
         {
             let mut lines = Vec::new();
-            if has_others && chief_height >= 3 {
+            if has_others && chief_height >= 2 {
                 lines.push(Line::styled("─".repeat(inner_width), Style::default().fg(self.palette.muted)));
             }
             lines.extend(self.stream_lines(index));
@@ -4221,10 +4228,10 @@ impl TuiApp {
             String::new()
         };
         let title = match &view.label {
-            Some(label) => {
+            Some(label) if !is_chief_stream(&view.key) => {
                 format!("{icon}Stream `{}` ({label}) — transcript{search_suffix}{follow_suffix}", view.key)
             }
-            None => format!("{icon}Stream `{}` — transcript{search_suffix}{follow_suffix}", view.key),
+            _ => format!("{icon}Stream `{}` — transcript{search_suffix}{follow_suffix}", view.key),
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -4514,7 +4521,11 @@ impl TuiApp {
                 let info = match self.streams.get(self.selected) {
                     Some(view) => {
                         let color = self.palette.status_color(view.status);
-                        let label = view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default();
+                        let label = if is_chief_stream(&view.key) {
+                            String::new()
+                        } else {
+                            view.label.as_deref().map(|label| format!(" ({label})")).unwrap_or_default()
+                        };
                         let mut spans = vec![
                             Span::styled("stream ", Style::default().fg(self.palette.muted)),
                             Span::styled(view.key.to_string(), Style::default().fg(color).add_modifier(Modifier::BOLD)),
@@ -5602,7 +5613,7 @@ impl TuiApp {
             if let AgentEvent::ToolResult { name, ok, .. } = &logged.event {
                 let rendered: Vec<Line<'static>> = self
                     .palette
-                    .event_lines(&logged.event)
+                    .event_lines(&logged.event, is_chief_stream(key))
                     .into_iter()
                     .flat_map(|line| wrap_styled_line(&line, width))
                     .collect();
@@ -5611,7 +5622,7 @@ impl TuiApp {
                     let label = if expanded { "collapse" } else { "expand" };
                     let status = if *ok { "ok" } else { "error" };
                     let summary = Line::styled(
-                        format!("[tool result {name} {status}: {} lines — Enter {label}]", rendered.len()),
+                        format!("[{TOOL_ICON} {name} {status}: {} lines — Enter {label}]", rendered.len()),
                         Style::default().fg(self.palette.tool_call).add_modifier(Modifier::BOLD),
                     );
                     for wrapped in wrap_styled_line(&summary, width) {
@@ -5626,7 +5637,7 @@ impl TuiApp {
                     continue;
                 }
             }
-            for line in self.palette.event_lines(&logged.event) {
+            for line in self.palette.event_lines(&logged.event, is_chief_stream(key)) {
                 for wrapped in wrap_styled_line(&line, width) {
                     lines.push((wrapped, image_path.clone(), Some(index)));
                 }
@@ -5732,6 +5743,7 @@ fn format_usage_summary(usage: &UsageSummary) -> String {
 }
 
 const CHIEF_ICON: &str = "🤖";
+const TOOL_ICON: &str = "🔧";
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_INTERVAL: Duration = Duration::from_millis(80);
 
@@ -7264,46 +7276,48 @@ mod tests {
         let prefix_fg = |line: &Line| line.spans.first().and_then(|span| span.style.fg);
         let prefix_text = |line: &Line| line.spans.first().map(|span| span.content.as_ref().to_owned());
         let call = Palette::truecolor()
-            .event_lines(&AgentEvent::ToolCall { name: "read".to_owned(), summary: "a.rs".to_owned() });
+            .event_lines(&AgentEvent::ToolCall { name: "read".to_owned(), summary: "a.rs".to_owned() }, false);
         assert_eq!(prefix_fg(call.first().expect("call line")), Some(COLOR_TOOL_CALL));
-        assert_eq!(prefix_text(call.first().expect("call line")).as_deref(), Some("tool call read: "));
-        let failed_result = Palette::truecolor().event_lines(&AgentEvent::ToolResult {
-            name: "bash".to_owned(),
-            ok: false,
-            summary: "denied".to_owned(),
-        });
-        assert_eq!(prefix_fg(failed_result.first().expect("failed line")), Some(COLOR_TOOL_ERR));
-        assert_eq!(
-            prefix_text(failed_result.first().expect("failed line")).as_deref(),
-            Some("tool result bash error: ")
+        assert_eq!(prefix_text(call.first().expect("call line")).as_deref(), Some("🔧 read: "));
+        let failed_result = Palette::truecolor().event_lines(
+            &AgentEvent::ToolResult { name: "bash".to_owned(), ok: false, summary: "denied".to_owned() },
+            false,
         );
-        let ok_result = Palette::truecolor().event_lines(&AgentEvent::ToolResult {
-            name: "bash".to_owned(),
-            ok: true,
-            summary: "done".to_owned(),
-        });
+        assert_eq!(prefix_fg(failed_result.first().expect("failed line")), Some(COLOR_TOOL_ERR));
+        assert_eq!(prefix_text(failed_result.first().expect("failed line")).as_deref(), Some("🔧 bash error: "));
+        let ok_result = Palette::truecolor().event_lines(
+            &AgentEvent::ToolResult { name: "bash".to_owned(), ok: true, summary: "done".to_owned() },
+            false,
+        );
         assert_eq!(prefix_fg(ok_result.first().expect("ok line")), Some(COLOR_TOOL_OK));
-        assert_eq!(prefix_text(ok_result.first().expect("ok line")).as_deref(), Some("tool result bash ok: "));
-        let message = Palette::truecolor().event_lines(&AgentEvent::Message { text: "hello".to_owned() });
+        assert_eq!(prefix_text(ok_result.first().expect("ok line")).as_deref(), Some("🔧 bash ok: "));
+        let message = Palette::truecolor().event_lines(&AgentEvent::Message { text: "hello".to_owned() }, false);
         assert_eq!(prefix_fg(message.first().expect("message line")), Some(COLOR_AGENT));
+        assert_eq!(prefix_text(message.first().expect("message line")).as_deref(), Some("agent: "));
+        let chief_message = Palette::truecolor().event_lines(&AgentEvent::Message { text: "hello".to_owned() }, true);
+        assert_eq!(prefix_text(chief_message.first().expect("chief message line")).as_deref(), Some("🤖 "));
         let prompt = Palette::truecolor()
-            .event_lines(&AgentEvent::Prompt { sent_by: "person".to_owned(), text: "do it".to_owned() });
+            .event_lines(&AgentEvent::Prompt { sent_by: "person".to_owned(), text: "do it".to_owned() }, false);
         assert_eq!(prefix_fg(prompt.first().expect("prompt line")), Some(COLOR_CYAN));
         assert_eq!(prefix_text(prompt.first().expect("prompt line")).as_deref(), Some("you: "));
         let chief_prompt = Palette::truecolor()
-            .event_lines(&AgentEvent::Prompt { sent_by: "chief".to_owned(), text: "check".to_owned() });
+            .event_lines(&AgentEvent::Prompt { sent_by: "chief".to_owned(), text: "check".to_owned() }, false);
         assert_eq!(prefix_text(chief_prompt.first().expect("chief prompt line")).as_deref(), Some("chief: "));
-        let started = Palette::truecolor().event_lines(&AgentEvent::Started { detail: "pi rpc pid 1".to_owned() });
+        let started =
+            Palette::truecolor().event_lines(&AgentEvent::Started { detail: "pi rpc pid 1".to_owned() }, false);
         let started_line = started.first().expect("started line");
         assert_eq!(prefix_fg(started_line), Some(COLOR_STARTED));
         assert_eq!(prefix_text(started_line).as_deref(), Some("started: "));
         assert_eq!(started_line.spans.get(1).and_then(|span| span.style.fg), Some(COLOR_STARTED));
-        let permission = Palette::truecolor().event_lines(&AgentEvent::Permission(PermissionRequest {
-            id: "r1".to_owned(),
-            title: "Run?".to_owned(),
-            detail: "ls".to_owned(),
-            options: vec!["Yes".to_owned()],
-        }));
+        let permission = Palette::truecolor().event_lines(
+            &AgentEvent::Permission(PermissionRequest {
+                id: "r1".to_owned(),
+                title: "Run?".to_owned(),
+                detail: "ls".to_owned(),
+                options: vec!["Yes".to_owned()],
+            }),
+            false,
+        );
         assert_eq!(prefix_fg(permission.first().expect("permission line")), Some(COLOR_PERMISSION));
         assert!(option_matches('a', "Yes"));
         assert!(option_matches('f', "Yes, allow bash \"x\" for this session"));
@@ -7393,7 +7407,10 @@ mod tests {
             reasoning_finished: false,
         };
         let mut app = TuiApp::new();
-        app.streams = vec![view("dev"), view("chief")];
+        let mut chief = view("chief");
+        chief.label = Some("chief agent".to_owned());
+        chief.thinking_level = Some("high".to_owned());
+        app.streams = vec![view("dev"), chief];
         let snap = snapshot(&app, 60, 20)?;
         let lines: Vec<&str> = snap.lines().collect();
         let chief_row = lines.iter().position(|line| line.contains("chief ·")).ok_or("chief row")?;
@@ -7403,6 +7420,8 @@ mod tests {
         let icon_at = chief_line.find(CHIEF_ICON).ok_or("chief icon")?;
         let name_at = chief_line.find("chief").ok_or("chief name")?;
         assert!(icon_at < name_at, "the robot icon sits to the left of the chief label: {snap}");
+        assert!(!chief_line.contains("(chief agent)"), "the chief row hides its label: {snap}");
+        assert!(!snap.contains("thinking high"), "the chief row has no detail line: {snap}");
         assert!(
             lines.iter().filter(|line| line.contains("dev ·")).all(|line| !line.contains(CHIEF_ICON)),
             "ordinary streams do not get the robot icon: {snap}"
@@ -7491,7 +7510,11 @@ mod tests {
             lines.get(chief_row.wrapping_sub(1)).is_some_and(|line| line.contains("────")),
             "a divider sits above the pinned chief row: {left}"
         );
-        assert_eq!(chief_row.saturating_add(2), lines.len(), "the chief row is the last thing in the pane: {left}");
+        assert_eq!(
+            chief_row.saturating_add(1),
+            lines.len(),
+            "the single-line chief row is the last thing in the pane: {left}"
+        );
 
         for _ in 0..8 {
             let _ = press(&mut app, KeyCode::Char('j'));
@@ -9321,7 +9344,7 @@ mod tests {
 
         let collapsed = snapshot(&app, 100, 30)?;
         assert!(
-            collapsed.contains("[tool result bash ok: 12 lines — Enter expand]"),
+            collapsed.contains("bash ok: 12 lines — Enter expand]") && collapsed.contains(TOOL_ICON),
             "long tool result starts collapsed: {collapsed}"
         );
         assert!(
@@ -9344,7 +9367,10 @@ mod tests {
             expanded.contains("tool-line-05") && expanded.contains("tool-line-12"),
             "Enter expands the selected long tool result: {expanded}"
         );
-        assert!(expanded.contains("[tool result bash ok: 12 lines — Enter collapse]"), "header offers collapse");
+        assert!(
+            expanded.contains("bash ok: 12 lines — Enter collapse]") && expanded.contains(TOOL_ICON),
+            "header offers collapse"
+        );
         let _ = press(&mut app, KeyCode::Enter);
         let collapsed_again = snapshot(&app, 100, 30)?;
         assert!(

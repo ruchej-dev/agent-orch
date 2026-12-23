@@ -19,11 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-
-## Bugs
-
-## Next
-- `[ ]` **B30** Chief row is one compact line and logs use icons for agent and tool
+- `[~]` **B30** Chief row is one compact line and logs use icons for agent and tool
   Why: The chief row wastes space with a label and second detail line, and long words in
    transcripts are slower to scan than icons.
   Shape: Render the chief stream as one line with robot icon, name chief and status only (no
@@ -36,6 +32,10 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    of tool words while other streams keep the agent prefix; tests/docs/CHANGELOG cover the
    change.
   `files: app/src/tui.rs,crates/orch-supervisor/src/chief.rs,app/src/init.rs,app/src/chief.rs,app/tests/cli.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
+## Bugs
+
+## Next
 - `[ ]` **B31** Pin the assistant stream above the chief with a brain icon
   Why: The assistant should sit beside the chief at the bottom of the stream list with a brain
    icon, while Space keeps toggling only the chief and the previous stream.

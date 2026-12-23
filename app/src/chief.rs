@@ -68,7 +68,7 @@ mod tests {
         assert_eq!(key.as_str(), "chief");
         assert_eq!(workspace.chief.as_ref().map(orch_core::StreamKey::as_str), Some("chief"));
         let chief = workspace.streams.iter().find(|spec| spec.key.as_str() == "chief").ok_or("missing chief")?;
-        assert_eq!(chief.label.as_deref(), Some("chief agent"));
+        assert_eq!(chief.label, None, "the chief row has no default label");
         assert_eq!(chief.backend, "pi");
         assert_eq!(chief.model.provider.as_deref(), Some("p"));
         assert!(chief.workdir.starts_with(std::fs::canonicalize(&root).unwrap_or(root.clone())));

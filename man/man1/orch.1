@@ -543,7 +543,7 @@ supports it, and sleeping keeps the resume token.
   +- connected . 2 working . 1 waiting . chief idle . focus: streams . q quit --+
   | * Streams------------------+ + Stream `dev` - transcript -----------+ |
   | > dev (development) . idle | | agent: task finished                 | |
-  |   stream/agent . sleeping  | | tool call bash: cargo test          | |
+  |   stream/agent . sleeping  | | [wrench] bash: cargo test            | |
   |   ------------------------ | | -- turn ended --                     | |
   |   chief . working          | | image: /tmp/shot.png                 | |
   |                            | +--------------------------------------+ |
@@ -572,8 +572,11 @@ or
 .IR "! crashed" ,
 and unread events on another stream show
 .IR "\[bu N" ;
-the header summarizes working, waiting, crashed, unread and chief counts.  The chief stream row is pinned at the bottom of the stream list while
-the other streams scroll above it, and Space jumps to the chief or back to the last other stream
+the header summarizes working, waiting, crashed, unread and chief counts.  The chief stream row is
+a single compact line (robot icon, name and status only, without label or detail line) pinned at
+the bottom of the stream list while the other streams scroll above it; the chief's messages in a
+transcript use the robot icon instead of the agent prefix, and tool call/result lines use a tool
+icon instead of the words tool call/result, and Space jumps to the chief or back to the last other stream
 selected before it.  Long transcript lines wrap, the
 prompt input wraps and grows with a cursor and history, and the model and thinking-level pickers
 have live search.  On terminals narrower than 80 columns the board switches to a single-pane layout

@@ -263,8 +263,8 @@ not edit pi settings, so a local model whose provider only exposes one level nee
 ┌─ connected · 2 working · 1 waiting · chief idle · focus: streams (Tab switches) · q quit ───┐
 │ * Streams──────────────────┐┌ Stream `stream/core` — transcript ──────────────────────────┐ │
 │ > dev (development) · idle ││ agent: Задача T22 выполнена и закрыта.                      │ │
-│   stream/agent · sleeping  ││ tool call bash: cargo test                                  │ │
-│   stream/catalog · sleeping││ tool result bash ok: 42 passed                               │ │
+│   stream/agent · sleeping  ││ 🔧 bash: cargo test                                         │ │
+│   stream/catalog · sleeping││ 🔧 bash ok: 42 passed                                       │ │
 │   ──────────────────────── ││ — turn ended —                                              │ │
 │   🤖 chief · ⠋ working     ││ image: /tmp/shot.png                                        │ │
 └────────────────────────────┘└─────────────────────────────────────────────────────────────┘ │
@@ -277,7 +277,8 @@ stream stream/core (stream/core) · ⠋ working · model opencode-go-2/deepseek-
 ```
 
 The chief stream shows a robot icon 🤖 to the left of its name in its row and at the left of its
-transcript title. Working streams animate a braille spinner (⠋⠙⠹…) before `working` like pi's
+transcript title; its row is a single compact line with only the icon, name and status (no label
+or detail line), and messages from the chief use the robot icon instead of the `agent:` prefix. Working streams animate a braille spinner (⠋⠙⠹…) before `working` like pi's
 working indicator, so you can see an agent is thinking; sleeping streams are dim gray, working is
 bright yellow, waiting for permission bright red, crashed bright magenta, resuming bright cyan and
 idle bright green. Long transcript lines wrap;
@@ -431,14 +432,15 @@ by the backend or made from the console are logged in the transcript as
 
 Stream groups on the left render navigable named headers in first-seen order with member counts
 and aggregated attention/unread badges; `Enter` on a header folds or unfolds its rows, and
-ungrouped streams and the pinned chief remain distinct. Stream cards show key, label, status, a
+ungrouped streams and the pinned chief remain distinct. Ordinary stream cards show key, label, status, a
 compact `thinking: <last line>` indicator while
 working when the backend streams reasoning, thinking level (when the backend reports one),
 unread and attention badges and last activity without repeating the provider/model: a stream waiting
 for permission or crashed shows `! N perm` or `! crashed`, and events that arrived on another stream
 since it was last viewed show `● N`. The header summarizes the board (`2 working · 1 waiting ·
-chief idle`, adding crashed and unread counts when present); the `chief` stream row is pinned at the bottom
-of the pane under a horizontal divider, while the other streams form a scrolling list above it
+chief idle`, adding crashed and unread counts when present); the `chief` stream row is a single
+line pinned at the bottom of the pane under a horizontal divider, while the other streams form a
+scrolling list above it
 that keeps the selected card in view (and `Space` toggles between the chief and the last other
 stream selected before it), and `started:` lines use
 their own blue color in the transcript; the selected stream's provider/model, thinking level and
@@ -453,9 +455,9 @@ available). `orch status` appends the same `CPU … RAM …` figures.
 Statuses and cards use explicit truecolor RGB colors (working bright yellow, waiting bright red,
 idle/finished bright green, crashed bright magenta, resuming bright cyan, sleeping dim gray) so the palette stays
 vivid regardless of the terminal's ANSI color0-15 theme. Transcript prefixes each have their own
-bright color — `agent:` green, `you:` cyan, `tool call <name>:` cyan, `tool result <name> ok:` gold, `tool result
-<name> error:` red, `permission <id>:` orange, `failed:` red, `exited` magenta, `started:` dim —
-with the rest of the line in light text; the permission inbox and model picker are color-coded
+bright color — `agent:` green (the chief's own messages use the 🤖 icon instead), `you:` cyan,
+`🔧 <name>:` cyan, `🔧 <name> ok:` gold, `🔧 <name> error:` red, `permission <id>:` orange, `failed:`
+red, `exited` magenta, `started:` dim — with the rest of the line in light text; the permission inbox and model picker are color-coded
 too. Whenever a permission request is open in normal mode a centered `Permission Required` popup
 appears over the console regardless of which pane has focus, and the request also stays visible
 as `! N perm` badges in the header, yellow banner and stream cards. The popup shows the stream and

@@ -5,6 +5,14 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ## Unreleased
 
+### Changed
+
+- The chief stream row is one compact line with only the robot icon, name and status (no label or
+  detail line), its label is hidden from the transcript title and info line and no default chief
+  label is created; transcripts replace the agent prefix with a robot icon only for the chief's
+  messages and use a tool icon instead of tool call/result words everywhere, including collapsed
+  tool summaries (B30).
+
 ### Added
 
 - A scratch assistant stream is created in `.orch/assistant` with temp scratch

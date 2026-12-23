@@ -36,7 +36,7 @@ pub fn ensure_chief(workspace: &mut WorkspaceConfig, root: &Path) -> Result<Stre
         .map_err(|error| format!("cannot create the chief workdir `{}`: {error}", workdir.display()))?;
     let workdir = std::fs::canonicalize(&workdir).unwrap_or(workdir);
     let key = StreamKey::new("chief").map_err(|error| error.0)?;
-    workspace.streams.push(StreamSpec::new(key.clone(), workdir, backend, model).with_label("chief agent"));
+    workspace.streams.push(StreamSpec::new(key.clone(), workdir, backend, model));
     workspace.chief = Some(key.clone());
     Ok(key)
 }
