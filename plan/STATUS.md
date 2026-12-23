@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=D8 state=doing base=c04fb34 updated=2026-12-23
+STATE: milestone=M1 phase=A task=- state=idle base=b4ccb06 updated=2026-12-24
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -20,7 +20,7 @@ journaled shutdown_host tool for powering off the host when the work is done.
 
 ## Next
 
-D8 is next: Show the chief's ordered task list in a collapsible TUI sidebar and chief MCP tools
+Nothing is scheduled: 2 open tasks wait in `## Next`.
 
 ## Index
 
