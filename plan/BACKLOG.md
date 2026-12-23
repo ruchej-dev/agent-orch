@@ -20,6 +20,18 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **D10** Shift +/- also resize the focused task sidebar
+  Why: Shift + / Shift - resized only the streams pane, so the task sidebar width still could
+   not be adjusted.
+  Shape: Make Shift + / Shift - resize the focused side pane: the streams pane when the streams
+   or transcript pane is focused, and the chief task sidebar when it is focused; keep the 2%
+   streams steps (15-70%) and use 2-column task sidebar steps clamped to 10-60 columns,
+   preserving the previous defaults and clamp when the terminal shrinks.
+  Done: With the task sidebar focused, Shift + widens and Shift - narrows it in 2-column steps
+   within bounds while the streams width stays unchanged; with streams or transcript focused
+   the streams pane resizes as before; tests, README, man page and CHANGELOG cover both.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
 ## Bugs
 
 ## Next

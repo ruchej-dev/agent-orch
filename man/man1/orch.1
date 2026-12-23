@@ -624,8 +624,11 @@ and hide the other panes; press o again to restore the split layout.  Zoom uses 
 it cannot be confused with z sleep.
 .TP
 .B Shift + / Shift -
-Widen or narrow the streams pane in the split layout in 2% steps, clamped between 15% and 70% of
-the remaining width; the default stays 32% without the task sidebar and 38% with it.
+Resize the focused side pane in the split layout.  When streams or the transcript is focused the
+streams pane widens or narrows in 2% steps, clamped between 15% and 70% of the remaining width
+(before resizing it stays 32% without the task sidebar and 38% with it).  When the task sidebar
+is focused it widens or narrows in 2-column steps, clamped between 10 and 60 columns, keeping the
+narrow and expanded defaults until resized.
 .TP
 .B j / k
 Move in the focused list; when the log or task sidebar is focused, scroll it by a line.  A count prefix repeats

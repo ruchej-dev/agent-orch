@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=5f9bd94 updated=2026-12-24
+STATE: milestone=M1 phase=A task=D10 state=doing base=5f9bd94 updated=2026-12-24
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -20,7 +20,7 @@ journaled shutdown_host tool for powering off the host when the work is done.
 
 ## Next
 
-Nothing is scheduled: 2 open tasks wait in `## Next`.
+D10 is next: Shift +/- also resize the focused task sidebar
 
 ## Index
 

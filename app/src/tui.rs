@@ -84,6 +84,9 @@ const INBOX_MAX_CONTENT_ROWS: usize = 8;
 const TASKS_NARROW_WIDTH: u16 = 14;
 const TASKS_EXPANDED_MIN_WIDTH: u16 = 24;
 const TASKS_EXPANDED_MAX_WIDTH: u16 = 40;
+const TASKS_MIN_WIDTH: u16 = 10;
+const TASKS_MAX_WIDTH: u16 = 60;
+const TASKS_WIDTH_STEP: u16 = 2;
 const STREAMS_DEFAULT_PERCENT: u16 = 32;
 const STREAMS_DEFAULT_WITH_TASKS_PERCENT: u16 = 38;
 const STREAMS_MIN_PERCENT: u16 = 15;
@@ -1031,6 +1034,8 @@ pub struct TuiApp {
     tasks: Vec<Task>,
     tasks_panel: TasksPanel,
     streams_width: Option<u16>,
+    tasks_width: Option<u16>,
+    terminal_width: Cell<u16>,
     tasks_scroll: usize,
     tasks_scroll_limit: Cell<usize>,
     selected: usize,
@@ -1112,6 +1117,8 @@ impl TuiApp {
             tasks: Vec::new(),
             tasks_panel: TasksPanel::Narrow,
             streams_width: None,
+            tasks_width: None,
+            terminal_width: Cell::new(100),
             tasks_scroll: 0,
             tasks_scroll_limit: Cell::new(0),
             selected: 0,
@@ -1314,6 +1321,27 @@ impl TuiApp {
             current.saturating_sub(STREAMS_WIDTH_STEP).max(STREAMS_MIN_PERCENT)
         };
         self.streams_width = Some(next);
+    }
+
+    fn tasks_width(&self) -> u16 {
+        self.tasks_width.unwrap_or(match self.tasks_panel {
+            TasksPanel::Narrow => TASKS_NARROW_WIDTH,
+            TasksPanel::Expanded => {
+                (self.terminal_width.get() / 3).clamp(TASKS_EXPANDED_MIN_WIDTH, TASKS_EXPANDED_MAX_WIDTH)
+            }
+            TasksPanel::Hidden => TASKS_NARROW_WIDTH,
+        })
+    }
+
+    fn adjust_tasks_width(&mut self, grow: bool) {
+        let current = self.tasks_width();
+        let max_width = TASKS_MAX_WIDTH.min(self.terminal_width.get().saturating_sub(20).max(TASKS_MIN_WIDTH));
+        let next = if grow {
+            current.saturating_add(TASKS_WIDTH_STEP).min(max_width)
+        } else {
+            current.saturating_sub(TASKS_WIDTH_STEP).max(TASKS_MIN_WIDTH)
+        };
+        self.tasks_width = Some(next);
     }
 
     fn apply_tasks_panel(&mut self, mode: TasksPanel) {
@@ -3643,11 +3671,19 @@ impl TuiApp {
                 None
             }
             KeyCode::Char('+') | KeyCode::Char('=') => {
-                self.adjust_streams_width(true);
+                if self.focus == Focus::Tasks {
+                    self.adjust_tasks_width(true);
+                } else {
+                    self.adjust_streams_width(true);
+                }
                 None
             }
             KeyCode::Char('-') | KeyCode::Char('_') => {
-                self.adjust_streams_width(false);
+                if self.focus == Focus::Tasks {
+                    self.adjust_tasks_width(false);
+                } else {
+                    self.adjust_streams_width(false);
+                }
                 None
             }
             KeyCode::Char('p') => {
@@ -4458,6 +4494,7 @@ impl TuiApp {
     pub fn render(&self, frame: &mut Frame) {
         self.image_hits.borrow_mut().clear();
         let area = frame.area();
+        self.terminal_width.set(area.width);
         let input_height = self.input_height(area.width, area.height);
         let narrow = area.width < NARROW_TERMINAL_WIDTH;
         let single_pane = narrow || self.zoom;
@@ -4500,10 +4537,10 @@ impl TuiApp {
             }
         } else {
             if self.tasks_visible() {
+                let max_tasks_width = area.width.saturating_sub(20).max(TASKS_MIN_WIDTH);
                 let tasks_width = match self.tasks_panel {
-                    TasksPanel::Narrow => TASKS_NARROW_WIDTH,
-                    TasksPanel::Expanded => (area.width / 3).clamp(TASKS_EXPANDED_MIN_WIDTH, TASKS_EXPANDED_MAX_WIDTH),
                     TasksPanel::Hidden => 0,
+                    _ => self.tasks_width().clamp(TASKS_MIN_WIDTH, TASKS_MAX_WIDTH.min(max_tasks_width)),
                 };
                 let main = Layout::default()
                     .direction(Direction::Horizontal)
@@ -5289,7 +5326,7 @@ impl TuiApp {
                             "x abort",
                             "s select",
                             "o zoom",
-                            "Shift +/- width",
+                            "Shift +/- resize",
                             "p supervisor",
                             "T tasks",
                             "q quit",
@@ -5909,7 +5946,7 @@ impl TuiApp {
         vec![
             heading("Global and panes"),
             entry("Tab / h / l", "cycle focus: streams / transcript / tasks (when shown) / permissions"),
-            entry("o / Shift + / -", "toggle zoom of the focused pane; widen or narrow the streams pane"),
+            entry("o / Shift + / -", "toggle zoom; resize the focused streams or tasks pane"),
             entry("? ", "open this help overlay (Esc, ? or q closes)"),
             entry("r / p", "refresh the board / open the Supervisor panel"),
             entry("q", "quit the console (Ctrl+C in normal mode too)"),
@@ -12795,7 +12832,8 @@ mod tests {
     }
 
     #[test]
-    fn shift_plus_and_minus_resize_the_streams_pane_with_clamped_bounds() -> Result<(), Box<dyn std::error::Error>> {
+    fn shift_plus_and_minus_resize_the_focused_side_pane_with_clamped_bounds() -> Result<(), Box<dyn std::error::Error>>
+    {
         let mut app = TuiApp::new();
         app.streams.push(tui_stream_view("dev")?);
         assert_eq!(app.streams_percent(), STREAMS_DEFAULT_PERCENT);
@@ -12846,6 +12884,40 @@ mod tests {
             STREAMS_DEFAULT_WITH_TASKS_PERCENT,
             "the default with the task sidebar visible stays as before"
         );
+        with_tasks.tasks_panel = TasksPanel::Expanded;
+        let _ = snapshot(&with_tasks, 100, 24)?;
+        assert_eq!(with_tasks.tasks_width(), 33, "expanded default is a third of the terminal");
+        with_tasks.focus = Focus::Tasks;
+        let before_tasks = snapshot(&with_tasks, 100, 24)?;
+        let before_tasks_x = before_tasks
+            .lines()
+            .find(|line| line.contains("* Tasks"))
+            .and_then(|line| line.find("* Tasks"))
+            .ok_or("task sidebar title")?;
+        let streams_before_tasks = with_tasks.streams_percent();
+        let _ = with_tasks.handle_key(KeyEvent::new(KeyCode::Char('+'), KeyModifiers::SHIFT));
+        assert_eq!(with_tasks.tasks_width(), 35, "Shift + widens the focused task sidebar");
+        assert_eq!(with_tasks.streams_percent(), streams_before_tasks, "the streams width stays untouched");
+        let after_tasks = snapshot(&with_tasks, 100, 24)?;
+        let after_tasks_x = after_tasks
+            .lines()
+            .find(|line| line.contains("* Tasks"))
+            .and_then(|line| line.find("* Tasks"))
+            .ok_or("widened task sidebar title")?;
+        assert!(after_tasks_x < before_tasks_x, "the wider task sidebar starts further left: {after_tasks}");
+        let _ = with_tasks.handle_key(KeyEvent::new(KeyCode::Char('_'), KeyModifiers::SHIFT));
+        assert_eq!(with_tasks.tasks_width(), 33, "Shift - narrows the focused task sidebar back");
+        for _ in 0..100 {
+            let _ = press(&mut with_tasks, KeyCode::Char('-'));
+        }
+        assert_eq!(with_tasks.tasks_width(), TASKS_MIN_WIDTH, "the task sidebar keeps its minimum width");
+        for _ in 0..100 {
+            let _ = press(&mut with_tasks, KeyCode::Char('+'));
+        }
+        assert_eq!(with_tasks.tasks_width(), TASKS_MAX_WIDTH, "the task sidebar keeps its maximum width");
+        let _ = snapshot(&with_tasks, 80, 24)?;
+        let _ = press(&mut with_tasks, KeyCode::Char('+'));
+        assert_eq!(with_tasks.tasks_width(), TASKS_MAX_WIDTH, "the stored width is clamped by the terminal");
         Ok(())
     }
 }

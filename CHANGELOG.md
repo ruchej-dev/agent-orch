@@ -15,6 +15,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- `Shift +` / `Shift -` also resize the focused task sidebar in 2-column steps between 10 and 60
+  columns, leaving the streams width untouched while the task sidebar is focused (D10).
+
 - The chief's task list gains an `active` status for work in progress with the TUI showing queued
   (cyan `○`), active (yellow `▶`), done (green `✓`) and cancelled (red `×`) tasks; the chief prompt
   asks for task titles in the owner's language and for marking a task active while its stream works,

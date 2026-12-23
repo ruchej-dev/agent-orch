@@ -319,8 +319,10 @@ full body.
   focused pane while `Tab` reaches every visible pane. `o` toggles zoom: the focused pane (for
   example the transcript or the task sidebar) fills the whole body and the other panes are hidden
   until `o` restores them (so zoom is not confused with `z` sleep). `Shift +` / `Shift -` (or
-  `+` / `-`) widen or narrow the streams pane in the split layout in 2% steps, clamped between
-  15% and 70%; the default stays 32% without the task sidebar and 38% with it.
+  `+` / `-`) resize the focused side pane in the split layout: the streams pane when streams or
+  the transcript is focused (2% steps, clamped to 15-70%, default 32% without the task sidebar and
+  38% with it), or the task sidebar when it is focused (2-column steps, clamped to 10-60 columns,
+  keeping the narrow/expanded defaults until resized).
 - `j` / `k` — move in the focused list, or scroll the log by a line; a count prefix repeats the
   motion (`5j`, `3k`) while no permission request is waiting (digits answer options when one is
   open). `gg` / `G` jump to the first/last stream, permission or transcript edge; `N G` jumps to
