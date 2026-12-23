@@ -440,9 +440,9 @@ the bottom the visible rows stay anchored while new events arrive, and the trans
 Long tool results and command-output blocks start collapsed as a summary row with their line
 count, and `Enter` on the selected message expands or collapses that block while keeping the
 message cursor, yank and image hitboxes aligned. Prompts and steering messages sent to a stream
-are logged with the stream and survive a restart; the person's own lines are labeled `you:` and
-rendered as a framed, highlighted block, while prompts from the chief or the supervisor carry that
-sender's name. Thinking-level changes reported
+are logged with the stream and survive a restart; the person's own messages are rendered as a
+framed, highlighted block without a redundant sender prefix, while prompts from the chief or the
+supervisor carry that sender's name. Thinking-level changes reported
 by the backend or made from the console are logged in the transcript as
 `— thinking level: <level> —`.
 
@@ -472,7 +472,7 @@ available). `orch status` appends the same `CPU … RAM …` figures.
 Statuses and cards use explicit truecolor RGB colors (working bright yellow, waiting bright red,
 idle/finished bright green, crashed bright magenta, resuming bright cyan, sleeping dim gray) so the palette stays
 vivid regardless of the terminal's ANSI color0-15 theme. Transcript prefixes each have their own
-bright color — `agent:` green (the chief's own messages use the 🤖 icon instead), `you:` cyan,
+bright color — `agent:` green (the chief's own messages use the 🤖 icon instead),
 `🔧 <name>:` cyan, `🔧 <name> ok:` gold, `🔧 <name> error:` red, `permission <id>:` orange, `failed:`
 red, `exited` magenta, `started:` dim — with the rest of the line in light text. The person's own
 prompts stand out as a highlighted block framed by a cyan rule above and below, with a distinct

@@ -319,20 +319,20 @@ impl Palette {
             AgentEvent::Message { text } => self.message_lines(text, chief, width),
             AgentEvent::Prompt { sent_by, text } => {
                 if sent_by == "person" {
-                    text.lines()
+                    let lines: Vec<Line<'static>> = text
+                        .lines()
                         .map(|part| {
-                            Line::from(vec![
-                                Span::styled(
-                                    "you: ".to_owned(),
-                                    Style::default().fg(self.cyan).bg(self.user_bg).add_modifier(Modifier::BOLD),
-                                ),
-                                Span::styled(
-                                    part.to_owned(),
-                                    Style::default().fg(self.text).bg(self.user_bg).add_modifier(Modifier::BOLD),
-                                ),
-                            ])
+                            Line::from(Span::styled(
+                                part.to_owned(),
+                                Style::default().fg(self.text).bg(self.user_bg).add_modifier(Modifier::BOLD),
+                            ))
                         })
-                        .collect()
+                        .collect();
+                    if lines.is_empty() {
+                        vec![Line::from(Span::styled(String::new(), Style::default().bg(self.user_bg)))]
+                    } else {
+                        lines
+                    }
                 } else {
                     let prefix = format!("{sent_by}: ");
                     text.lines().map(|part| prefixed(prefix.clone(), self.cyan, part.to_owned(), self.text)).collect()
@@ -7641,7 +7641,8 @@ mod tests {
                 .is_some_and(|events| events.iter().any(|logged| logged.event == AgentEvent::TurnEnded))
         })?;
         let third = snapshot(&app, 100, 30)?;
-        assert!(third.contains("you: hello"), "transcript shows the person's prompt: {third}");
+        assert!(third.contains("hello"), "transcript shows the person's prompt: {third}");
+        assert!(!third.contains("you:"), "the highlighted person block has no redundant you: prefix: {third}");
         assert!(third.contains("agent: hello from agent"), "transcript shows the message: {third}");
 
         // ! runs a terminal command through the supervisor/backend and shows its output.
@@ -7945,8 +7946,8 @@ mod tests {
         let prompt = Palette::truecolor()
             .event_lines(&AgentEvent::Prompt { sent_by: "person".to_owned(), text: "do it".to_owned() }, false);
         let prompt_line = prompt.first().expect("prompt line");
-        assert_eq!(prefix_fg(prompt_line), Some(COLOR_CYAN));
-        assert_eq!(prefix_text(prompt_line).as_deref(), Some("you: "));
+        assert_eq!(prefix_text(prompt_line).as_deref(), Some("do it"));
+        assert_eq!(prefix_fg(prompt_line), Some(COLOR_TEXT));
         assert!(
             prompt_line
                 .spans
@@ -7954,7 +7955,6 @@ mod tests {
                 .all(|span| span.style.bg == Some(COLOR_USER_BG) && span.style.add_modifier.contains(Modifier::BOLD)),
             "the person's prompt carries the highlight background and bold weight"
         );
-        assert_eq!(prompt_line.spans.get(1).and_then(|span| span.style.fg), Some(COLOR_TEXT));
         assert_eq!(
             Palette::system()
                 .event_lines(&AgentEvent::Prompt { sent_by: "person".to_owned(), text: "do it".to_owned() }, false,)
@@ -9865,6 +9865,10 @@ mod tests {
         let start = rule_indices.first().copied().unwrap_or(0);
         let end = rule_indices.get(1).copied().unwrap_or(usize::MAX);
         assert!(start < end, "the rules frame the prompt in order");
+        assert!(
+            texts.get(start.saturating_add(1)..end).unwrap_or(&[]).iter().all(|text| !text.starts_with("you:")),
+            "wrapped person prompt rows carry no you: prefix: {texts:?}"
+        );
         for (line, _, _) in lines.get(start..=end).unwrap_or(&[]) {
             if line.spans.iter().map(|span| span.content.as_ref()).collect::<String>().chars().all(|ch| ch == '─') {
                 continue;
