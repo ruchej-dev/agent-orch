@@ -427,9 +427,14 @@ full body.
   both Latin and Russian ЙЦУКЕН keys on the same physical keys; the prompt editor still inserts
   Cyrillic text as typed
 
-The transcript wraps long agent messages, tool results, prompts and command output to the pane
-width, so nothing is cut off at the right edge; scrolling counts the wrapped rows and clamps to the
-real overflow so short logs keep their bottom lines when the pane grows. When you scroll away from
+Agent replies are rendered as a Markdown subset in the transcript: headings, bold/italic,
+inline code, links, bullet and numbered lists, task checkboxes, blockquotes, horizontal rules,
+fenced code blocks with a labeled background frame, and pipe tables with aligned box borders
+fitted to the pane width. The stream prefix stays on the first line, raw message text is kept for
+yank, and malformed Markdown or too-narrow tables fall back to readable text. The transcript wraps
+long agent messages, tool results, prompts and command output to the pane width, so nothing is cut
+off at the right edge; scrolling counts the wrapped rows and clamps to the real overflow so short
+logs keep their bottom lines when the pane grows. When you scroll away from
 the bottom the visible rows stay anchored while new events arrive, and the transcript title shows
 `↓ N new line(s) below`; the bottom keeps following new events and `G` returns there.
 Long tool results and command-output blocks start collapsed as a summary row with their line

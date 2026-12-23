@@ -68,6 +68,8 @@ const COLOR_IMAGE: Color = Color::Rgb(255, 150, 230);
 const COLOR_STARTED: Color = Color::Rgb(120, 170, 225);
 const COLOR_USER_BG: Color = Color::Rgb(28, 58, 78);
 const COLOR_CHIEF_BG: Color = Color::Rgb(26, 58, 44);
+const COLOR_CODE_BG: Color = Color::Rgb(32, 38, 46);
+const COLOR_CODE_FG: Color = Color::Rgb(222, 232, 238);
 
 const INPUT_CHAR_LIMIT: usize = 32_000;
 const INPUT_MAX_ROWS: usize = 8;
@@ -126,6 +128,8 @@ struct Palette {
     text: Color,
     user_bg: Color,
     chief_bg: Color,
+    code_bg: Color,
+    code_fg: Color,
     dim: Color,
     muted: Color,
     green: Color,
@@ -159,6 +163,8 @@ impl Palette {
             text: COLOR_TEXT,
             user_bg: COLOR_USER_BG,
             chief_bg: COLOR_CHIEF_BG,
+            code_bg: COLOR_CODE_BG,
+            code_fg: COLOR_CODE_FG,
             dim: COLOR_DIM,
             muted: COLOR_MUTED,
             green: COLOR_GREEN,
@@ -192,6 +198,8 @@ impl Palette {
             text: Color::White,
             user_bg: Color::DarkGray,
             chief_bg: Color::DarkGray,
+            code_bg: Color::DarkGray,
+            code_fg: Color::White,
             dim: Color::Gray,
             muted: Color::DarkGray,
             green: Color::Green,
@@ -274,33 +282,41 @@ impl Palette {
         }
     }
 
+    fn message_lines(&self, text: &str, chief: bool, width: usize) -> Vec<Line<'static>> {
+        let prefix = if chief { format!("{CHIEF_ICON} ") } else { "agent: ".to_owned() };
+        let prefix_chars = prefix.chars().count();
+        let content_width = width.saturating_sub(prefix_chars).max(4);
+        let mut lines = render_markdown(text, self, content_width);
+        if lines.is_empty() {
+            lines.push(Line::default());
+        }
+        let prefix_style = Style::default().fg(self.agent).add_modifier(Modifier::BOLD);
+        if let Some(first) = lines.first_mut() {
+            first.spans.insert(0, Span::styled(prefix, prefix_style));
+        }
+        if chief {
+            for line in &mut lines {
+                for span in &mut line.spans {
+                    if span.style.bg.is_none() {
+                        span.style = span.style.bg(self.chief_bg);
+                    }
+                    span.style = span.style.add_modifier(Modifier::BOLD);
+                }
+            }
+        }
+        lines
+    }
+
     fn event_lines(&self, event: &AgentEvent, chief: bool) -> Vec<Line<'static>> {
+        self.event_lines_with_width(event, chief, 80)
+    }
+
+    fn event_lines_with_width(&self, event: &AgentEvent, chief: bool, width: usize) -> Vec<Line<'static>> {
         match event {
             AgentEvent::Started { detail } => {
                 vec![prefixed("started: ".to_owned(), self.started, detail.clone(), self.started)]
             }
-            AgentEvent::Message { text } => {
-                if chief {
-                    text.lines()
-                        .map(|part| {
-                            Line::from(vec![
-                                Span::styled(
-                                    format!("{CHIEF_ICON} "),
-                                    Style::default().fg(self.agent).bg(self.chief_bg).add_modifier(Modifier::BOLD),
-                                ),
-                                Span::styled(
-                                    part.to_owned(),
-                                    Style::default().fg(self.text).bg(self.chief_bg).add_modifier(Modifier::BOLD),
-                                ),
-                            ])
-                        })
-                        .collect()
-                } else {
-                    text.lines()
-                        .map(|part| prefixed("agent: ".to_owned(), self.agent, part.to_owned(), self.text))
-                        .collect()
-                }
-            }
+            AgentEvent::Message { text } => self.message_lines(text, chief, width),
             AgentEvent::Prompt { sent_by, text } => {
                 if sent_by == "person" {
                     text.lines()
@@ -3480,7 +3496,7 @@ impl TuiApp {
 
     fn event_search_text(&self, key: &StreamKey, event: &AgentEvent) -> String {
         self.palette
-            .event_lines(event, is_chief_stream(key))
+            .event_lines_with_width(event, is_chief_stream(key), 200)
             .iter()
             .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>())
             .collect::<Vec<_>>()
@@ -5757,7 +5773,7 @@ impl TuiApp {
             if let Some((rule_color, _)) = highlight {
                 lines.push((rule_line(width, rule_color), None, Some(index)));
             }
-            for line in self.palette.event_lines(&logged.event, chief) {
+            for line in self.palette.event_lines_with_width(&logged.event, chief, width) {
                 for wrapped in wrap_styled_line(&line, width) {
                     let wrapped = match highlight {
                         Some((_, bg)) => pad_line_to_width(wrapped, width, bg),
@@ -6008,6 +6024,471 @@ fn picker_window(cursor: usize, total: usize, visible: usize) -> (usize, usize) 
     let visible = visible.min(total);
     let start = cursor.saturating_add(1).saturating_sub(visible).min(total.saturating_sub(visible));
     (start, start.saturating_add(visible).min(total))
+}
+
+fn render_markdown(text: &str, palette: &Palette, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(4);
+    let source: Vec<&str> = text.lines().collect();
+    let mut out: Vec<Line<'static>> = Vec::new();
+    let mut index = 0usize;
+    while let Some(raw) = source.get(index).copied() {
+        let trimmed = raw.trim_start();
+        if let Some(info) = trimmed.strip_prefix("```") {
+            let lang = info.trim();
+            let mut code: Vec<&str> = Vec::new();
+            index = index.saturating_add(1);
+            while let Some(body) = source.get(index).copied() {
+                if body.trim_start().starts_with("```") {
+                    index = index.saturating_add(1);
+                    break;
+                }
+                code.push(body);
+                index = index.saturating_add(1);
+            }
+            push_code_block(&mut out, lang, &code, palette, width);
+            continue;
+        }
+        if is_table_start(&source, index) {
+            index = push_table(&mut out, &source, index, palette, width);
+            continue;
+        }
+        if let Some((heading, content)) = heading_parts(trimmed) {
+            let level_trim = heading.saturating_sub(1).min(2);
+            let heading_color = if level_trim == 0 { palette.cyan } else { palette.model };
+            let style = Style::default().fg(heading_color).add_modifier(Modifier::BOLD);
+            let mut spans = inline_spans(content, palette, style);
+            if spans.is_empty() {
+                spans.push(Span::styled(String::new(), style));
+            }
+            out.push(Line::from(spans));
+            index = index.saturating_add(1);
+            continue;
+        }
+        if is_horizontal_rule(trimmed) {
+            out.push(Line::from(Span::styled("─".repeat(width), Style::default().fg(palette.muted))));
+            index = index.saturating_add(1);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            let content = rest.strip_prefix(' ').unwrap_or(rest);
+            let mut spans = vec![Span::styled("│ ".to_owned(), Style::default().fg(palette.dim))];
+            spans.extend(inline_spans(content, palette, Style::default().fg(palette.dim)));
+            out.push(Line::from(spans));
+            index = index.saturating_add(1);
+            continue;
+        }
+        if let Some((prefix, rest)) = list_prefix(raw) {
+            let mut spans = vec![Span::styled(prefix, Style::default().fg(palette.cyan).add_modifier(Modifier::BOLD))];
+            spans.extend(inline_spans(rest, palette, Style::default().fg(palette.text)));
+            out.push(Line::from(spans));
+            index = index.saturating_add(1);
+            continue;
+        }
+        if trimmed.is_empty() {
+            out.push(Line::default());
+        } else {
+            let spans = inline_spans(raw.trim_end(), palette, Style::default().fg(palette.text));
+            out.push(Line::from(spans));
+        }
+        index = index.saturating_add(1);
+    }
+    out
+}
+
+fn heading_parts(line: &str) -> Option<(usize, &str)> {
+    let hashes = line.chars().take_while(|ch| *ch == '#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = line.get(hashes..)?;
+    let content = rest.strip_prefix(' ')?;
+    Some((hashes, content.trim_end().trim_end_matches('#').trim_end()))
+}
+
+fn is_horizontal_rule(line: &str) -> bool {
+    let trimmed = line.trim();
+    let mut chars = trimmed.chars().filter(|ch| !ch.is_whitespace());
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !matches!(first, '-' | '*' | '_') {
+        return false;
+    }
+    let mut count = 1usize;
+    for ch in chars {
+        if ch != first {
+            return false;
+        }
+        count = count.saturating_add(1);
+    }
+    count >= 3
+}
+
+fn list_prefix(line: &str) -> Option<(String, &str)> {
+    let trimmed = line.trim_start();
+    let indent = line.strip_suffix(trimmed).unwrap_or("");
+    let rest = if let Some(rest) =
+        trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).or_else(|| trimmed.strip_prefix("+ "))
+    {
+        if let Some(done) = rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
+            return Some((format!("{indent}☑ {done}"), done));
+        }
+        if let Some(open) = rest.strip_prefix("[ ] ") {
+            return Some((format!("{indent}☐ {open}"), open));
+        }
+        (format!("{indent}• "), rest)
+    } else {
+        let digits = trimmed.chars().take_while(|ch| ch.is_ascii_digit()).count();
+        if digits == 0 {
+            return None;
+        }
+        let after = trimmed.get(digits..)?;
+        let rest = after.strip_prefix(". ").or_else(|| after.strip_prefix(") "))?;
+        let number: String = trimmed.chars().take(digits).collect();
+        (format!("{indent}{number}. "), rest)
+    };
+    Some(rest)
+}
+
+fn split_table_row(line: &str) -> Vec<String> {
+    let trimmed = line.trim();
+    let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let trimmed = trimmed.strip_suffix('|').unwrap_or(trimmed);
+    trimmed.split('|').map(|cell| cell.trim().to_owned()).collect()
+}
+
+fn is_table_separator(line: &str) -> bool {
+    let cells = split_table_row(line);
+    !cells.is_empty()
+        && cells.iter().all(|cell| {
+            let compact: String = cell.chars().filter(|ch| !ch.is_whitespace()).collect();
+            compact.len() >= 3 && compact.contains('-') && compact.chars().all(|ch| ch == '-' || ch == ':')
+        })
+}
+
+fn is_table_start(source: &[&str], index: usize) -> bool {
+    let Some(header) = source.get(index).copied() else {
+        return false;
+    };
+    let Some(separator) = source.get(index.saturating_add(1)).copied() else {
+        return false;
+    };
+    header.contains('|') && is_table_separator(separator)
+}
+
+fn table_alignment(cell: &str) -> u8 {
+    let compact: String = cell.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let left = compact.starts_with(':');
+    let right = compact.ends_with(':');
+    match (left, right) {
+        (true, true) => 1,
+        (false, true) => 2,
+        _ => 0,
+    }
+}
+
+fn push_table(out: &mut Vec<Line<'static>>, source: &[&str], start: usize, palette: &Palette, width: usize) -> usize {
+    let header = split_table_row(source.get(start).copied().unwrap_or(""));
+    let separator = split_table_row(source.get(start.saturating_add(1)).copied().unwrap_or(""));
+    let mut body: Vec<Vec<String>> = Vec::new();
+    let mut index = start.saturating_add(2);
+    while let Some(line) = source.get(index).copied() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.contains('|') {
+            break;
+        }
+        body.push(split_table_row(trimmed));
+        index = index.saturating_add(1);
+    }
+    let columns = header.len().max(separator.len()).max(body.iter().map(Vec::len).max().unwrap_or(0));
+    let overhead = columns.saturating_mul(3).saturating_add(1);
+    let available = width.saturating_sub(overhead);
+    if columns == 0 || available < columns {
+        for line in source.get(start..index).unwrap_or(&[]) {
+            out.push(Line::from(inline_spans(line.trim(), palette, Style::default().fg(palette.text))));
+        }
+        return index;
+    }
+    let cell_text = |cell: &str| -> String {
+        inline_spans(cell, palette, Style::default().fg(palette.text))
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    };
+    let header: Vec<String> =
+        (0..columns).map(|col| cell_text(header.get(col).map(String::as_str).unwrap_or(""))).collect();
+    let body: Vec<Vec<String>> = body
+        .into_iter()
+        .map(|row| (0..columns).map(|col| cell_text(row.get(col).map(String::as_str).unwrap_or(""))).collect())
+        .collect();
+    let mut widths = vec![1usize; columns];
+    for (col, width_slot) in widths.iter_mut().enumerate() {
+        let header_len = header.get(col).map(|text| text.chars().count()).unwrap_or(0);
+        let body_len = body.iter().filter_map(|row| row.get(col)).map(|text| text.chars().count()).max().unwrap_or(0);
+        *width_slot = header_len.max(body_len).max(1).min(width.max(1));
+    }
+    while widths.iter().sum::<usize>() > available {
+        let Some((col, _)) = widths.iter().enumerate().filter(|(_, slot)| **slot > 1).max_by_key(|(_, slot)| **slot)
+        else {
+            break;
+        };
+        if let Some(slot) = widths.get_mut(col) {
+            *slot = slot.saturating_sub(1);
+        }
+    }
+    let alignments: Vec<u8> =
+        (0..columns).map(|col| separator.get(col).map(|cell| table_alignment(cell)).unwrap_or(0)).collect();
+    let border_style = Style::default().fg(palette.dim);
+    push_table_rule(out, '┌', '┬', '┐', &widths, border_style);
+    push_table_row(out, &header, &widths, &alignments, palette, true, border_style);
+    push_table_rule(out, '├', '┼', '┤', &widths, border_style);
+    for row in &body {
+        push_table_row(out, row, &widths, &alignments, palette, false, border_style);
+    }
+    push_table_rule(out, '└', '┴', '┘', &widths, border_style);
+    index
+}
+
+fn push_table_rule(out: &mut Vec<Line<'static>>, left: char, mid: char, right: char, widths: &[usize], style: Style) {
+    let mut text = String::new();
+    text.push(left);
+    for (col, width) in widths.iter().enumerate() {
+        if col > 0 {
+            text.push(mid);
+        }
+        text.push_str(&"─".repeat(width.saturating_add(2)));
+    }
+    text.push(right);
+    out.push(Line::from(Span::styled(text, style)));
+}
+
+fn push_table_row(
+    out: &mut Vec<Line<'static>>,
+    cells: &[String],
+    widths: &[usize],
+    alignments: &[u8],
+    palette: &Palette,
+    header: bool,
+    border_style: Style,
+) {
+    let wrapped: Vec<Vec<String>> = widths
+        .iter()
+        .enumerate()
+        .map(|(col, width)| {
+            let text = cells.get(col).map(String::as_str).unwrap_or("");
+            wrap_cell(text, *width)
+        })
+        .collect();
+    let rows = wrapped.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let cell_style = if header {
+        Style::default().fg(palette.yellow).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(palette.text)
+    };
+    for row in 0..rows {
+        let mut spans = vec![Span::styled("│", border_style)];
+        for (col, width) in widths.iter().enumerate() {
+            let content = wrapped.get(col).and_then(|lines| lines.get(row)).map(String::as_str).unwrap_or("");
+            let align = alignments.get(col).copied().unwrap_or(0);
+            let padded = align_cell(content, *width, align);
+            spans.push(Span::styled(format!(" {padded} "), cell_style));
+            spans.push(Span::styled("│", border_style));
+        }
+        out.push(Line::from(spans));
+    }
+}
+
+fn wrap_cell(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return vec![String::new()];
+    }
+    let mut rows = Vec::new();
+    let mut pos = 0usize;
+    while pos < chars.len() {
+        let end = pos.saturating_add(width).min(chars.len());
+        rows.push(chars.get(pos..end).map(|slice| slice.iter().collect()).unwrap_or_default());
+        pos = end;
+    }
+    rows
+}
+
+fn align_cell(text: &str, width: usize, align: u8) -> String {
+    let len = text.chars().count();
+    let padding = width.saturating_sub(len);
+    let right = match align {
+        2 => padding,
+        1 => padding / 2,
+        _ => 0,
+    };
+    let left = padding.saturating_sub(right);
+    format!("{}{}{}", " ".repeat(left), text, " ".repeat(right))
+}
+
+fn push_code_block(out: &mut Vec<Line<'static>>, lang: &str, lines: &[&str], palette: &Palette, width: usize) {
+    let border = Style::default().fg(palette.cyan);
+    let label: String = if lang.is_empty() { "code".to_owned() } else { lang.to_owned() };
+    let label: String = label.chars().take(width.saturating_sub(5)).collect();
+    let mut title = format!("┌─ {label} ");
+    let used = title.chars().count();
+    if used < width {
+        title.push_str(&"─".repeat(width.saturating_sub(used)));
+    }
+    out.push(Line::from(Span::styled(title, border)));
+    let content_width = width.saturating_sub(2).max(1);
+    for raw in lines {
+        let expanded = raw.replace('\t', "    ");
+        let chars: Vec<char> = expanded.chars().collect();
+        if chars.is_empty() {
+            push_code_row(out, "", palette, content_width);
+            continue;
+        }
+        let mut pos = 0usize;
+        while pos < chars.len() {
+            let end = pos.saturating_add(content_width).min(chars.len());
+            let chunk: String = chars.get(pos..end).map(|slice| slice.iter().collect()).unwrap_or_default();
+            push_code_row(out, &chunk, palette, content_width);
+            pos = end;
+        }
+    }
+    out.push(Line::from(Span::styled("└".to_owned() + &"─".repeat(width.saturating_sub(1)), border)));
+}
+
+fn push_code_row(out: &mut Vec<Line<'static>>, chunk: &str, palette: &Palette, content_width: usize) {
+    let code_style = Style::default().fg(palette.code_fg).bg(palette.code_bg);
+    let used = chunk.chars().count();
+    let padding = content_width.saturating_sub(used);
+    out.push(Line::from(vec![
+        Span::styled(
+            "│ ".to_owned(),
+            Style::default().fg(palette.cyan).bg(palette.code_bg).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(chunk.to_owned(), code_style),
+        Span::styled(" ".repeat(padding), code_style),
+    ]));
+}
+
+fn inline_spans(text: &str, palette: &Palette, base: Style) -> Vec<Span<'static>> {
+    inline_spans_depth(text, palette, base, 0)
+}
+
+fn inline_spans_depth(text: &str, palette: &Palette, base: Style, depth: u8) -> Vec<Span<'static>> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut buffer = String::new();
+    let mut index = 0usize;
+    while let Some(&ch) = chars.get(index) {
+        if ch == '\\'
+            && let Some(&next) = chars.get(index.saturating_add(1))
+        {
+            buffer.push(next);
+            index = index.saturating_add(2);
+            continue;
+        }
+        if ch == '`'
+            && let Some(end) = find_char(&chars, index.saturating_add(1), '`')
+        {
+            push_inline_buffer(&mut spans, &mut buffer, base);
+            let inner: String =
+                chars.get(index.saturating_add(1)..end).map(|slice| slice.iter().collect()).unwrap_or_default();
+            spans.push(Span::styled(
+                inner,
+                Style::default().fg(palette.code_fg).bg(palette.code_bg).add_modifier(Modifier::BOLD),
+            ));
+            index = end.saturating_add(1);
+            continue;
+        }
+        if ch == '['
+            && let Some((label, url, end)) = parse_link(&chars, index)
+        {
+            push_inline_buffer(&mut spans, &mut buffer, base);
+            let link_style = base.fg(palette.cyan).add_modifier(Modifier::UNDERLINED);
+            spans.extend(inline_spans_depth(&label, palette, link_style, depth.saturating_add(1)));
+            if !url.is_empty() && url != label {
+                spans.push(Span::styled(format!(" ({url})"), base.fg(palette.dim)));
+            }
+            index = end;
+            continue;
+        }
+        if depth < 4 && ch == '*' {
+            if chars.get(index.saturating_add(1)) == Some(&'*')
+                && let Some(end) = find_sequence(&chars, index.saturating_add(2), '*', '*')
+            {
+                push_inline_buffer(&mut spans, &mut buffer, base);
+                let inner: String =
+                    chars.get(index.saturating_add(2)..end).map(|slice| slice.iter().collect()).unwrap_or_default();
+                spans.extend(inline_spans_depth(
+                    &inner,
+                    palette,
+                    base.add_modifier(Modifier::BOLD),
+                    depth.saturating_add(1),
+                ));
+                index = end.saturating_add(2);
+                continue;
+            }
+            if chars.get(index.saturating_add(1)) != Some(&'*')
+                && let Some(end) = find_char(&chars, index.saturating_add(1), '*')
+                && end > index.saturating_add(1)
+            {
+                push_inline_buffer(&mut spans, &mut buffer, base);
+                let inner: String =
+                    chars.get(index.saturating_add(1)..end).map(|slice| slice.iter().collect()).unwrap_or_default();
+                spans.extend(inline_spans_depth(
+                    &inner,
+                    palette,
+                    base.add_modifier(Modifier::ITALIC),
+                    depth.saturating_add(1),
+                ));
+                index = end.saturating_add(1);
+                continue;
+            }
+        }
+        buffer.push(ch);
+        index = index.saturating_add(1);
+    }
+    push_inline_buffer(&mut spans, &mut buffer, base);
+    spans
+}
+
+fn push_inline_buffer(spans: &mut Vec<Span<'static>>, buffer: &mut String, style: Style) {
+    if !buffer.is_empty() {
+        spans.push(Span::styled(std::mem::take(buffer), style));
+    }
+}
+
+fn find_char(chars: &[char], start: usize, needle: char) -> Option<usize> {
+    let mut index = start;
+    while let Some(&ch) = chars.get(index) {
+        if ch == needle {
+            return Some(index);
+        }
+        index = index.saturating_add(1);
+    }
+    None
+}
+
+fn find_sequence(chars: &[char], start: usize, first: char, second: char) -> Option<usize> {
+    let mut index = start;
+    while let (Some(&a), Some(&b)) = (chars.get(index), chars.get(index.saturating_add(1))) {
+        if a == first && b == second {
+            return Some(index);
+        }
+        index = index.saturating_add(1);
+    }
+    None
+}
+
+fn parse_link(chars: &[char], start: usize) -> Option<(String, String, usize)> {
+    let close = find_char(chars, start.saturating_add(1), ']')?;
+    if chars.get(close.saturating_add(1)) != Some(&'(') {
+        return None;
+    }
+    let paren = find_char(chars, close.saturating_add(2), ')')?;
+    let label: String =
+        chars.get(start.saturating_add(1)..close).map(|slice| slice.iter().collect()).unwrap_or_default();
+    let url: String = chars.get(close.saturating_add(2)..paren).map(|slice| slice.iter().collect()).unwrap_or_default();
+    Some((label, url.trim().to_owned(), paren.saturating_add(1)))
 }
 
 fn wrap_styled_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
@@ -8667,6 +9148,111 @@ mod tests {
         );
         assert_eq!(app.streams.first().and_then(|view| view.group.as_deref()), None);
         assert!(app.notice.as_deref().is_some_and(|notice| notice.contains("no longer in a group")));
+        Ok(())
+    }
+
+    #[test]
+    fn agent_markdown_renders_headings_lists_inline_and_code_blocks() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        let text = [
+            "# Heading",
+            "",
+            "Some **bold** and *italic* and `inline` and [site](https://example.com).",
+            "",
+            "- one",
+            "- [x] done",
+            "1. first",
+            "",
+            "> quoted",
+            "",
+            "---",
+            "",
+            "```rust",
+            "let x = 1;",
+            "```",
+        ]
+        .join("\n");
+        app.logs.insert(dev.clone(), vec![LoggedEvent { seq: 1, event: AgentEvent::Message { text } }]);
+        let lines = app.transcript_lines(&dev, 60);
+        let texts: Vec<String> =
+            lines.iter().map(|(line, _)| line.spans.iter().map(|span| span.content.as_ref()).collect()).collect();
+        let joined = texts.join("\n");
+        assert!(joined.contains("agent: Heading"), "heading keeps the stream prefix once: {joined}");
+        assert_eq!(texts.iter().filter(|text| text.starts_with("agent:")).count(), 1, "prefix appears once");
+        assert!(
+            !joined.contains("**") && !joined.contains('`') && !joined.contains("# Heading"),
+            "markers are parsed: {joined}"
+        );
+        assert!(joined.contains("• one"), "unordered lists become bullets: {joined}");
+        assert!(joined.contains("☑ done"), "task lists show a checked box: {joined}");
+        assert!(joined.contains("1. first"), "ordered lists keep their number: {joined}");
+        assert!(joined.contains("│ quoted"), "blockquotes get a quote bar: {joined}");
+        assert!(joined.contains("┌─ rust") && joined.contains("let x = 1;"), "code blocks are framed: {joined}");
+        assert!(
+            texts.iter().any(|text| text.contains("───") && text.chars().all(|ch| ch == '─')),
+            "horizontal rule renders"
+        );
+        let span_with = |needle: &str| {
+            lines.iter().flat_map(|(line, _)| line.spans.iter()).find(|span| span.content.contains(needle))
+        };
+        assert!(span_with("bold").is_some_and(|span| span.style.add_modifier.contains(Modifier::BOLD)));
+        assert!(span_with("italic").is_some_and(|span| span.style.add_modifier.contains(Modifier::ITALIC)));
+        let inline = span_with("inline").ok_or("inline code span")?;
+        assert_eq!(inline.style.bg, Some(COLOR_CODE_BG));
+        assert_eq!(inline.style.fg, Some(COLOR_CODE_FG));
+        assert!(span_with("site").is_some_and(|span| span.style.add_modifier.contains(Modifier::UNDERLINED)));
+        let code = span_with("let x = 1;").ok_or("code line span")?;
+        assert_eq!(code.style.bg, Some(COLOR_CODE_BG));
+        assert_eq!(code.style.fg, Some(COLOR_CODE_FG));
+        Ok(())
+    }
+
+    #[test]
+    fn markdown_tables_fit_pane_width_and_malformed_markdown_is_safe() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        let table =
+            ["| Name | Value | Note |", "| :--- | ---: | :---: |", "| alpha | 1 | ok |", "| beta longer | 22 | x |"]
+                .join("\n");
+        app.logs.insert(dev.clone(), vec![LoggedEvent { seq: 1, event: AgentEvent::Message { text: table } }]);
+        let lines = app.transcript_lines(&dev, 44);
+        let texts: Vec<String> =
+            lines.iter().map(|(line, _)| line.spans.iter().map(|span| span.content.as_ref()).collect()).collect();
+        let joined = texts.join("\n");
+        for text in &texts {
+            assert!(text.chars().count() <= 44, "table row fits the pane: {text:?}");
+        }
+        for mark in ['┌', '┬', '┐', '├', '┼', '┤', '└', '┴', '┘', '│'] {
+            assert!(joined.contains(mark), "table uses box border {mark}: {joined}");
+        }
+        assert!(
+            joined.contains("Name") && joined.contains("Value") && joined.contains("alpha"),
+            "cells survive: {joined}"
+        );
+        assert!(joined.contains("beta longer"), "wide cells stay readable and cycle within their column: {joined}");
+        let top = texts.iter().find(|text| text.contains('┌')).ok_or("top border")?;
+        let top_after_prefix = top.strip_prefix("agent: ").unwrap_or(top);
+        let bottom = texts.iter().find(|text| text.contains('└')).ok_or("bottom border")?;
+        assert_eq!(top_after_prefix.chars().count(), bottom.chars().count(), "table borders stay aligned");
+
+        // Malformed inline markdown and a table too narrow for columns never panic or lose the text.
+        let malformed = "unclosed **bold and `code\n\n| A | B |\n| --- | --- |\n| 1 | 2 |";
+        app.logs.insert(
+            dev.clone(),
+            vec![LoggedEvent { seq: 1, event: AgentEvent::Message { text: malformed.to_owned() } }],
+        );
+        let narrow = app.transcript_lines(&dev, 12);
+        let narrow_text: String = narrow
+            .iter()
+            .map(|(line, _)| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(narrow_text.contains("unclosed") && narrow_text.contains("bold") && narrow_text.contains("code"));
+        assert!(
+            narrow_text.contains("A") && narrow_text.contains("B"),
+            "narrow fallback keeps table text: {narrow_text}"
+        );
         Ok(())
     }
 

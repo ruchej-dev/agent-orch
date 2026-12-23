@@ -13,6 +13,10 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Changed
 
+- Agent replies in the transcript render a Markdown subset with headings, emphasis, inline code,
+  links, lists, blockquotes, fenced code blocks and pipe tables aligned to the pane width, while
+  raw text stays available for yank and malformed input falls back to plain text (B35).
+
 - The chief stream's own messages stand out as a green-framed, highlighted block with bright bold
   text across wrapped rows, distinct from ordinary stream messages (B34).
 
