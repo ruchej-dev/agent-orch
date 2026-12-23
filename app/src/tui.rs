@@ -319,20 +319,19 @@ impl Palette {
             AgentEvent::Message { text } => self.message_lines(text, chief, width),
             AgentEvent::Prompt { sent_by, text } => {
                 if sent_by == "person" {
-                    let lines: Vec<Line<'static>> = text
-                        .lines()
-                        .map(|part| {
-                            Line::from(Span::styled(
-                                part.to_owned(),
-                                Style::default().fg(self.text).bg(self.user_bg).add_modifier(Modifier::BOLD),
-                            ))
-                        })
-                        .collect();
+                    let mut lines = render_markdown(text, self, width);
                     if lines.is_empty() {
-                        vec![Line::from(Span::styled(String::new(), Style::default().bg(self.user_bg)))]
-                    } else {
-                        lines
+                        lines.push(Line::default());
                     }
+                    for line in &mut lines {
+                        for span in &mut line.spans {
+                            if span.style.bg.is_none() {
+                                span.style = span.style.bg(self.user_bg);
+                            }
+                            span.style = span.style.add_modifier(Modifier::BOLD);
+                        }
+                    }
+                    lines
                 } else {
                     let prefix = format!("{sent_by}: ");
                     text.lines().map(|part| prefixed(prefix.clone(), self.cyan, part.to_owned(), self.text)).collect()
@@ -9828,6 +9827,64 @@ mod tests {
                 .any(|(line, _, _)| line.spans.iter().all(|span| span.style.bg == Some(app.palette.chief_bg))),
             "ordinary stream messages do not get the chief highlight"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn person_markdown_renders_formatted_inside_the_highlighted_block() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        let text = [
+            "## Задача",
+            "",
+            "Сделай **важное** и `быстро`, глянь [спеку](https://example.com).",
+            "",
+            "- пункт",
+            "1. шаг",
+            "",
+            "```rust",
+            "let n = 42;",
+            "```",
+            "",
+            "| Поле | Значение |",
+            "| --- | ---: |",
+            "| имя | тест |",
+        ]
+        .join("\n");
+        app.logs.insert(
+            dev.clone(),
+            vec![LoggedEvent { seq: 1, event: AgentEvent::Prompt { sent_by: "person".to_owned(), text } }],
+        );
+        let lines = app.transcript_entries(&dev, 44);
+        let texts: Vec<String> =
+            lines.iter().map(|(line, _, _)| line.spans.iter().map(|span| span.content.as_ref()).collect()).collect();
+        let joined = texts.join("\n");
+        assert!(joined.contains("Задача") && !joined.contains("## Задача"), "heading parsed: {joined}");
+        assert!(joined.contains("важное") && !joined.contains("**"), "bold parsed: {joined}");
+        assert!(joined.contains("быстро") && !joined.contains('`'), "inline code parsed: {joined}");
+        assert!(joined.contains("спецу") || joined.contains("спеку"), "link label kept: {joined}");
+        assert!(joined.contains("• пункт") && joined.contains("1. шаг"), "lists parsed: {joined}");
+        assert!(joined.contains("┌─ rust") && joined.contains("let n = 42;"), "code block framed: {joined}");
+        assert!(joined.contains('┌') && joined.contains('│'), "table boxed: {joined}");
+        assert!(texts.iter().all(|text| !text.starts_with("you:")), "no you prefix");
+        for text in &texts {
+            assert!(text.chars().count() <= 44, "person markdown fits the pane: {text:?}");
+        }
+        for (line, _, _) in &lines {
+            let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+            if !text.is_empty() && text.chars().all(|ch| ch == '─') {
+                continue;
+            }
+            let has_highlight = line.spans.iter().any(|span| span.style.bg == Some(app.palette.user_bg));
+            let has_code = line.spans.iter().any(|span| span.style.bg == Some(app.palette.code_bg));
+            assert!(has_highlight || has_code, "person markdown rows keep the block highlight: {text:?}");
+        }
+        let code_span = lines
+            .iter()
+            .flat_map(|(line, _, _)| line.spans.iter())
+            .find(|span| span.content.contains("let n = 42;"))
+            .ok_or("code span")?;
+        assert_eq!(code_span.style.bg, Some(app.palette.code_bg));
         Ok(())
     }
 

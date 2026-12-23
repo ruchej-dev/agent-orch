@@ -589,8 +589,9 @@ transcript and the permissions inbox name who answered the request (owner or chi
 permissions inbox grows with the number of open requests up to a cap of eight content rows and
 shows a +N more row when requests overflow.  Prompts and steering messages are logged in the stream transcript and survive a
 restart: the person's messages are rendered as a highlighted block framed by rules above and below
-with bright bold text and no redundant sender prefix, the chief's own messages get a
-green-framed highlighted block, while chief or supervisor prompts carry that sender's name.  Thinking-level changes reported by
+with bright bold text, no redundant sender prefix and the same Markdown subset as agent replies,
+the chief's own messages get a green-framed highlighted Markdown block, while chief or supervisor
+prompts carry that sender's name.  Thinking-level changes reported by
 the backend or made from the console are logged as
 .IR "\-\- thinking level: <level> \-\-" .
 An error from

@@ -476,9 +476,10 @@ bright color — `agent:` green (the chief's own messages use the 🤖 icon inst
 `🔧 <name>:` cyan, `🔧 <name> ok:` gold, `🔧 <name> error:` red, `permission <id>:` orange, `failed:`
 red, `exited` magenta, `started:` dim — with the rest of the line in light text. The person's own
 prompts stand out as a highlighted block framed by a cyan rule above and below, with a distinct
-background and bright bold text across every wrapped row, and the chief's messages use the same
-treatment with green rules and their own background; the permission inbox and model picker are
-color-coded too. Whenever a permission request is open in normal mode a centered `Permission Required` popup
+background and bright bold text across every wrapped row, and they render the same Markdown
+subset (headings, lists, inline code, code blocks, tables) inside that block; the chief's messages
+use the same treatment with green rules and their own background and Markdown rendering; the
+permission inbox and model picker are color-coded too. Whenever a permission request is open in normal mode a centered `Permission Required` popup
 appears over the console regardless of which pane has focus, and the request also stays visible
 as `! N perm` badges in the header, yellow banner and stream cards. The popup shows the stream and
 request id in its title and splits into two parts: a scrollable text pane with the wrapped

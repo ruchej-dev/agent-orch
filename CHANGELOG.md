@@ -13,6 +13,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Changed
 
+- The person's own messages render the Markdown subset inside the framed highlighted block, with
+  code blocks and tables fitted to the pane width (B37).
+
 - The person's highlighted transcript block no longer repeats a `you:` prefix on its lines; the
   framing and background already identify the owner's message (B36).
 
