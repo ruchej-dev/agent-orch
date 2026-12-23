@@ -13,6 +13,11 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Changed
 
+- The console prompt accepts `/group [name]` to assign the selected stream to a collapsible group
+  or clear its group; the supervisor validates the name, saves the stream row in `orch.json`,
+  updates the live stream and snapshot without relaunching it, and the help overlay documents it
+  (B33).
+
 - The person's own transcript prompts stand out as a framed, highlighted block with rules above and
   below, a distinct background and bright bold text across wrapped rows (B32).
 

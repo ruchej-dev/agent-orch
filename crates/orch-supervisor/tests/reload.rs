@@ -631,6 +631,52 @@ fn reload_updates_stream_group_live_and_persists_it_in_the_snapshot() -> TestRes
 }
 
 #[test]
+fn set_group_saves_the_config_updates_the_live_stream_and_persists_the_snapshot() -> TestResult {
+    let temp = TempRoot::new("set-group")?;
+    let config_path = temp.path().join("orch.json");
+    let dev_dir = temp.path().join("dev");
+    let chief_dir = temp.path().join("chief");
+    for dir in [&dev_dir, &chief_dir] {
+        std::fs::create_dir_all(dir)?;
+    }
+    let initial = format!(
+        r#"{{ "streams": [
+        {{ "key": "dev", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m1" }} }},
+        {{ "key": "chief", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m3" }} }}
+    ], "chief": {{ "stream": "chief", "permission_policy": "ask", "instructions": "initial" }} }}"#,
+        dev_dir.display(),
+        chief_dir.display()
+    );
+    let (supervisor, control) = start_supervisor(&temp, &config_path, &initial, Duration::from_secs(1))?;
+    let dev = key("dev")?;
+    wait_for(|| supervisor.stream(&dev).is_ok(), "dev restored")?;
+    let launches_before = control.launches(&dev).len();
+
+    let view = supervisor.set_group(&dev, Some(" core ".to_owned()))?;
+    assert_eq!(view.group.as_deref(), Some("core"), "the reply carries the trimmed group");
+    assert_eq!(supervisor.stream(&dev)?.group.as_deref(), Some("core"));
+    assert_eq!(control.launches(&dev).len(), launches_before, "assigning a group never relaunches the stream");
+    let saved = WorkspaceConfig::parse(&std::fs::read_to_string(&config_path)?)?;
+    let row = saved.streams.iter().find(|spec| spec.key == dev).ok_or("dev row saved")?;
+    assert_eq!(row.group.as_deref(), Some("core"), "the config row keeps the group");
+    let snapshot = std::fs::read_to_string(temp.path().join(".orch/streams/dev.json"))?;
+    assert!(snapshot.contains("\"group\":\"core\""), "the snapshot keeps the group: {snapshot}");
+
+    let view = supervisor.set_group(&dev, None)?;
+    assert_eq!(view.group, None, "clearing removes the group");
+    let saved = WorkspaceConfig::parse(&std::fs::read_to_string(&config_path)?)?;
+    let row = saved.streams.iter().find(|spec| spec.key == dev).ok_or("dev row saved")?;
+    assert_eq!(row.group, None, "the cleared group is removed from the file");
+
+    let empty = supervisor.set_group(&dev, Some("   ".to_owned())).err().map(|error| error.0).unwrap_or_default();
+    assert!(empty.contains("group name") && empty.contains("empty"), "empty group refusal is readable: {empty}");
+    let missing = key("missing")?;
+    let unknown = supervisor.set_group(&missing, Some("x".to_owned())).err().map(|error| error.0).unwrap_or_default();
+    assert!(unknown.contains("missing"), "unknown stream refusal names the key: {unknown}");
+    Ok(())
+}
+
+#[test]
 fn reload_refuses_a_missing_workdir_row_with_a_sentence_and_keeps_the_old_config() -> TestResult {
     let temp = TempRoot::new("missing-workdir")?;
     let config_path = temp.path().join("orch.json");

@@ -630,7 +630,12 @@ ungrouped streams stay plain rows and the chief row stays pinned at the bottom o
 while the other rows scroll to keep the selection in view.  Enter on a group header collapses or
 expands its member rows; collapsing hides them and keeps the header highlighted while the
 transcript stays on the last selected stream, and [ / ] attention jumps expand a collapsed target
-group before selecting its member.
+group before selecting its member.  In the prompt input,
+.B /group
+.I name
+assigns the selected stream to that group and saves the row in
+.IR orch.json
+and the live stream without relaunching it; with no name it clears the stream's group.
 .TP
 .B /
 In normal mode, open transcript search outside the prompt input.  Type the query and press
@@ -681,7 +686,8 @@ stream's draft.
 In the prompt input, a leading / opens a filtered command menu: Tab completes the selected
 command with a space, Up/Down choose, Enter runs it and Esc closes the menu before leaving the
 input.  Built-in commands are /model [provider/model], /thinking [level] (open the level picker
-or set the selected stream's level), /new, /abort, /wake, /sleep, /select, /zoom, /refresh,
+or set the selected stream's level), /group [name] (assign the selected stream to a collapsible
+group, or clear its group with no name), /new, /abort, /wake, /sleep, /select, /zoom, /refresh,
 /reasoning (opens the live reasoning overlay), /access (opens the chief access overlay), /help
 (opens the keyboard help overlay) and /quit; unknown /text is sent to the agent as a prompt.  The
 .B /access

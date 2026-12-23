@@ -119,7 +119,10 @@ What you get: one board/TUI, one chief, one permission inbox and one journal for
 should be absolute (a relative `workdir` in a hand-written config resolves against the `serve`
 working directory, not the config directory). Give keys a project prefix (`proj-a-dev`), set
 `label` in `orch.json` to a readable name, and optionally set a non-empty `group` such as
-`"proj-a"` on each row to collect streams into collapsible named groups in the console.
+`"proj-a"` on each row to collect streams into collapsible named groups in the console. You can
+also assign the selected stream from the console with `/group <name>` (or `/group` to clear it):
+the supervisor validates the name, saves the row in `orch.json`, updates the live stream and
+snapshot without relaunching it, and the group header appears immediately.
 
 The alternative is **one supervisor per project** (each project has its own `.orch/orch.sock`,
 chief and journal): stronger isolation, but a TUI or chief sees only one supervisor at a time.
@@ -362,6 +365,7 @@ full body.
   command with a space, `Up`/`Down` choose, `Enter` runs it, `Esc` closes the menu before leaving
   the input (the draft stays for that stream). Built-in commands: `/model [provider/model]` (open the picker or switch the selected
   stream), `/thinking [level]` (open the level picker or set the selected stream's level),
+  `/group [name]` (assign the selected stream to a collapsible group, or clear it with no name),
   `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/zoom`, `/refresh`, `/reasoning` (opens the live
   reasoning overlay), `/access` (shows/edits the chief's effective access policy and permission
   rules), `/help` (opens the keyboard help overlay), `/quit`; unknown `/text` is sent to the agent
@@ -436,8 +440,9 @@ by the backend or made from the console are logged in the transcript as
 `— thinking level: <level> —`.
 
 Stream groups on the left render navigable named headers in first-seen order with member counts
-and aggregated attention/unread badges; `Enter` on a header folds or unfolds its rows, and
-ungrouped streams and the pinned chief remain distinct. Ordinary stream cards show key, label, status, a
+and aggregated attention/unread badges; `/group <name>` assigns the selected stream to a group and
+`/group` clears it (saved in `orch.json` and applied live), `Enter` on a header folds or unfolds its
+rows, and ungrouped streams and the pinned chief remain distinct. Ordinary stream cards show key, label, status, a
 compact `thinking: <last line>` indicator while
 working when the backend streams reasoning, thinking level (when the backend reports one),
 unread and attention badges and last activity without repeating the provider/model: a stream waiting

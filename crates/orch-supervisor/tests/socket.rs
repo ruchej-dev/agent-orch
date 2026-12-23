@@ -606,3 +606,43 @@ fn shutdown_host_over_the_socket_requires_confirmation_journals_actor_and_runs_t
     assert_eq!(record.get("actor").and_then(Json::as_str), Some("chief-agent"));
     Ok(())
 }
+
+#[test]
+fn set_group_over_the_socket_returns_the_view_and_saves_the_config() -> TestResult {
+    let temp = TempSocket::new("set-group")?;
+    let dev_dir = temp.dir.join("dev");
+    std::fs::create_dir_all(&dev_dir)?;
+    let config_path = temp.dir.join("orch.json");
+    let text = format!(
+        r#"{{ "streams": [{{ "key": "dev", "workdir": "{}", "backend": "fake", "model": {{ "provider": "p", "model": "m1" }} }}] }}"#,
+        dev_dir.display()
+    );
+    std::fs::write(&config_path, &text)?;
+    let workspace = WorkspaceConfig::parse(&text)?;
+    let supervisor = Arc::new(Supervisor::with_config(SupervisorConfig {
+        config_path: Some(config_path.clone()),
+        state_dir: Some(temp.dir.join(".orch")),
+        ..SupervisorConfig::default()
+    })?);
+    let (backend, _control) = FakeBackend::new();
+    supervisor.register_backend("fake", Box::new(backend))?;
+    for spec in workspace.streams {
+        supervisor.add_stream(spec)?;
+    }
+    let server = SocketServer::start(temp.path(), Arc::clone(&supervisor))?;
+    let mut client = SocketClient::connect(server.path())?;
+    let dev = key("dev")?;
+    let view = client.set_group(&dev, Some("icons")).map_err(|error| std::io::Error::other(error.0))?;
+    assert_eq!(view.group.as_deref(), Some("icons"));
+    let saved = std::fs::read_to_string(&config_path)?;
+    assert!(saved.contains("\"group\":\"icons\""), "the socket command saves the group: {saved}");
+
+    let cleared = client.set_group(&dev, None).map_err(|error| std::io::Error::other(error.0))?;
+    assert_eq!(cleared.group, None);
+    let saved = std::fs::read_to_string(&config_path)?;
+    assert!(!saved.contains("\"group\""), "clearing removes the field from the file: {saved}");
+
+    let error = client.set_group(&dev, Some("  ")).err().map(|error| error.0).unwrap_or_default();
+    assert!(error.contains("group name"), "an empty group name is refused over the socket: {error}");
+    Ok(())
+}

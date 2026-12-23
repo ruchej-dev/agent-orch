@@ -10,10 +10,12 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
+use orch_core::StreamKey;
 use orch_core::json::Json;
 use orch_core::jsonl::JsonlReader;
 
-use crate::protocol::{chief_access_from_json, chief_access_update_to_json};
+use crate::protocol::{chief_access_from_json, chief_access_update_to_json, stream_view_from_json};
+use crate::runtime::StreamView;
 use crate::supervisor::{ChiefAccess, ChiefAccessUpdate};
 
 /// The client could not reach or understand the supervisor.
@@ -107,6 +109,16 @@ impl SocketClient {
         }
         let result = self.request(Json::Object(fields))?;
         chief_access_from_json(&result).map_err(|error| ClientError::new(error.0))
+    }
+
+    /// Assigns a stream to a named group or clears its group, returning the updated view.
+    pub fn set_group(&mut self, key: &StreamKey, group: Option<&str>) -> Result<StreamView, ClientError> {
+        let result = self.request(Json::object(vec![
+            ("command", Json::string("set_group")),
+            ("stream", Json::string(key.as_str())),
+            ("group", group.map(Json::string).unwrap_or(Json::Null)),
+        ]))?;
+        stream_view_from_json(&result).map_err(|error| ClientError::new(error.0))
     }
 
     /// Subscribes this connection to pushed supervisor events.

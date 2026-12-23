@@ -285,6 +285,7 @@ enum Command {
     AddStream(StreamSpec),
     Send { key: StreamKey, sent_by: String, action: SendCommand },
     SetModel { key: StreamKey, model: ModelChoice },
+    SetGroup { key: StreamKey, group: Option<String> },
     SetThinkingLevel { key: StreamKey, level: String },
     Answer { key: StreamKey, answered_by: String, answer: PermissionAnswer },
     Restart(StreamKey),
@@ -450,6 +451,15 @@ impl Supervisor {
     pub fn set_model(&self, key: &StreamKey, model: ModelChoice) -> Result<(), SupervisorError> {
         let response = self.request(Command::SetModel { key: key.clone(), model })?;
         expect_unit(response, "set_model")
+    }
+
+    /// Assigns a stream to a named group, or removes it from its group with `None`, saving the
+    /// changed row in the workspace config and updating the live stream without relaunching it.
+    pub fn set_group(&self, key: &StreamKey, group: Option<String>) -> Result<StreamView, SupervisorError> {
+        match self.request(Command::SetGroup { key: key.clone(), group })? {
+            Response::Stream(view) => Ok(*view),
+            other => Err(wrong_reply("set_group", &other)),
+        }
     }
 
     /// Asks a stream's backend to change its thinking level.
@@ -807,6 +817,9 @@ impl LoopState {
                 self.send_to_stream(&key, &sent_by, action).map(Response::Outcome)
             }
             Command::SetModel { key, model } => self.set_stream_model(&key, model).map(|()| Response::Unit),
+            Command::SetGroup { key, group } => {
+                self.set_stream_group(&key, group).map(|view| Response::Stream(Box::new(view)))
+            }
             Command::SetThinkingLevel { key, level } => {
                 self.set_stream_thinking_level(&key, level).map(|()| Response::Unit)
             }
@@ -1996,6 +2009,52 @@ impl LoopState {
             broadcast(&mut self.subscribers, event);
         }
         Ok(outcome)
+    }
+
+    fn set_stream_group(&mut self, key: &StreamKey, group: Option<String>) -> Result<StreamView, SupervisorError> {
+        let group = match group {
+            Some(name) => {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return Err(SupervisorError::new(
+                        "a group name must not be empty; omit `group` to remove the stream from its group",
+                    ));
+                }
+                Some(trimmed.to_owned())
+            }
+            None => None,
+        };
+        if !self.streams.contains_key(key) {
+            return Err(unknown_stream(key));
+        }
+        let Some(path) = self.config_path.clone() else {
+            return Err(SupervisorError::new(
+                "this supervisor has no config file to edit; start `orch serve --config <path>`",
+            ));
+        };
+        let mut workspace = WorkspaceConfig::load(&path).map_err(|error| {
+            SupervisorError::new(format!("cannot read config `{}` before editing: {}", path.display(), error.0))
+        })?;
+        let Some(spec) = workspace.streams.iter_mut().find(|spec| &spec.key == key) else {
+            return Err(SupervisorError::new(format!(
+                "stream `{key}` has no row in `{}` to assign a group; add a stream row to the config",
+                path.display()
+            )));
+        };
+        spec.group = group.clone();
+        let text = workspace.to_json_string();
+        let validated = WorkspaceConfig::parse(&text)
+            .map_err(|error| SupervisorError::new(format!("group update is invalid: {}", error.0)))?;
+        validated
+            .save(&path)
+            .map_err(|error| SupervisorError::new(format!("cannot save group to `{}`: {}", path.display(), error.0)))?;
+        self.config_modified = std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok());
+        if let Some(runtime) = self.streams.get_mut(key) {
+            runtime.spec.group = group;
+        }
+        self.persist_record(key);
+        broadcast(&mut self.subscribers, SupervisorEvent::StreamUpdated { key: key.clone() });
+        self.streams.get(key).map(StreamRuntime::view).ok_or_else(|| unknown_stream(key))
     }
 
     fn set_stream_model(&mut self, key: &StreamKey, model: ModelChoice) -> Result<(), SupervisorError> {

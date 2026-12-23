@@ -403,6 +403,18 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             supervisor.set_model(&key, choice.clone()).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(Json::object(vec![("model", model_to_json(&choice))])))
         }
+        "set_group" => {
+            let key = request_stream(request)?;
+            let group = match request.get("group") {
+                None | Some(Json::Null) => None,
+                Some(Json::String(text)) => Some(text.clone()),
+                Some(other) => {
+                    return Err(format!("`group` must be a string or null, found {}", other.kind()));
+                }
+            };
+            let view = supervisor.set_group(&key, group).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(stream_view_to_json(&view)))
+        }
         "set_thinking_level" => {
             let key = request_stream(request)?;
             let level = request

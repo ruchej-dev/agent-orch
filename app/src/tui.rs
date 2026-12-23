@@ -94,6 +94,11 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
         description: "Choose or set the selected stream's thinking level",
     },
     SlashCommand {
+        name: "group",
+        args: "[name]",
+        description: "Assign the selected stream to a group, or clear its group",
+    },
+    SlashCommand {
         name: "reasoning",
         args: "",
         description: "Open the live model reasoning overlay for the selected stream",
@@ -895,6 +900,7 @@ pub enum RequestTag {
     StopStream(StreamKey),
     NewSession(StreamKey),
     SetModel,
+    SetGroup { key: StreamKey },
     SetThinkingLevel { key: StreamKey, level: String },
     Reload,
     ChiefAccess,
@@ -1645,6 +1651,23 @@ impl TuiApp {
                 self.mode = Mode::Normal;
                 self.last_error = None;
             }
+            RequestTag::SetGroup { key } => match stream_view_from_json(&result) {
+                Ok(view) => {
+                    if let Some(existing) = self.streams.iter_mut().find(|existing| existing.key == key) {
+                        *existing = view.clone();
+                    }
+                    if let Some(group) = &view.group {
+                        self.notice = Some(format!("stream `{key}` is in group `{group}`"));
+                    } else {
+                        self.notice = Some(format!("stream `{key}` is no longer in a group"));
+                    }
+                    self.refresh_needed = true;
+                    self.last_error = None;
+                }
+                Err(error) => {
+                    self.last_error = Some(error.0);
+                }
+            },
             RequestTag::SetThinkingLevel { key, level } => {
                 if let Some(view) = self.streams.iter_mut().find(|view| view.key == key) {
                     view.thinking_level = Some(level.clone());
@@ -2289,6 +2312,24 @@ impl TuiApp {
         Some(Action::Request { tag: RequestTag::SetModel, command: Json::Object(fields) })
     }
 
+    fn slash_group(&mut self, args: &str) -> Option<Action> {
+        let key = match self.selected_key() {
+            Some(key) => key,
+            None => {
+                self.last_error = Some("no stream is selected".to_owned());
+                return None;
+            }
+        };
+        let name = args.trim();
+        let group = if name.is_empty() { Json::Null } else { Json::string(name.to_owned()) };
+        let command = Json::object(vec![
+            ("command", Json::string("set_group")),
+            ("stream", Json::string(key.as_str())),
+            ("group", group),
+        ]);
+        Some(Action::Request { tag: RequestTag::SetGroup { key }, command })
+    }
+
     fn slash_thinking(&mut self, args: &str) -> Option<Action> {
         let key = match self.selected_key() {
             Some(key) => key,
@@ -2469,6 +2510,7 @@ impl TuiApp {
             match command.name {
                 "model" => return self.slash_model(args),
                 "thinking" => return self.slash_thinking(args),
+                "group" => return self.slash_group(args),
                 "reasoning" => {
                     self.reasoning_overlay = true;
                     self.reasoning_scroll = 0;
@@ -5143,6 +5185,7 @@ impl TuiApp {
             heading("Streams pane"),
             entry("j / k, gg / G, count", "select stream rows and group headers; Space toggles chief"),
             entry("Enter (group header)", "collapse or expand a named group's member streams"),
+            entry("/group [name]", "assign the selected stream to a group, or clear its group"),
             entry("[ / ]", "jump to the previous / next stream needing attention"),
             entry("i / Enter", "open the prompt input for the selected stream"),
             entry("m / t", "model picker / thinking-level picker"),
@@ -5187,6 +5230,7 @@ impl TuiApp {
             entry("/model [provider/model]", "open the model picker or switch the stream model"),
             entry("/thinking [level]", "open the thinking-level picker or set the level"),
             entry("/reasoning", "open the live model reasoning overlay like v"),
+            entry("/group [name]", "assign the selected stream to a group, or clear its group"),
             entry("/access", "show/edit chief access: p policy, a add rule, x remove rule, r reset overrides"),
             entry("/zoom", "toggle zoom like o"),
             entry("/new, /abort, /wake, /sleep", "new session, abort turn, start/confirm stop stream"),
@@ -7832,6 +7876,7 @@ mod tests {
         assert!(menu.contains("/model [provider/model]"), "slash menu lists commands: {menu}");
         assert!(menu.contains("Choose a model"), "slash menu shows descriptions: {menu}");
         assert!(menu.contains("Tab complete · Enter run"), "slash menu hints its keys: {menu}");
+        assert!(menu.contains("Assign the selected stream to a group"), "slash menu lists /group: {menu}");
         let _ = press(&mut app, KeyCode::Tab);
         assert_eq!(app.input.text(), "/model ", "Tab completes the selected command with a space");
         assert_eq!(app.mode, Mode::Input);
@@ -8522,6 +8567,56 @@ mod tests {
         );
         let lines = app.transcript_lines(&dev, 12);
         assert!(lines.len() > 4, "wrapped lines count grows with the pane wrap: {}", lines.len());
+        Ok(())
+    }
+
+    #[test]
+    fn group_slash_command_assigns_and_clears_the_selected_stream() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.streams = vec![tui_stream_view("dev")?];
+
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/group icon bench");
+        let action = press(&mut app, KeyCode::Enter).ok_or("/group sends set_group")?;
+        match &action {
+            Action::Request { tag: RequestTag::SetGroup { key }, command } => {
+                assert_eq!(key.as_str(), "dev");
+                assert_eq!(command.get("command").and_then(Json::as_str), Some("set_group"));
+                assert_eq!(command.get("stream").and_then(Json::as_str), Some("dev"));
+                assert_eq!(command.get("group").and_then(Json::as_str), Some("icon bench"));
+            }
+            other => return Err(format!("expected a set_group request, got {other:?}").into()),
+        }
+        let mut updated = app.streams.first().cloned().ok_or("dev view")?;
+        updated.group = Some("icon bench".to_owned());
+        app.apply_response(
+            RequestTag::SetGroup { key: dev.clone() },
+            Ok(orch_supervisor::protocol::stream_view_to_json(&updated)),
+        );
+        assert_eq!(app.streams.first().and_then(|view| view.group.as_deref()), Some("icon bench"));
+        assert!(app.notice.as_deref().is_some_and(|notice| notice.contains("icon bench")), "notice names the group");
+        assert!(app.refresh_needed, "the board refreshes after a group assignment");
+        let framed = snapshot(&app, 120, 24)?;
+        assert!(framed.contains("▾ icon bench (1)"), "the new group header renders immediately: {framed}");
+
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/group");
+        let action = press(&mut app, KeyCode::Enter).ok_or("/group without a name clears the group")?;
+        match &action {
+            Action::Request { tag: RequestTag::SetGroup { key }, command } => {
+                assert_eq!(key.as_str(), "dev");
+                assert_eq!(command.get("group"), Some(&Json::Null));
+            }
+            other => return Err(format!("expected a set_group clear request, got {other:?}").into()),
+        }
+        updated.group = None;
+        app.apply_response(
+            RequestTag::SetGroup { key: dev },
+            Ok(orch_supervisor::protocol::stream_view_to_json(&updated)),
+        );
+        assert_eq!(app.streams.first().and_then(|view| view.group.as_deref()), None);
+        assert!(app.notice.as_deref().is_some_and(|notice| notice.contains("no longer in a group")));
         Ok(())
     }
 
