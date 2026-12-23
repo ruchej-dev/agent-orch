@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=82171ae updated=2026-12-23
+STATE: milestone=M1 phase=A task=X23 state=doing base=82171ae updated=2026-12-23
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -20,7 +20,8 @@ journaled shutdown_host tool for powering off the host when the work is done.
 
 ## Next
 
-Nothing is scheduled: 2 open tasks wait in `## Next`.
+X23 is next: Isolate chief and assistant pi MCP tool configs per workdir and remove the shared
+global orch entry
 
 ## Index
 

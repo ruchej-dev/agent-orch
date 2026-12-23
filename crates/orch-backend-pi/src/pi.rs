@@ -54,13 +54,15 @@ impl PiRpc {
         Self { program: program.into(), catalog: Mutex::new(None), mcp_config_path: None }
     }
 
-    /// Uses `path` as pi's `mcp.json` instead of the user's agent directory; useful for tests.
+    /// Uses `path` as pi's global `mcp.json` instead of the user's agent directory; useful for
+    /// tests that check legacy entry cleanup without touching the real user config.
     pub fn with_mcp_config_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.mcp_config_path = Some(path.into());
         self
     }
 
-    fn mcp_config_path(&self) -> Result<PathBuf, BackendError> {
+    /// The global pi MCP config where older Orch versions wrote the shared `orch` entry.
+    fn legacy_mcp_config_path(&self) -> Result<PathBuf, BackendError> {
         if let Some(path) = &self.mcp_config_path {
             return Ok(path.clone());
         }
@@ -121,7 +123,8 @@ impl AgentBackend for PiRpc {
             command.arg("--session-id").arg(session);
         }
         if let Some(server) = &spec.tool_server {
-            install_tool_server(server, &self.mcp_config_path()?)?;
+            remove_legacy_tool_server(server, &self.legacy_mcp_config_path()?)?;
+            install_tool_server(server, &project_mcp_config_path(&spec.workdir))?;
             install_tool_permissions(server, &spec.workdir, &spec.permissions, spec.permission_profile)?;
             command.arg("--approve");
         } else {
@@ -690,12 +693,7 @@ fn install_tool_permissions(
             BackendError::new(format!("cannot create pi permission directory `{}`: {error}", parent.display()))
         })?;
     }
-    let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, text)
-        .map_err(|error| BackendError::new(format!("cannot write `{}`: {error}", temp.display())))?;
-    std::fs::rename(&temp, &path).map_err(|error| {
-        BackendError::new(format!("cannot replace pi permission config `{}`: {error}", path.display()))
-    })?;
+    write_config_atomic(&path, &text, None, true)?;
     Ok(())
 }
 
@@ -732,6 +730,74 @@ fn set_rule_if_absent(map: &mut Vec<(String, Json)>, pattern: &str, action: &str
 fn take_field(fields: &mut Vec<(String, Json)>, name: &str) -> Option<Json> {
     let index = fields.iter().position(|(key, _)| key == name)?;
     Some(fields.remove(index).1)
+}
+
+/// The project-scoped pi MCP config for one stream's workdir. pi loads it only for a trusted
+/// project (the chief and assistant launch with `--approve`), so one stream's tools never share
+/// or overwrite another stream's config.
+fn project_mcp_config_path(workdir: &Path) -> PathBuf {
+    workdir.join(".pi").join("mcp.json")
+}
+
+/// Removes an old shared `orch` entry from the user's global pi `mcp.json` after the move to
+/// project-scoped configs. Other servers and fields are preserved; a missing file or entry leaves
+/// the file untouched, while malformed JSON is refused without overwriting it.
+fn remove_legacy_tool_server(server: &ToolServer, path: &Path) -> Result<(), BackendError> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(BackendError::new(format!("cannot read pi MCP config `{}`: {error}", path.display())));
+        }
+    };
+    let root = Json::parse(&existing)
+        .map_err(|error| BackendError::new(format!("pi MCP config `{}` is not valid JSON: {error}", path.display())))?;
+    let Json::Object(fields) = root else {
+        return Err(BackendError::new(format!(
+            "pi MCP config `{}` must be a JSON object, found {}",
+            path.display(),
+            root.kind()
+        )));
+    };
+    let mut preserved: Vec<(String, Json)> = Vec::new();
+    let mut had_servers = false;
+    let mut found = false;
+    let mut kept_servers: Vec<(String, Json)> = Vec::new();
+    for (name, value) in fields {
+        if name == "mcpServers" {
+            had_servers = true;
+            match value {
+                Json::Object(items) => {
+                    for (server_name, server_value) in items {
+                        if server_name == server.name {
+                            found = true;
+                        } else {
+                            kept_servers.push((server_name, server_value));
+                        }
+                    }
+                }
+                other => {
+                    return Err(BackendError::new(format!(
+                        "pi MCP config `{}` has a non-object `mcpServers` field: {}",
+                        path.display(),
+                        other.kind()
+                    )));
+                }
+            }
+        } else {
+            preserved.push((name, value));
+        }
+    }
+    if !found {
+        return Ok(());
+    }
+    if had_servers {
+        preserved.push(("mcpServers".to_owned(), Json::Object(kept_servers)));
+    }
+    let mut text = Json::Object(preserved).to_json_string();
+    text.push('\n');
+    let existing_permissions = std::fs::metadata(path).ok().map(|metadata| metadata.permissions());
+    write_config_atomic(path, &text, existing_permissions, false)
 }
 
 /// Adds or replaces one stdio server in pi's `mcp.json`, preserving every other server and field.
@@ -784,6 +850,18 @@ fn install_tool_server(server: &ToolServer, path: &Path) -> Result<(), BackendEr
     preserved.push(("mcpServers".to_owned(), Json::Object(servers)));
     let mut text = Json::Object(preserved).to_json_string();
     text.push('\n');
+    write_config_atomic(path, &text, None, true)
+}
+
+/// Writes a config file atomically, preserving `permissions` when given and making new private
+/// configs owner-only on Unix (`private`), so another agent on the same machine cannot read or
+/// replace a stream's tool configuration by default.
+fn write_config_atomic(
+    path: &Path,
+    text: &str,
+    permissions: Option<std::fs::Permissions>,
+    private: bool,
+) -> Result<(), BackendError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -794,6 +872,18 @@ fn install_tool_server(server: &ToolServer, path: &Path) -> Result<(), BackendEr
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, text)
         .map_err(|error| BackendError::new(format!("cannot write `{}`: {error}", temp.display())))?;
+    if let Some(permissions) = permissions {
+        std::fs::set_permissions(&temp, permissions)
+            .map_err(|error| BackendError::new(format!("cannot set permissions on `{}`: {error}", temp.display())))?;
+    } else if private {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600)).map_err(|error| {
+                BackendError::new(format!("cannot set permissions on `{}`: {error}", temp.display()))
+            })?;
+        }
+    }
     std::fs::rename(&temp, path)
         .map_err(|error| BackendError::new(format!("cannot replace pi MCP config `{}`: {error}", path.display())))
 }
@@ -2067,8 +2157,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
         let args_file = dir.join("args.txt");
-        let mcp_path = dir.join("mcp.json");
-        assert!(std::fs::write(&mcp_path, r#"{"mcpServers":{"z3l":{"command":"python3","args":["x"]}}}"#).is_ok());
+        let legacy_mcp_path = dir.join("global-mcp.json");
+        assert!(
+            std::fs::write(
+                &legacy_mcp_path,
+                r#"{"mcpServers":{"z3l":{"command":"python3","args":["x"]},"orch":{"command":"/old/orch","args":["mcp","--assistant"]}}}"#,
+            )
+            .is_ok()
+        );
         let script = dir.join("fake-pi");
         let body = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nIFS= read -r _ || exit 1\nprintf '%s\\n' '{{\"id\":\"orch-1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{{\"sessionId\":\"sess-chief\"}}}}'\n",
@@ -2079,7 +2175,7 @@ mod tests {
             permissions.set_mode(0o755);
             let _ = std::fs::set_permissions(&script, permissions);
         }
-        let backend = PiRpc::with_program(script.to_string_lossy().into_owned()).with_mcp_config_path(&mcp_path);
+        let backend = PiRpc::with_program(script.to_string_lossy().into_owned()).with_mcp_config_path(&legacy_mcp_path);
         let server = ToolServer {
             name: "orch".to_owned(),
             command: PathBuf::from("/usr/local/bin/orch"),
@@ -2101,9 +2197,14 @@ mod tests {
         assert!(args.lines().any(|arg| arg == "--append-system-prompt"), "chief instructions are passed: {args}");
         assert!(args.lines().any(|arg| arg == "You are the chief."), "the instruction text is passed: {args}");
         assert!(args.lines().any(|arg| arg == "--approve"), "chief trusts its own project permissions: {args}");
-        let text = std::fs::read_to_string(&mcp_path).expect("mcp config was written");
-        let parsed = Json::parse(&text).expect("mcp config is JSON");
-        assert!(parsed.get("mcpServers").and_then(|value| value.get("z3l")).is_some(), "other server kept");
+        let legacy_text = std::fs::read_to_string(&legacy_mcp_path).expect("global mcp config is readable");
+        let legacy = Json::parse(&legacy_text).expect("global mcp config is JSON");
+        let legacy_servers = legacy.get("mcpServers").and_then(Json::as_object).expect("servers object");
+        assert!(legacy_servers.iter().any(|(name, _)| name == "z3l"), "other global servers survive");
+        assert!(!legacy_servers.iter().any(|(name, _)| name == "orch"), "legacy shared orch entry is removed");
+        let project_mcp_path = dir.join(".pi/mcp.json");
+        let text = std::fs::read_to_string(&project_mcp_path).expect("project mcp config was written");
+        let parsed = Json::parse(&text).expect("project mcp config is JSON");
         let orch = parsed.get("mcpServers").and_then(|value| value.get("orch")).expect("orch entry is installed");
         assert_eq!(orch.get("command").and_then(Json::as_str), Some("/usr/local/bin/orch"));
         let permissions_path = dir.join(".pi/extensions/pi-permission-system/config.json");
@@ -2119,6 +2220,136 @@ mod tests {
             "the orch MCP server is allowed in the chief workdir"
         );
         drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chief_and_assistant_tool_servers_stay_isolated_in_their_own_workdirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let _script_guard = SCRIPT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("orch-pi-roles-{}-{unique}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let chief_dir = root.join("chief");
+        let assistant_dir = root.join("assistant");
+        let _ = std::fs::create_dir_all(&chief_dir);
+        let _ = std::fs::create_dir_all(&assistant_dir);
+        let global_mcp_path = root.join("global-mcp.json");
+        assert!(std::fs::write(&global_mcp_path, r#"{"mcpServers":{"other":{"command":"x"}}}"#).is_ok());
+        let script = root.join("fake-pi");
+        let body = "#!/bin/sh\nIFS= read -r _ || exit 1\nprintf '%s\\n' '{\"id\":\"orch-1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{\"sessionId\":\"sess-role\"}}'\n";
+        assert!(std::fs::write(&script, body).is_ok());
+        if let Ok(mut permissions) = std::fs::metadata(&script).map(|meta| meta.permissions()) {
+            permissions.set_mode(0o755);
+            let _ = std::fs::set_permissions(&script, permissions);
+        }
+        let backend = PiRpc::with_program(script.to_string_lossy().into_owned()).with_mcp_config_path(&global_mcp_path);
+        let chief_server = ToolServer {
+            name: "orch".to_owned(),
+            command: PathBuf::from("/usr/local/bin/orch"),
+            args: vec!["mcp".to_owned(), "--socket".to_owned(), "/tmp/chief.sock".to_owned()],
+        };
+        let assistant_server = ToolServer {
+            name: "orch".to_owned(),
+            command: PathBuf::from("/usr/local/bin/orch"),
+            args: vec![
+                "mcp".to_owned(),
+                "--assistant".to_owned(),
+                "--chief".to_owned(),
+                "chief".to_owned(),
+                "--socket".to_owned(),
+                "/tmp/assistant.sock".to_owned(),
+            ],
+        };
+        let chief_spec = LaunchSpec {
+            key: StreamKey::new("chief").expect("valid key"),
+            workdir: chief_dir.clone(),
+            model: ModelChoice { provider: None, model: "m".to_owned() },
+            resume: None,
+            tool_server: Some(chief_server),
+            instructions: None,
+            permissions: PermissionRules::default(),
+            permission_profile: PermissionProfile::Chief,
+        };
+        let chief_session = backend.launch(chief_spec, Arc::new(NoopSink)).expect("chief launches");
+        let chief_path = chief_dir.join(".pi/mcp.json");
+        let chief_before = std::fs::read_to_string(&chief_path).expect("chief project mcp exists");
+        let assistant_spec = LaunchSpec {
+            key: StreamKey::new("assistant").expect("valid key"),
+            workdir: assistant_dir.clone(),
+            model: ModelChoice { provider: None, model: "m".to_owned() },
+            resume: None,
+            tool_server: Some(assistant_server),
+            instructions: None,
+            permissions: PermissionRules::default(),
+            permission_profile: PermissionProfile::Assistant,
+        };
+        let assistant_session = backend.launch(assistant_spec, Arc::new(NoopSink)).expect("assistant launches");
+        let chief_after = std::fs::read_to_string(&chief_path).expect("chief project mcp still readable");
+        assert_eq!(chief_before, chief_after, "launching the assistant leaves the chief config untouched");
+        let chief_json = Json::parse(&chief_after).expect("chief mcp is JSON");
+        let chief_args = chief_json
+            .get("mcpServers")
+            .and_then(|value| value.get("orch"))
+            .and_then(|value| value.get("args"))
+            .and_then(Json::as_array)
+            .expect("chief orch args");
+        assert!(chief_args.iter().any(|arg| arg.as_str() == Some("/tmp/chief.sock")), "chief keeps its socket");
+        assert!(
+            !chief_args.iter().any(|arg| arg.as_str() == Some("--assistant")),
+            "chief never gets the assistant server"
+        );
+        let assistant_text = std::fs::read_to_string(assistant_dir.join(".pi/mcp.json")).expect("assistant mcp exists");
+        let assistant_json = Json::parse(&assistant_text).expect("assistant mcp is JSON");
+        let assistant_args = assistant_json
+            .get("mcpServers")
+            .and_then(|value| value.get("orch"))
+            .and_then(|value| value.get("args"))
+            .and_then(Json::as_array)
+            .expect("assistant orch args");
+        assert!(
+            assistant_args.iter().any(|arg| arg.as_str() == Some("--assistant")),
+            "assistant gets only its restricted server: {assistant_text}"
+        );
+        drop(assistant_session);
+        drop(chief_session);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_global_mcp_cleanup_preserves_other_fields_and_never_touches_invalid_json() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("orch-pi-legacy-mcp-{}-{unique}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let server = ToolServer {
+            name: "orch".to_owned(),
+            command: PathBuf::from("/usr/local/bin/orch"),
+            args: vec!["mcp".to_owned()],
+        };
+        let path = dir.join("mcp.json");
+        let original = r#"{"theme":"dark","mcpServers":{"z3l":{"command":"python3"},"orch":{"command":"/old/orch"}}}"#;
+        assert!(std::fs::write(&path, original).is_ok());
+        remove_legacy_tool_server(&server, &path).expect("legacy entry removed");
+        let parsed = Json::parse(&std::fs::read_to_string(&path).expect("cleaned mcp readable")).expect("cleaned JSON");
+        assert_eq!(parsed.get("theme").and_then(Json::as_str), Some("dark"), "root fields survive cleanup");
+        let servers = parsed.get("mcpServers").and_then(Json::as_object).expect("servers survive");
+        assert!(servers.iter().any(|(name, _)| name == "z3l"), "other servers survive cleanup");
+        assert!(!servers.iter().any(|(name, _)| name == "orch"), "legacy orch entry is gone");
+        let before = std::fs::read_to_string(&path).expect("cleaned file readable");
+        remove_legacy_tool_server(&server, &path).expect("second cleanup is a no-op");
+        assert_eq!(before, std::fs::read_to_string(&path).expect("no-op file readable"), "no-op keeps the file");
+        let broken = dir.join("broken.json");
+        assert!(std::fs::write(&broken, "not json").is_ok());
+        let error = remove_legacy_tool_server(&server, &broken).err().map(|error| error.0).unwrap_or_default();
+        assert!(error.contains("not valid JSON"), "malformed config is refused: {error}");
+        assert_eq!(std::fs::read_to_string(&broken).unwrap_or_default(), "not json", "malformed config is untouched");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

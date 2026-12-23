@@ -5,6 +5,14 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ## Unreleased
 
+### Fixed
+
+- Chief and assistant `pi` MCP tool configs are isolated in their own workdir `.pi/mcp.json`
+  files instead of sharing the global `~/.pi/agent/mcp.json`, so launching or resetting the
+  assistant no longer replaces the chief's tools with the restricted `send_to_chief` server and
+  makes it fall back to shell commands; any legacy global `orch` entry is removed while preserving
+  other servers (X23).
+
 ### Added
 
 - `orch tui` select/copy mode (`s` or `/select`) is now an explicit modal vim-like log cursor over

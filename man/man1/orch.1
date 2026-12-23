@@ -105,10 +105,16 @@ backend and model and a gitignored
 .I .orch/chief
 workdir.  When the pi backend launches the chief stream it adds or replaces the
 .I orch
-entry in pi's
+entry in that workdir's project pi config
+.IR <workdir>/.pi/mcp.json ,
+and removes any legacy shared
+.I orch
+entry from
 .I ~/.pi/agent/mcp.json
-and ordinary pi streams exclude
+while preserving other servers; ordinary pi streams exclude
 .IR mcp__orch__* .
+Each stream's project MCP config is isolated in its own workdir, so launching the assistant cannot
+overwrite the chief's tools.
 An assistant stream is likewise added in memory when missing (workdir
 .I .orch/assistant
 with scratch
@@ -436,7 +442,9 @@ and
 .I git reset \-\-hard
 denied) plus the
 .I orch
-MCP server, and launches the chief with
+MCP server in the chief workdir's project
+.IR mcp.json ,
+and launches the chief with
 .IR \-\-approve .
 Configured
 .I permission.allow

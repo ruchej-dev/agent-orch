@@ -173,9 +173,10 @@ The socket defaults to `<config dir>/.orch/orch.sock`. CLI and TUI clients look 
 
 If an older `orch.json` has no chief stream, `orch serve` adds a default `chief` stream in memory
 (`.orch/chief`, using the first stream's backend/model) without editing the file. When the `pi`
-backend launches the chief stream it adds/updates the `orch` entry in pi's
-`~/.pi/agent/mcp.json` automatically (preserving other servers) and excludes the
-`mcp__orch__*` tools from ordinary streams.
+backend launches the chief stream it adds/updates the `orch` entry in that workdir's own project
+pi config (`<workdir>/.pi/mcp.json`, preserving other servers there) and removes any legacy shared
+`orch` entry from `~/.pi/agent/mcp.json` without touching other servers; ordinary streams exclude
+the `mcp__orch__*` tools and never receive the chief's server.
 
 The assistant stream is added automatically when missing (`.orch/assistant`, using the first
 stream's backend/model) unless the config names an existing `assistant` stream; it starts
@@ -529,14 +530,17 @@ live and journaled under the actor; refused while the chief is busy). `instructi
 project-specific text added to the chief's system prompt;
 the generic role/tool description is injected automatically through the backend's
 `--append-system-prompt`. On a `pi` backend the supervisor writes/updates the `orch` entry in
-`~/.pi/agent/mcp.json` when launching the chief stream, preserving other servers; ordinary streams
-get `--exclude-tools mcp__orch__*`. It also writes/updates the chief workdir's pi permission config
-(`<workdir>/.pi/extensions/pi-permission-system/config.json`) and launches the chief with
-`--approve`: the chief gets broad built-in permissions for every project (path/write/edit/bash and
-external directories allowed) while critical paths and commands stay denied (`~/.ssh`, `.env`,
-keys, credentials, `sudo`, `rm -rf /` or `~`, `git push --force`, `git reset --hard`), and the
-`orch` MCP server is allowed. Other permission rules and fields are preserved, and ordinary
-streams are untouched.
+the chief workdir's own project MCP config (`<workdir>/.pi/mcp.json`), preserving other servers
+there, and removes any legacy shared `orch` entry from `~/.pi/agent/mcp.json` while preserving the
+rest of that file; ordinary streams get `--exclude-tools mcp__orch__*` and never see the chief's
+entry. Project MCP configs are owner-only and private to their workdir, so launching the
+assistant cannot overwrite the chief's tools. The backend also writes/updates the chief workdir's
+pi permission config (`<workdir>/.pi/extensions/pi-permission-system/config.json`) and launches
+the chief with `--approve`: the chief gets broad built-in permissions for every project
+(path/write/edit/bash and external directories allowed) while critical paths and commands stay
+denied (`~/.ssh`, `.env`, keys, credentials, `sudo`, `rm -rf /` or `~`, `git push --force`,
+`git reset --hard`), and the `orch` MCP server is allowed. Other permission rules and fields are
+preserved, and ordinary streams are untouched.
 
 Project overrides can extend those defaults under `chief.permission` (deny wins on a collision):
 
@@ -564,7 +568,8 @@ Its role prompt tells it to read the project without modifying it, create and ru
 only under `<workdir>/tmp`, and know nothing about other streams. On a pi backend the assistant
 workdir's permission config allows reading the project and running examples, denies `write` and
 `edit` outside the assistant workdir, and keeps the critical secret and destructive-command
-denies. It is launched with a restricted MCP server exposing only one tool:
+denies. Its restricted MCP server is written only into the assistant workdir's own
+`<workdir>/.pi/mcp.json` (never the chief's config) and exposes only one tool:
 
 ```sh
 orch mcp --assistant --chief chief --socket .orch/orch.sock --actor assistant
