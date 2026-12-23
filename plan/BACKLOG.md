@@ -20,23 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B40** Stop the supervisor from the console with a confirmed command
-  Why: The Supervisor panel can reload and restart the supervisor, but there is no way to stop
-   it from the console; closing the console leaves the detached supervisor and its agents
-   running unless the owner sends a raw socket shutdown or kills the process.
-  Shape: Add an explicit confirmed stop-supervisor action: a StopSupervisor TUI action and a
-   stop_supervisor helper sharing the socket shutdown and wait with restart_supervisor, the
-   Supervisor panel key S and a /stop-supervisor slash command opening a confirmation popup
-   that warns active streams are interrupted and no supervisor stays in the background; on
-   confirm close the panel, clear owned PID, show a stopped state and keep quit available,
-   while R/restart still starts a fresh detached supervisor when none runs; cover keys, popup,
-   cancellation, slash command, real socket shutdown and docs/CHANGELOG with tests.
-  Done: From the Supervisor panel or /stop-supervisor the owner confirms stopping the
-   supervisor, the socket is released and no background supervisor remains; Esc leaves it
-   running; the console reports the stopped state instead of reconnecting blindly and can start
-   a fresh supervisor with restart; tests, README, man page and CHANGELOG cover it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 
 ## Next
@@ -71,6 +54,23 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor,crates/orch-core,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B40** Stop the supervisor from the console with a confirmed command
+  Why: The Supervisor panel can reload and restart the supervisor, but there is no way to stop
+   it from the console; closing the console leaves the detached supervisor and its agents
+   running unless the owner sends a raw socket shutdown or kills the process.
+  Shape: Add an explicit confirmed stop-supervisor action: a StopSupervisor TUI action and a
+   stop_supervisor helper sharing the socket shutdown and wait with restart_supervisor, the
+   Supervisor panel key S and a /stop-supervisor slash command opening a confirmation popup
+   that warns active streams are interrupted and no supervisor stays in the background; on
+   confirm close the panel, clear owned PID, show a stopped state and keep quit available,
+   while R/restart still starts a fresh detached supervisor when none runs; cover keys, popup,
+   cancellation, slash command, real socket shutdown and docs/CHANGELOG with tests.
+  Done: From the Supervisor panel or /stop-supervisor the owner confirms stopping the
+   supervisor, the socket is released and no background supervisor remains; Esc leaves it
+   running; the console reports the stopped state instead of reconnecting blindly and can start
+   a fresh supervisor with restart; tests, README, man page and CHANGELOG cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `8b28168`
+
 - `[x]` **D8** Show the chief's ordered task list in a collapsible TUI sidebar and chief MCP tools
   Why: The chief tracks a queue of work in its own memory, so the owner cannot see the order,
    status and per-stream grouping of tasks without asking it.
