@@ -19,6 +19,16 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
+- `[~]` **B32** Make the person's transcript messages stand out
+  Why: The person's own prompts are hard to spot in the transcript because only the cyan you:
+   prefix differs from agent and tool lines.
+  Shape: Render each person's prompt as a highlighted block with a framed top and bottom rule
+   and a distinct background plus bright bold text, keep the you: prefix, and cover the styling
+   and wrapping with TUI tests.
+  Done: The person's transcript prompts stand out with visible framing and highlight in both
+   the truecolor and system palettes, wrapping keeps the block readable, and
+   tests/docs/CHANGELOG cover the behaviour.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Bugs
 

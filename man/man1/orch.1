@@ -589,7 +589,8 @@ permissions inbox grows with the number of open requests up to a cap of eight co
 shows a +N more row when requests overflow.  Prompts and steering messages are logged in the stream transcript and survive a
 restart: the person's lines are labeled
 .I you:
-while chief or supervisor prompts carry that sender's name.  Thinking-level changes reported by
+rendered as a highlighted block framed by rules above and below with bright bold text, while
+chief or supervisor prompts carry that sender's name.  Thinking-level changes reported by
 the backend or made from the console are logged as
 .IR "\-\- thinking level: <level> \-\-" .
 An error from
@@ -761,7 +762,8 @@ log selects text and the terminal's copy shortcut works; press
 .B s
 again to restore mouse capture for image clicks.
 Long transcript lines (agent messages, tool results and command output) wrap to the pane width
-instead of being clipped, and scrolling moves by wrapped rows.
+instead of being clipped, and scrolling moves by wrapped rows; the person's own prompts stay a
+framed, highlighted block across every wrapped row.
 .TP
 .I mouse click on an image path
 The transcript shows an

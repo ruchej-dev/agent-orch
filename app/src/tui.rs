@@ -66,6 +66,7 @@ const COLOR_FOCUS_BORDER: Color = Color::Rgb(255, 210, 65);
 const COLOR_UNFOCUSED_BORDER: Color = Color::Rgb(80, 92, 84);
 const COLOR_IMAGE: Color = Color::Rgb(255, 150, 230);
 const COLOR_STARTED: Color = Color::Rgb(120, 170, 225);
+const COLOR_USER_BG: Color = Color::Rgb(28, 58, 78);
 
 const INPUT_CHAR_LIMIT: usize = 32_000;
 const INPUT_MAX_ROWS: usize = 8;
@@ -117,6 +118,7 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
 #[derive(Clone, Debug)]
 struct Palette {
     text: Color,
+    user_bg: Color,
     dim: Color,
     muted: Color,
     green: Color,
@@ -148,6 +150,7 @@ impl Palette {
     fn truecolor() -> Self {
         Self {
             text: COLOR_TEXT,
+            user_bg: COLOR_USER_BG,
             dim: COLOR_DIM,
             muted: COLOR_MUTED,
             green: COLOR_GREEN,
@@ -179,6 +182,7 @@ impl Palette {
     fn system() -> Self {
         Self {
             text: Color::White,
+            user_bg: Color::DarkGray,
             dim: Color::Gray,
             muted: Color::DarkGray,
             green: Color::Green,
@@ -271,8 +275,25 @@ impl Palette {
                 text.lines().map(|part| prefixed(prefix.clone(), self.agent, part.to_owned(), self.text)).collect()
             }
             AgentEvent::Prompt { sent_by, text } => {
-                let prefix = if sent_by == "person" { "you: ".to_owned() } else { format!("{sent_by}: ") };
-                text.lines().map(|part| prefixed(prefix.clone(), self.cyan, part.to_owned(), self.text)).collect()
+                if sent_by == "person" {
+                    text.lines()
+                        .map(|part| {
+                            Line::from(vec![
+                                Span::styled(
+                                    "you: ".to_owned(),
+                                    Style::default().fg(self.cyan).bg(self.user_bg).add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(
+                                    part.to_owned(),
+                                    Style::default().fg(self.text).bg(self.user_bg).add_modifier(Modifier::BOLD),
+                                ),
+                            ])
+                        })
+                        .collect()
+                } else {
+                    let prefix = format!("{sent_by}: ");
+                    text.lines().map(|part| prefixed(prefix.clone(), self.cyan, part.to_owned(), self.text)).collect()
+                }
             }
             AgentEvent::ToolCall { name, summary } => {
                 vec![prefixed(format!("{TOOL_ICON} {name}: "), self.tool_call, summary.clone(), self.text)]
@@ -5657,10 +5678,19 @@ impl TuiApp {
                     continue;
                 }
             }
+            let person_prompt = matches!(&logged.event, AgentEvent::Prompt { sent_by, .. } if sent_by == "person");
+            if person_prompt {
+                lines.push((user_rule_line(width, self.palette.cyan), None, Some(index)));
+            }
             for line in self.palette.event_lines(&logged.event, is_chief_stream(key)) {
                 for wrapped in wrap_styled_line(&line, width) {
+                    let wrapped =
+                        if person_prompt { pad_line_to_width(wrapped, width, self.palette.user_bg) } else { wrapped };
                     lines.push((wrapped, image_path.clone(), Some(index)));
                 }
+            }
+            if person_prompt {
+                lines.push((user_rule_line(width, self.palette.cyan), None, Some(index)));
             }
             index = index.saturating_add(1);
         }
@@ -5789,6 +5819,18 @@ fn prefixed(prefix: String, prefix_color: Color, rest: String, rest_color: Color
         Span::styled(prefix, Style::default().fg(prefix_color).add_modifier(Modifier::BOLD)),
         Span::styled(rest, Style::default().fg(rest_color)),
     ])
+}
+
+fn user_rule_line(width: usize, color: Color) -> Line<'static> {
+    Line::from(Span::styled("─".repeat(width.max(1)), Style::default().fg(color).add_modifier(Modifier::BOLD)))
+}
+
+fn pad_line_to_width(mut line: Line<'static>, width: usize, bg: Color) -> Line<'static> {
+    let used: usize = line.spans.iter().map(|span| span.content.chars().count()).sum();
+    if used < width {
+        line.spans.push(Span::styled(" ".repeat(width - used), Style::default().bg(bg)));
+    }
+    line
 }
 
 impl Default for TuiApp {
@@ -7327,8 +7369,25 @@ mod tests {
         assert_eq!(prefix_text(chief_message.first().expect("chief message line")).as_deref(), Some("🤖 "));
         let prompt = Palette::truecolor()
             .event_lines(&AgentEvent::Prompt { sent_by: "person".to_owned(), text: "do it".to_owned() }, false);
-        assert_eq!(prefix_fg(prompt.first().expect("prompt line")), Some(COLOR_CYAN));
-        assert_eq!(prefix_text(prompt.first().expect("prompt line")).as_deref(), Some("you: "));
+        let prompt_line = prompt.first().expect("prompt line");
+        assert_eq!(prefix_fg(prompt_line), Some(COLOR_CYAN));
+        assert_eq!(prefix_text(prompt_line).as_deref(), Some("you: "));
+        assert!(
+            prompt_line
+                .spans
+                .iter()
+                .all(|span| span.style.bg == Some(COLOR_USER_BG) && span.style.add_modifier.contains(Modifier::BOLD)),
+            "the person's prompt carries the highlight background and bold weight"
+        );
+        assert_eq!(prompt_line.spans.get(1).and_then(|span| span.style.fg), Some(COLOR_TEXT));
+        assert_eq!(
+            Palette::system()
+                .event_lines(&AgentEvent::Prompt { sent_by: "person".to_owned(), text: "do it".to_owned() }, false,)
+                .first()
+                .and_then(|line| line.spans.first())
+                .and_then(|span| span.style.bg),
+            Some(Color::DarkGray)
+        );
         let chief_prompt = Palette::truecolor()
             .event_lines(&AgentEvent::Prompt { sent_by: "chief".to_owned(), text: "check".to_owned() }, false);
         assert_eq!(prefix_text(chief_prompt.first().expect("chief prompt line")).as_deref(), Some("chief: "));
@@ -8985,6 +9044,59 @@ mod tests {
             Some("G"),
             "G still types into picker search"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn person_prompt_is_framed_with_rules_and_a_highlighted_block() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        app.logs.insert(
+            dev.clone(),
+            vec![
+                LoggedEvent {
+                    seq: 1,
+                    event: AgentEvent::Prompt {
+                        sent_by: "person".to_owned(),
+                        text: "please draw a long icon message that wraps to the next row cleanly".to_owned(),
+                    },
+                },
+                LoggedEvent { seq: 2, event: AgentEvent::Message { text: "agent reply".to_owned() } },
+                LoggedEvent {
+                    seq: 3,
+                    event: AgentEvent::Prompt { sent_by: "chief".to_owned(), text: "chief prompt".to_owned() },
+                },
+            ],
+        );
+        let lines = app.transcript_entries(&dev, 20);
+        let texts: Vec<String> =
+            lines.iter().map(|(line, _, _)| line.spans.iter().map(|span| span.content.as_ref()).collect()).collect();
+        let rule_indices: Vec<usize> = texts
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| !text.is_empty() && text.chars().all(|ch| ch == '─'))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(rule_indices.len(), 2, "the person's prompt has one rule above and one below: {texts:?}");
+        let start = rule_indices.first().copied().unwrap_or(0);
+        let end = rule_indices.get(1).copied().unwrap_or(usize::MAX);
+        assert!(start < end, "the rules frame the prompt in order");
+        for (line, _, _) in lines.get(start..=end).unwrap_or(&[]) {
+            if line.spans.iter().map(|span| span.content.as_ref()).collect::<String>().chars().all(|ch| ch == '─') {
+                continue;
+            }
+            assert_eq!(
+                line.spans.iter().map(|span| span.content.chars().count()).sum::<usize>(),
+                20,
+                "each wrapped prompt row fills the pane width with its highlight"
+            );
+            assert!(
+                line.spans.iter().all(|span| span.style.bg == Some(app.palette.user_bg)),
+                "every cell of the wrapped prompt keeps the highlight background"
+            );
+        }
+        let chief = texts.iter().position(|text| text.contains("chief prompt")).unwrap_or(usize::MAX);
+        assert!(chief > end, "another sender's prompt is not inside the person's highlighted block: {texts:?}");
         Ok(())
     }
 

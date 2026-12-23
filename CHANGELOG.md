@@ -13,6 +13,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Changed
 
+- The person's own transcript prompts stand out as a framed, highlighted block with rules above and
+  below, a distinct background and bright bold text across wrapped rows (B32).
+
 - The chief stream row is one compact line with only the robot icon, name and status (no label or
   detail line), its label is hidden from the transcript title and info line and no default chief
   label is created; transcripts replace the agent prefix with a robot icon only for the chief's
