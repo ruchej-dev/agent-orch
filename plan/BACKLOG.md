@@ -23,6 +23,35 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 ## Bugs
 
 ## Next
+- `[ ]` **C12** Add opencode as a second backend over its ACP server
+  Why: Free opencode/* models are offered only through the opencode client, so pi cannot reach
+   them and a second backend is needed for icon and model-bench streams.
+  Shape: Add crates/orch-backend-opencode implementing AgentBackend and AgentSession over the
+   opencode ACP stdio server (initialize, session/new configOptions for models and effort,
+   session/prompt, session/update events, session/request_permission, set_config_option,
+   cancel, load/resume and new_session), map provider/model ids to ModelChoice, register the
+   opencode backend in app/src/main.rs, pass the chief/assistant MCP tool server through ACP
+   where supported and state the opencode permission-profile limits explicitly, and cover the
+   wire with a fake ACP script and tests so no live model is called.
+  Done: A stream with backend opencode runs through the real opencode ACP wire behind the
+   backend trait, lists and switches its models and thinking effort, streams messages,
+   reasoning, tools and usage, routes permission requests through the one supervisor queue,
+   aborts and starts a fresh session, has documented role-permission limits, and
+   tests/README/man/CHANGELOG cover it.
+  `files: crates,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **A6** Run a visible, controllable batch sandbox of streams from a manifest
+  Why: Running many agents against copied seed directories currently needs a hidden ad-hoc
+   harness outside the supervisor, so the owner cannot see or steer the runs.
+  Shape: Add a first-class sandbox batch driven by a small manifest (seed directory, prompt,
+   runs with key and model, output directory): the supervisor launches each run as an ordinary
+   ephemeral stream in a collapsible sandbox group with its own copied workdir, collects each
+   run's outputs and metadata, keeps permissions in the shared queue, and offers confirmed
+   start/stop/status commands for the owner and chief while the assistant stays a client; state
+   that isolation is workdir copies plus backend permission rules, not an OS namespace.
+  Done: A sandbox manifest starts a visible group of controlled streams, each run works in its
+   own seed copy with its model and prompt, outputs and status are collected and the group can
+   be stopped and cleaned up, and tests/README/man/CHANGELOG cover the behaviour.
+  `files: crates/orch-supervisor,crates/orch-core,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
 - `[x]` **B32** Make the person's transcript messages stand out
