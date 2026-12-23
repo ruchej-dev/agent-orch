@@ -20,23 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **X23** Isolate chief and assistant pi MCP tool configs per workdir and remove the shared global orch entry
-  Why: The pi backend writes the orch MCP server entry into the shared global pi mcp.json, so
-   launching the assistant stream overwrites the chief's tools with the restricted assistant
-   server; after new_session the chief loses list_streams/send_prompt and falls back to bash
-   nohup orch prompt, triggering permission prompts.
-  Shape: Write each stream's tool server into its own workdir project config
-   <workdir>/.pi/mcp.json so chief and assistant entries never share or overwrite each other
-   and are loaded only for that trusted project (launch still passes --approve); remove the
-   legacy global orch entry from pi's global mcp.json when present while preserving other
-   servers and fields; keep ordinary streams excluded from orch tools and cover chief/assistant
-   isolated configs, relaunch/new_session retention, legacy cleanup and malformed config
-   preservation with tests; update README/man/CHANGELOG.
-  Done: Chief and assistant tool servers live in their own workdir .pi/mcp.json files,
-   launching or resetting one no longer changes the other's tools, the global legacy orch entry
-   is removed safely, and tests/docs/CHANGELOG cover the isolation.
-  `files: crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/tests/assistant.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 
 ## Next
@@ -71,6 +54,23 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor,crates/orch-core,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **X23** Isolate chief and assistant pi MCP tool configs per workdir and remove the shared global orch entry
+  Why: The pi backend writes the orch MCP server entry into the shared global pi mcp.json, so
+   launching the assistant stream overwrites the chief's tools with the restricted assistant
+   server; after new_session the chief loses list_streams/send_prompt and falls back to bash
+   nohup orch prompt, triggering permission prompts.
+  Shape: Write each stream's tool server into its own workdir project config
+   <workdir>/.pi/mcp.json so chief and assistant entries never share or overwrite each other
+   and are loaded only for that trusted project (launch still passes --approve); remove the
+   legacy global orch entry from pi's global mcp.json when present while preserving other
+   servers and fields; keep ordinary streams excluded from orch tools and cover chief/assistant
+   isolated configs, relaunch/new_session retention, legacy cleanup and malformed config
+   preservation with tests; update README/man/CHANGELOG.
+  Done: Chief and assistant tool servers live in their own workdir .pi/mcp.json files,
+   launching or resetting one no longer changes the other's tools, the global legacy orch entry
+   is removed safely, and tests/docs/CHANGELOG cover the isolation.
+  `files: crates/orch-backend-pi/src/pi.rs,crates/orch-supervisor/tests/assistant.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `c04fb34`
+
 - `[x]` **B39** Add a vim-like modal log cursor and visual selection mode
   Why: Идти по строкам и копировать фрагменты чата неудобно: J/K прыгают только по сообщениям,
    y/Y копируют сообщение целиком, а s лишь отпускает мышь.
