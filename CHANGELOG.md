@@ -15,6 +15,12 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- The console can stop the supervisor explicitly with a confirmation: `S` in the Supervisor panel
+  or `/stop-supervisor` in the prompt warns that active streams are interrupted and no supervisor
+  stays in the background, then shuts it down over the socket and shows a stopped banner; closing
+  the console still never stops the supervisor on its own, and `R` can start a fresh one again
+  (B40).
+
 - The chief can maintain an ordered task list through confirmed MCP tools (`list_tasks`,
   `add_task`, `update_task`, `remove_task`): each task has a chief-chosen short id, a title, an
   optional stream group and a `queued`, `done` or `cancelled` status, changes are journaled and

@@ -133,7 +133,12 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand { name: "zoom", args: "", description: "Toggle zooming the focused pane to the full body" },
     SlashCommand { name: "refresh", args: "", description: "Reload streams, permissions and the selected log" },
-    SlashCommand { name: "supervisor", args: "", description: "Open the supervisor panel (start/reload/restart)" },
+    SlashCommand { name: "supervisor", args: "", description: "Open the supervisor panel (start/reload/restart/stop)" },
+    SlashCommand {
+        name: "stop-supervisor",
+        args: "",
+        description: "Stop the supervisor after confirmation, leaving no background process",
+    },
     SlashCommand { name: "help", args: "", description: "Open the full keyboard help overlay (?)" },
     SlashCommand { name: "quit", args: "", description: "Quit the console" },
 ];
@@ -1005,6 +1010,7 @@ pub enum Action {
     Request { tag: RequestTag, command: Json },
     Copy { text: String, stream: String, label: String },
     RestartSupervisor,
+    StopSupervisor,
     Quit,
 }
 
@@ -1065,6 +1071,8 @@ pub struct TuiApp {
     supervisor_owned_pid: Option<u32>,
     supervisor_panel: bool,
     confirm_restart_supervisor: bool,
+    confirm_stop_supervisor: bool,
+    supervisor_stopped: bool,
     help_overlay: bool,
     help_scroll: usize,
     help_scroll_limit: Cell<usize>,
@@ -1143,6 +1151,8 @@ impl TuiApp {
             supervisor_owned_pid: None,
             supervisor_panel: false,
             confirm_restart_supervisor: false,
+            confirm_stop_supervisor: false,
+            supervisor_stopped: false,
             help_overlay: false,
             help_scroll: 0,
             help_scroll_limit: Cell::new(0),
@@ -1195,6 +1205,7 @@ impl TuiApp {
     pub fn mark_connected(&mut self) {
         self.reconnect = false;
         self.last_error = None;
+        self.supervisor_stopped = false;
     }
 
     /// Whether the UI loop should reload the board from the supervisor.
@@ -1976,6 +1987,9 @@ impl TuiApp {
         if self.confirm_permission_answer.is_some() {
             return self.handle_permission_confirm(normalize_shortcut_key(key));
         }
+        if self.confirm_stop_supervisor {
+            return self.handle_stop_supervisor_confirm(normalize_shortcut_key(key));
+        }
         if self.confirm_restart_supervisor {
             return self.handle_restart_confirm(normalize_shortcut_key(key));
         }
@@ -2396,6 +2410,14 @@ impl TuiApp {
         }
     }
 
+    fn handle_stop_supervisor_confirm(&mut self, key: KeyEvent) -> Option<Action> {
+        self.confirm_stop_supervisor = false;
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => Some(Action::StopSupervisor),
+            _ => None,
+        }
+    }
+
     fn handle_new_session_confirm(&mut self, key: KeyEvent, stream: StreamKey) -> Option<Action> {
         self.confirm_new_session = None;
         match key.code {
@@ -2743,6 +2765,10 @@ impl TuiApp {
                 }
                 "supervisor" => {
                     self.supervisor_panel = true;
+                    return None;
+                }
+                "stop-supervisor" => {
+                    self.confirm_stop_supervisor = true;
                     return None;
                 }
                 "help" => {
@@ -3458,6 +3484,10 @@ impl TuiApp {
                 KeyCode::Char('r') => return self.reload_supervisor_action(),
                 KeyCode::Char('R') => {
                     self.confirm_restart_supervisor = true;
+                    return None;
+                }
+                KeyCode::Char('S') => {
+                    self.confirm_stop_supervisor = true;
                     return None;
                 }
                 _ => {}
@@ -4495,6 +4525,9 @@ impl TuiApp {
         if self.confirm_restart_supervisor {
             self.render_restart_supervisor_popup(frame, area);
         }
+        if self.confirm_stop_supervisor {
+            self.render_stop_supervisor_popup(frame, area);
+        }
         if self.reasoning_overlay {
             self.render_reasoning_overlay(frame, area);
         }
@@ -4513,7 +4546,12 @@ impl TuiApp {
     }
 
     fn render_banner(&self, frame: &mut Frame, area: Rect) {
-        let (text, style) = if self.reconnect {
+        let (text, style) = if self.supervisor_stopped {
+            (
+                "supervisor stopped — press p then R to start a fresh one, or q to quit".to_owned(),
+                Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD),
+            )
+        } else if self.reconnect {
             (
                 "supervisor unavailable — reconnecting…".to_owned(),
                 Style::default().fg(self.palette.red).add_modifier(Modifier::BOLD),
@@ -5886,12 +5924,13 @@ impl TuiApp {
             entry("/zoom", "toggle zoom like o"),
             entry("/new, /abort, /wake, /sleep", "new session, abort turn, start/confirm stop stream"),
             entry("/select, /refresh, /supervisor", "select/copy mode, refresh, Supervisor panel"),
+            entry("/stop-supervisor", "stop the supervisor after confirmation, leaving no background process"),
             entry("/help, /quit", "open this help overlay or quit"),
             entry("unknown /text", "sent to the agent as an ordinary prompt"),
             Line::raw(""),
             heading("Overlays and confirmations"),
             entry("new session (n / /new)", "y or Enter confirms; any other key cancels"),
-            entry("Supervisor panel (p)", "r reloads config, R restarts after y/Enter; p or Esc closes"),
+            entry("Supervisor panel (p)", "r reloads config, R restarts, S stops after y/Enter; p/Esc closes"),
             entry("restart confirmation", "y or Enter restarts; Esc cancels"),
             Line::raw(""),
             heading("Task sidebar (chief-owned, read-only)"),
@@ -6111,7 +6150,7 @@ impl TuiApp {
         }
         lines.push(Line::raw(""));
         lines.push(Line::styled(
-            "r reload config · R restart supervisor · p/Esc close",
+            "r reload config · R restart supervisor · S stop supervisor · p/Esc close",
             Style::default().fg(self.palette.muted),
         ));
         let block = Block::default()
@@ -6160,6 +6199,47 @@ impl TuiApp {
         let block = Block::default()
             .borders(Borders::ALL)
             .title("Restart supervisor")
+            .border_style(Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD));
+        frame.render_widget(Clear, popup);
+        let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }).block(block);
+        frame.render_widget(paragraph, popup);
+    }
+
+    fn render_stop_supervisor_popup(&self, frame: &mut Frame, area: Rect) {
+        let width = area.width.saturating_sub(4).clamp(20, 78).min(area.width);
+        let height = area.height.saturating_sub(2).clamp(7, 10).min(area.height);
+        let popup = Rect {
+            x: area.x.saturating_add(area.width.saturating_sub(width) / 2),
+            y: area.y.saturating_add(area.height.saturating_sub(height) / 2),
+            width,
+            height,
+        };
+        let running = self
+            .streams
+            .iter()
+            .filter(|view| matches!(view.status, Status::Working | Status::WaitingForPermission))
+            .count();
+        let lines = vec![
+            Line::styled("Stop the supervisor?", Style::default().fg(self.palette.text).add_modifier(Modifier::BOLD)),
+            Line::styled(
+                if running > 0 {
+                    format!(
+                        "{running} active stream(s) will be interrupted; every agent session stops and no supervisor stays in the background."
+                    )
+                } else {
+                    "Every agent session stops and no supervisor stays in the background.".to_owned()
+                },
+                Style::default().fg(self.palette.yellow),
+            ),
+            Line::styled(
+                "Streams restore the next time a supervisor starts; press R in the panel to start a fresh one.",
+                Style::default().fg(self.palette.dim),
+            ),
+            Line::styled("y / Enter confirm · Esc cancel", Style::default().fg(self.palette.cyan)),
+        ];
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title("Stop supervisor")
             .border_style(Style::default().fg(self.palette.yellow).add_modifier(Modifier::BOLD));
         frame.render_widget(Clear, popup);
         let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }).block(block);
@@ -8058,7 +8138,7 @@ fn ensure_supervisor_running(socket: &Path) -> Result<Option<SupervisorLaunch>, 
     start_detached_supervisor(socket).map(Some)
 }
 
-fn restart_supervisor(socket: &Path) -> Result<SupervisorLaunch, String> {
+fn stop_supervisor(socket: &Path) -> Result<(), String> {
     let mut client = SocketClient::connect(socket).map_err(|error| error.0)?;
     let _ = client.request(Json::object(vec![("command", Json::string("shutdown"))])).map_err(|error| error.0)?;
     let stopped = (0..120).any(|_| {
@@ -8070,7 +8150,14 @@ fn restart_supervisor(socket: &Path) -> Result<SupervisorLaunch, String> {
         }
     });
     if !stopped {
-        return Err(format!("the old supervisor did not release `{}` within 6 seconds", socket.display()));
+        return Err(format!("the supervisor did not release `{}` within 6 seconds", socket.display()));
+    }
+    Ok(())
+}
+
+fn restart_supervisor(socket: &Path) -> Result<SupervisorLaunch, String> {
+    if SocketClient::connect(socket).is_ok() {
+        stop_supervisor(socket)?;
     }
     start_detached_supervisor(socket)
 }
@@ -8258,6 +8345,20 @@ fn dispatch_action(action: Action, app: &mut TuiApp, client: &mut Option<SocketC
                         None => "supervisor restarted".to_owned(),
                     });
                     app.last_error = None;
+                }
+                Err(error) => app.last_error = Some(error),
+            }
+            None
+        }
+        Action::StopSupervisor => {
+            *client = None;
+            match stop_supervisor(socket) {
+                Ok(()) => {
+                    app.supervisor_owned_pid = None;
+                    app.supervisor_panel = false;
+                    app.supervisor_stopped = true;
+                    app.mark_disconnected("supervisor stopped");
+                    app.notice = None;
                 }
                 Err(error) => app.last_error = Some(error),
             }
@@ -12373,7 +12474,9 @@ mod tests {
         assert!(panel.contains("log line 09") && panel.contains("log line 10"), "panel shows the log tail: {panel}");
         assert!(!panel.contains("log line 01"), "only the tail is shown: {panel}");
         assert!(
-            panel.contains("r reload config") && panel.contains("R restart supervisor"),
+            panel.contains("r reload config")
+                && panel.contains("R restart supervisor")
+                && panel.contains("S stop supervisor"),
             "panel lists its actions: {panel}"
         );
 
@@ -12412,6 +12515,20 @@ mod tests {
         let action = press(&mut app, KeyCode::Char('y')).ok_or("y confirms restart")?;
         assert!(matches!(action, Action::RestartSupervisor), "restart action is returned");
 
+        assert!(press(&mut app, KeyCode::Char('S')).is_none());
+        assert!(app.confirm_stop_supervisor);
+        let stop_confirm = snapshot(&app, 120, 30)?;
+        assert!(stop_confirm.contains("Stop the supervisor?"), "stop asks for confirmation: {stop_confirm}");
+        assert!(
+            stop_confirm.contains("supervisor stays in the background"),
+            "stop warns that nothing stays running: {stop_confirm}"
+        );
+        assert!(press(&mut app, KeyCode::Esc).is_none(), "Esc cancels a stop");
+        assert!(!app.confirm_stop_supervisor);
+        let _ = press(&mut app, KeyCode::Char('S'));
+        let action = press(&mut app, KeyCode::Char('y')).ok_or("y confirms stop")?;
+        assert!(matches!(action, Action::StopSupervisor), "stop action is returned");
+
         let _ = press(&mut app, KeyCode::Esc);
         assert!(!app.supervisor_panel, "Esc closes the panel");
 
@@ -12428,6 +12545,39 @@ mod tests {
         app.input.insert_text("/supervisor");
         assert!(press(&mut app, KeyCode::Enter).is_none());
         assert!(app.supervisor_panel, "the /supervisor command opens the panel");
+        let _ = press(&mut app, KeyCode::Esc);
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/stop-supervisor");
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert!(app.confirm_stop_supervisor, "/stop-supervisor asks for the same confirmation");
+        let slash_confirm = snapshot(&app, 120, 30)?;
+        assert!(slash_confirm.contains("Stop the supervisor?"), "slash command shows the popup: {slash_confirm}");
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(!app.confirm_stop_supervisor);
+
+        app.supervisor_stopped = true;
+        app.mark_disconnected("supervisor stopped");
+        let stopped = snapshot(&app, 120, 30)?;
+        assert!(
+            stopped.contains("supervisor stopped") && stopped.contains("press p then R"),
+            "the console names the stopped state instead of reconnecting blindly: {stopped}"
+        );
+        assert!(!stopped.contains("supervisor unavailable"), "stopped state is not shown as reconnecting: {stopped}");
+        app.mark_connected();
+        assert!(!app.supervisor_stopped, "reconnecting clears the stopped state");
+        Ok(())
+    }
+
+    #[test]
+    fn stop_supervisor_sends_shutdown_and_releases_the_socket() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = TempDir::new("stop")?;
+        let supervisor = Arc::new(Supervisor::new()?);
+        let server = SocketServer::start(temp.path().join("orch.sock"), supervisor)?;
+        let socket = server.path().to_path_buf();
+        assert!(SocketClient::connect(&socket).is_ok(), "the supervisor is listening before stop");
+        stop_supervisor(&socket)?;
+        assert!(SocketClient::connect(&socket).is_err(), "the socket is released and no supervisor keeps listening");
+        drop(server);
         Ok(())
     }
 

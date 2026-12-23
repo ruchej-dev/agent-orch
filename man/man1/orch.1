@@ -708,8 +708,9 @@ input.  Built-in commands are /model [provider/model], /thinking [level] (open t
 or set the selected stream's level), /group [name] (assign the selected stream to a collapsible
 group, or clear its group with no name), /tasks [narrow|expanded|hidden] (cycle or set the task
 sidebar), /new, /abort, /wake, /sleep, /select, /zoom, /refresh,
-/reasoning (opens the live reasoning overlay), /access (opens the chief access overlay), /help
-(opens the keyboard help overlay) and /quit; unknown /text is sent to the agent as a prompt.  The
+/reasoning (opens the live reasoning overlay), /access (opens the chief access overlay),
+/stop-supervisor (stop the supervisor after confirmation), /help (opens the keyboard help overlay)
+and /quit; unknown /text is sent to the agent as a prompt.  The
 .B /access
 overlay shows the chief permission policy mode ask or auto with a one-line consequence, the chief
 stream and config file path, guidance rules, and grouped path and command allow/deny rules with
@@ -811,7 +812,11 @@ capture is on).
 Open the Supervisor panel (also /supervisor in the prompt): it shows connection state, socket
 path, owned PID or attached state, the tail of serve.log, and the actions r to reload the config
 live, R to restart the supervisor with a y/Enter confirmation warning that active turns are
-interrupted, and p or Esc to close it.
+interrupted, S to stop the supervisor with a y/Enter confirmation warning that active streams are
+interrupted and no supervisor stays in the background, and p or Esc to close it.  The
+/stop-supervisor prompt command opens the same stop confirmation.  On confirm the socket shuts
+down, the panel closes and a stopped banner names how to start a fresh supervisor (p then R) or
+quit; closing the console never stops the supervisor by itself.
 .TP
 .B r / q
 Refresh the board or quit; inside the Supervisor panel r reloads the config live. A banner says

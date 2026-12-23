@@ -381,8 +381,8 @@ full body.
   `/tasks [narrow|expanded|hidden]` (cycle or set the chief's task sidebar),
   `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/zoom`, `/refresh`, `/reasoning` (opens the live
   reasoning overlay), `/access` (shows/edits the chief's effective access policy and permission
-  rules), `/help` (opens the keyboard help overlay), `/quit`; unknown `/text` is sent to the agent
-  as a prompt
+  rules), `/stop-supervisor` (stop the supervisor after confirmation), `/help` (opens the keyboard
+  help overlay), `/quit`; unknown `/text` is sent to the agent as a prompt
 - `v` — open a scrollable live reasoning overlay for the selected stream (`j`/`k`, `PgUp`/`PgDn`,
   `g`/`G` scroll; `Esc`/`v`/`q` closes). While a stream is working its card shows a compact
   `thinking: <last line>` indicator. The bounded latest-reasoning buffer comes from the backend's
@@ -437,7 +437,12 @@ full body.
   `attached`, the tail of `serve.log`, and the actions `r` reload the config live, `R` restart the
   supervisor (asks for `y`/`Enter` confirmation and warns that active turns are interrupted; the
   old supervisor shuts down over the socket, a new detached one starts and the console reconnects),
-  and `p`/`Esc` close the panel
+  `S` stop the supervisor after a confirmation that warns active streams are interrupted and no
+  supervisor stays in the background, and `p`/`Esc` close the panel. `/stop-supervisor` opens the
+  same stop confirmation from the prompt input; on confirm the socket shuts down, the panel closes
+  and a stopped banner names how to start a fresh supervisor (`p` then `R`) or quit. Closing the
+  console never stops the supervisor by itself — stop it explicitly when you want no background
+  process left
 - `r` — refresh, `q` — quit
 - Letter shortcuts (`j`/`k`, `h`/`l`, `gg`/`G`, `J`/`K`, `y`/`Y`, `v`/`V`/`o`, `/`,
   `Ctrl+N`/`Ctrl+P`, `i`, `m`, `t`, `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers and the
