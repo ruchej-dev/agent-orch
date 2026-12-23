@@ -20,20 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **D7** Assistant stream with read-only project access, temp scratch and send_to_chief
-  Why: The owner needs a scratch assistant to discuss ideas and run examples without polluting
-   the chief's orchestration context or touching the project or other streams.
-  Shape: Add an auto-created assistant stream in .orch/assistant with temp scratch
-   .orch/assistant/tmp and a config assistant section; give it a role prompt,
-   read-project/write-only-temp pi permissions, no stream tools beyond a confirmed journaled
-   send_to_chief MCP tool that prompts the chief stream; exclude it from chief wake events;
-   cover config, supervisor, mcp, backend permission tests and docs.
-  Done: A workspace has an assistant stream that sleeps until prompted, reads the project but
-   cannot edit it, writes examples only in its temp dir, knows no other streams, and can hand
-   an idea to the chief via confirmed send_to_chief journaled under its actor without waking
-   the chief on its turns.
-  `files: crates/orch-supervisor/src,crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/chief.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-mcp/src/lib.rs,app/src/main.rs,app/src/chief.rs,app/src/init.rs,crates/orch-mcp/tests/mcp.rs,crates/orch-supervisor/tests,app/tests/cli.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 
 ## Next
@@ -63,6 +49,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **D7** Assistant stream with read-only project access, temp scratch and send_to_chief
+  Why: The owner needs a scratch assistant to discuss ideas and run examples without polluting
+   the chief's orchestration context or touching the project or other streams.
+  Shape: Add an auto-created assistant stream in .orch/assistant with temp scratch
+   .orch/assistant/tmp and a config assistant section; give it a role prompt,
+   read-project/write-only-temp pi permissions, no stream tools beyond a confirmed journaled
+   send_to_chief MCP tool that prompts the chief stream; exclude it from chief wake events;
+   cover config, supervisor, mcp, backend permission tests and docs.
+  Done: A workspace has an assistant stream that sleeps until prompted, reads the project but
+   cannot edit it, writes examples only in its temp dir, knows no other streams, and can hand
+   an idea to the chief via confirmed send_to_chief journaled under its actor without waking
+   the chief on its turns.
+  `files: crates/orch-supervisor/src,crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/chief.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-mcp/src/lib.rs,app/src/main.rs,app/src/chief.rs,app/src/init.rs,crates/orch-mcp/tests/mcp.rs,crates/orch-supervisor/tests,app/tests/cli.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `5d7a7a5`
+
 - `[x]` **X22** A stream with a missing workdir prevents the supervisor from starting
   Why: A stream row whose workdir was deleted (for example a temporary stream left in orch.json
    after /tmp cleanup) makes orch serve fail during startup while validating model profiles:

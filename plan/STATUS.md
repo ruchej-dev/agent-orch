@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=D7 state=doing base=50996ac49d9928f21db1f2c51da299550df9b178 updated=2026-12-22
+STATE: milestone=M1 phase=A task=- state=idle base=5d7a7a5 updated=2026-12-23
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -20,7 +20,7 @@ journaled shutdown_host tool for powering off the host when the work is done.
 
 ## Next
 
-D7 is next: Assistant stream with read-only project access, temp scratch and send_to_chief
+Nothing is scheduled: 2 open tasks wait in `## Next`.
 
 ## Index
 
