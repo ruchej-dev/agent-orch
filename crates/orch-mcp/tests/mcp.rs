@@ -540,6 +540,25 @@ fn chief_maintains_the_ordered_task_list_with_confirmed_tools() -> TestResult {
     )?;
     assert!(is_error && refused.contains("confirmation"), "unconfirmed update_task is refused: {refused}");
 
+    let (active, is_error) = tool_call(
+        &mut mcp,
+        "update_task",
+        Json::object(vec![
+            ("id", Json::string("U234")),
+            ("status", Json::string("active")),
+            ("confirmed", Json::Bool(true)),
+        ]),
+    )?;
+    assert!(!is_error, "a task can be marked active: {active}");
+    let active = Json::parse(&active)?;
+    let active_status = active
+        .get("tasks")
+        .and_then(Json::as_array)
+        .and_then(|tasks| tasks.iter().find(|task| task.get("id").and_then(Json::as_str) == Some("U234")))
+        .and_then(|task| task.get("status"))
+        .and_then(Json::as_str);
+    assert_eq!(active_status, Some("active"), "the active status round-trips through MCP");
+
     let (updated, is_error) = tool_call(
         &mut mcp,
         "update_task",
@@ -586,7 +605,7 @@ fn chief_maintains_the_ordered_task_list_with_confirmed_tools() -> TestResult {
     assert_eq!(supervisor.list_tasks()?.len(), 1);
 
     let records = journal_records(&journal_path)?;
-    assert_eq!(records.len(), 5, "add, add, update, update and remove are journaled");
+    assert_eq!(records.len(), 6, "add, add, three updates and remove are journaled");
     for record in &records {
         assert_eq!(record.get("type").and_then(Json::as_str), Some("task"));
         assert_eq!(record.get("actor").and_then(Json::as_str), Some(DEFAULT_ACTOR));

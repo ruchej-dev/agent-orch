@@ -89,6 +89,14 @@ fn the_chief_task_list_round_trips_order_persists_and_journals() -> TestResult {
     let list = supervisor.update_task(
         "chief-agent",
         "U234",
+        TaskUpdate { status: Some(TaskStatus::Active), ..TaskUpdate::default() },
+    )?;
+    let active = list.iter().find(|task| task.id == "U234").ok_or("missing U234")?;
+    assert_eq!(active.status, TaskStatus::Active, "a task can be marked active while its stream works");
+
+    let list = supervisor.update_task(
+        "chief-agent",
+        "U234",
         TaskUpdate { status: Some(TaskStatus::Done), ..TaskUpdate::default() },
     )?;
     let done = list.iter().find(|task| task.id == "U234").ok_or("missing U234")?;
@@ -135,13 +143,13 @@ fn the_chief_task_list_round_trips_order_persists_and_journals() -> TestResult {
     assert_eq!(stored_tasks.first().and_then(|task| task.get("status")).and_then(Json::as_str), Some("cancelled"));
 
     let records = journal_records(&journal_path)?;
-    assert_eq!(records.len(), 7, "three adds, three updates and one remove are journaled");
+    assert_eq!(records.len(), 8, "three adds, four updates and one remove are journaled");
     for record in &records {
         assert_eq!(record.get("type").and_then(Json::as_str), Some("task"));
         assert_eq!(record.get("actor").and_then(Json::as_str), Some("chief-agent"));
     }
     let actions: Vec<&str> = records.iter().filter_map(|record| record.get("action").and_then(Json::as_str)).collect();
-    assert_eq!(actions, vec!["add", "add", "add", "update", "update", "update", "remove"]);
+    assert_eq!(actions, vec!["add", "add", "add", "update", "update", "update", "update", "remove"]);
 
     drop(supervisor);
     let reopened = Supervisor::with_config(config)?;

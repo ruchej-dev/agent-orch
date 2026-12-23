@@ -340,8 +340,9 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             };
             let status = match request.get("status") {
                 None | Some(Json::Null) => TaskStatus::Queued,
-                Some(Json::String(word)) => TaskStatus::from_word(word)
-                    .ok_or_else(|| format!("unknown task status `{word}` (expected queued, done or cancelled)"))?,
+                Some(Json::String(word)) => TaskStatus::from_word(word).ok_or_else(|| {
+                    format!("unknown task status `{word}` (expected queued, active, done or cancelled)")
+                })?,
                 Some(other) => {
                     return Err(format!("`status` must be a string, found {}", other.kind()));
                 }
@@ -371,10 +372,9 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             };
             let status = match request.get("status") {
                 None | Some(Json::Null) => None,
-                Some(Json::String(word)) => Some(
-                    TaskStatus::from_word(word)
-                        .ok_or_else(|| format!("unknown task status `{word}` (expected queued, done or cancelled)"))?,
-                ),
+                Some(Json::String(word)) => Some(TaskStatus::from_word(word).ok_or_else(|| {
+                    format!("unknown task status `{word}` (expected queued, active, done or cancelled)")
+                })?),
                 Some(other) => {
                     return Err(format!("`status` must be a string, found {}", other.kind()));
                 }

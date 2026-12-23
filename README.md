@@ -318,7 +318,9 @@ full body.
   narrower than 80 columns the console switches to a single-pane layout that shows only the
   focused pane while `Tab` reaches every visible pane. `o` toggles zoom: the focused pane (for
   example the transcript or the task sidebar) fills the whole body and the other panes are hidden
-  until `o` restores them (so zoom is not confused with `z` sleep).
+  until `o` restores them (so zoom is not confused with `z` sleep). `Shift +` / `Shift -` (or
+  `+` / `-`) widen or narrow the streams pane in the split layout in 2% steps, clamped between
+  15% and 70%; the default stays 32% without the task sidebar and 38% with it.
 - `j` / `k` — move in the focused list, or scroll the log by a line; a count prefix repeats the
   motion (`5j`, `3k`) while no permission request is waiting (digits answer options when one is
   open). `gg` / `G` jump to the first/last stream, permission or transcript edge; `N G` jumps to
@@ -349,7 +351,7 @@ full body.
   to the chief, loading the selected transcript (the assistant is never a Space target)
 - `T` (or `/tasks [narrow|expanded|hidden]`) — control the chief's read-only task sidebar on the
   right: the normal narrow side shows each task's id and a colored status glyph (`○` queued,
-  `✓` done, `×` cancelled; cyan, green and red), `T` cycles to the wide expanded side with task
+  `▶` active, `✓` done, `×` cancelled; cyan, yellow, green and red), `T` cycles to the wide expanded side with task
   titles and stream group headers with counts, then hides it, and `/tasks` accepts an explicit
   mode. Long lists scroll when the sidebar is focused (`j`/`k`, `PgUp`/`PgDn`, `gg`/`G`); the
   console never adds, moves or marks tasks — only the chief changes them through its MCP tools
@@ -631,7 +633,8 @@ Tools: `list_streams`, `list_permissions`, `get_stream_status`, `get_stream_log`
 `remove_task` maintain the chief's one ordered task list: the id is an arbitrary short label the
 chief chooses (for example `U234`, `I32` or `ADR`), the order is top to bottom, a task carries a
 short title, an optional stream key grouping it under that stream's header in the console, and a
-status of `queued`, `done` or `cancelled`. Position changes move a task to a zero-based index;
+status of `queued`, `active`, `done` or `cancelled`; the chief prompt asks for titles in the
+owner's language and for marking a task active while its stream works on it. Position changes move a task to a zero-based index;
 the list is persisted in `.orch/tasks.json`, each change is journaled under the chief actor, and
 the console shows it read-only in the task sidebar. `start_stream`/`stop_stream` wake or park a stream process
 and are journaled under the chief actor. `shutdown_host` journals the actor and powers the host

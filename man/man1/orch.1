@@ -623,6 +623,10 @@ Toggle zoom: expand the focused pane, such as the transcript or the task sidebar
 and hide the other panes; press o again to restore the split layout.  Zoom uses o rather than Z so
 it cannot be confused with z sleep.
 .TP
+.B Shift + / Shift -
+Widen or narrow the streams pane in the split layout in 2% steps, clamped between 15% and 70% of
+the remaining width; the default stays 32% without the task sidebar and 38% with it.
+.TP
 .B j / k
 Move in the focused list; when the log or task sidebar is focused, scroll it by a line.  A count prefix repeats
 the motion (for example 5j or 3k) while no permission request is waiting, because digits answer
@@ -662,7 +666,8 @@ the copied stream and message.  Copied text is capped at 1000000 characters.
 .TP
 .B T / /tasks
 Control the chief's read-only ordered task sidebar on the right.  The narrow side shows each
-task's id and a colored status glyph (queued, done, cancelled); T cycles narrow, expanded (titles
+task's id and a colored status glyph (queued cyan, active yellow, done green, cancelled red); T
+cycles narrow, expanded (titles
 and stream group headers with counts) and hidden, while /tasks [narrow|expanded|hidden] sets a
 mode directly.  Focus the sidebar with Tab or h/l and scroll long lists with j/k, PgUp/PgDn and
 gg/G.  Only the chief adds, moves, edits or marks tasks through its MCP tools; the console never
@@ -870,8 +875,10 @@ The task tools maintain one ordered chief-owned list persisted in
 .IR .orch/tasks.json :
 a task id is any short label chosen by the chief, its position top to bottom is the order, it has
 a short title, an optional stream key grouping it under that stream in the console sidebar, and a
-status of queued, done or cancelled; only the chief changes it and every change is journaled under
-the caller's actor. Non-person actions are journaled with the actor's name.
+status of queued, active, done or cancelled; only the chief changes it and every change is journaled
+under the caller's actor.  The chief is told to write task titles in the owner's language and to
+mark a task active while its stream works on it. Non-person actions are journaled with the actor's
+name.
 .PP
 The chief does not poll for changes: the supervisor sends it a short prompt when another stream
 finishes its turn and settles idle, asks for a permission or crashes. The chief inspects that

@@ -15,6 +15,12 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- The chief's task list gains an `active` status for work in progress with the TUI showing queued
+  (cyan `○`), active (yellow `▶`), done (green `✓`) and cancelled (red `×`) tasks; the chief prompt
+  asks for task titles in the owner's language and for marking a task active while its stream works,
+  and `Shift +` / `Shift -` (or `+` / `-`) widen and narrow the streams pane in the split layout
+  (D9).
+
 - The console can stop the supervisor explicitly with a confirmation: `S` in the Supervisor panel
   or `/stop-supervisor` in the prompt warns that active streams are interrupted and no supervisor
   stays in the background, then shuts it down over the socket and shows a stopped banner; closing

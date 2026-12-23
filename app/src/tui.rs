@@ -84,6 +84,11 @@ const INBOX_MAX_CONTENT_ROWS: usize = 8;
 const TASKS_NARROW_WIDTH: u16 = 14;
 const TASKS_EXPANDED_MIN_WIDTH: u16 = 24;
 const TASKS_EXPANDED_MAX_WIDTH: u16 = 40;
+const STREAMS_DEFAULT_PERCENT: u16 = 32;
+const STREAMS_DEFAULT_WITH_TASKS_PERCENT: u16 = 38;
+const STREAMS_MIN_PERCENT: u16 = 15;
+const STREAMS_MAX_PERCENT: u16 = 70;
+const STREAMS_WIDTH_STEP: u16 = 2;
 
 struct SlashCommand {
     name: &'static str,
@@ -252,6 +257,7 @@ impl Palette {
     fn task_status_color(&self, status: TaskStatus) -> Color {
         match status {
             TaskStatus::Queued => self.cyan,
+            TaskStatus::Active => self.yellow,
             TaskStatus::Done => self.green,
             TaskStatus::Cancelled => self.red,
         }
@@ -1024,6 +1030,7 @@ pub struct TuiApp {
     permissions: Vec<OpenPermission>,
     tasks: Vec<Task>,
     tasks_panel: TasksPanel,
+    streams_width: Option<u16>,
     tasks_scroll: usize,
     tasks_scroll_limit: Cell<usize>,
     selected: usize,
@@ -1104,6 +1111,7 @@ impl TuiApp {
             permissions: Vec::new(),
             tasks: Vec::new(),
             tasks_panel: TasksPanel::Narrow,
+            streams_width: None,
             tasks_scroll: 0,
             tasks_scroll_limit: Cell::new(0),
             selected: 0,
@@ -1288,6 +1296,24 @@ impl TuiApp {
         } else {
             self.tasks_scroll = self.tasks_scroll.saturating_sub(lines);
         }
+    }
+
+    fn streams_percent(&self) -> u16 {
+        self.streams_width.unwrap_or(if self.tasks_visible() {
+            STREAMS_DEFAULT_WITH_TASKS_PERCENT
+        } else {
+            STREAMS_DEFAULT_PERCENT
+        })
+    }
+
+    fn adjust_streams_width(&mut self, grow: bool) {
+        let current = self.streams_percent();
+        let next = if grow {
+            current.saturating_add(STREAMS_WIDTH_STEP).min(STREAMS_MAX_PERCENT)
+        } else {
+            current.saturating_sub(STREAMS_WIDTH_STEP).max(STREAMS_MIN_PERCENT)
+        };
+        self.streams_width = Some(next);
     }
 
     fn apply_tasks_panel(&mut self, mode: TasksPanel) {
@@ -3616,6 +3642,14 @@ impl TuiApp {
                 self.zoom = !self.zoom;
                 None
             }
+            KeyCode::Char('+') | KeyCode::Char('=') => {
+                self.adjust_streams_width(true);
+                None
+            }
+            KeyCode::Char('-') | KeyCode::Char('_') => {
+                self.adjust_streams_width(false);
+                None
+            }
             KeyCode::Char('p') => {
                 self.supervisor_panel = true;
                 None
@@ -4477,9 +4511,13 @@ impl TuiApp {
                     .split(body);
                 let left = main.first().copied().unwrap_or(body);
                 let right = main.get(1).copied().unwrap_or(body);
+                let streams_percent = self.streams_percent();
                 let columns = Layout::default()
                     .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(38), Constraint::Percentage(62)])
+                    .constraints([
+                        Constraint::Percentage(streams_percent),
+                        Constraint::Percentage(100u16.saturating_sub(streams_percent).max(1)),
+                    ])
                     .split(left);
                 let streams = columns.first().copied().unwrap_or(left);
                 let transcript = columns.get(1).copied().unwrap_or(left);
@@ -4487,9 +4525,13 @@ impl TuiApp {
                 self.render_transcript(frame, transcript);
                 self.render_tasks(frame, right);
             } else {
+                let streams_percent = self.streams_percent();
                 let columns = Layout::default()
                     .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(32), Constraint::Percentage(68)])
+                    .constraints([
+                        Constraint::Percentage(streams_percent),
+                        Constraint::Percentage(100u16.saturating_sub(streams_percent).max(1)),
+                    ])
                     .split(body);
                 let left = columns.first().copied().unwrap_or(body);
                 let right = columns.get(1).copied().unwrap_or(body);
@@ -5247,6 +5289,7 @@ impl TuiApp {
                             "x abort",
                             "s select",
                             "o zoom",
+                            "Shift +/- width",
                             "p supervisor",
                             "T tasks",
                             "q quit",
@@ -5866,7 +5909,7 @@ impl TuiApp {
         vec![
             heading("Global and panes"),
             entry("Tab / h / l", "cycle focus: streams / transcript / tasks (when shown) / permissions"),
-            entry("o", "zoom the focused pane to the full body or restore the split"),
+            entry("o / Shift + / -", "toggle zoom of the focused pane; widen or narrow the streams pane"),
             entry("? ", "open this help overlay (Esc, ? or q closes)"),
             entry("r / p", "refresh the board / open the Supervisor panel"),
             entry("q", "quit the console (Ctrl+C in normal mode too)"),
@@ -5937,7 +5980,7 @@ impl TuiApp {
             entry("T / /tasks [mode]", "cycle narrow -> expanded -> hidden; narrow shows id + status"),
             entry(
                 "Tab / h / l then j / k",
-                "focus and scroll; gg/G top/bottom; cyan queued, green done, red cancelled",
+                "focus and scroll; gg/G top/bottom; cyan queued, yellow active, green done, red cancelled",
             ),
         ]
     }
@@ -7800,6 +7843,7 @@ fn fit_chars(text: &str, max_chars: usize) -> String {
 fn task_status_glyph(status: TaskStatus) -> &'static str {
     match status {
         TaskStatus::Queued => "○",
+        TaskStatus::Active => "▶",
         TaskStatus::Done => "✓",
         TaskStatus::Cancelled => "×",
     }
@@ -12621,6 +12665,12 @@ mod tests {
                 stream: Some("dev".to_owned()),
             },
             Task {
+                id: "A1".to_owned(),
+                title: "Active task".to_owned(),
+                status: TaskStatus::Active,
+                stream: Some("dev".to_owned()),
+            },
+            Task {
                 id: "I32".to_owned(),
                 title: "Second task".to_owned(),
                 status: TaskStatus::Done,
@@ -12635,8 +12685,9 @@ mod tests {
             Task { id: "ADR".to_owned(), title: "Fourth task".to_owned(), status: TaskStatus::Queued, stream: None },
         ];
         app.apply_response(RequestTag::ListTasks, Ok(orch_supervisor::protocol::tasks_to_json(&tasks)));
-        assert_eq!(app.tasks.len(), 4);
+        assert_eq!(app.tasks.len(), 5);
         assert_eq!(app.palette.task_status_color(TaskStatus::Queued), app.palette.cyan);
+        assert_eq!(app.palette.task_status_color(TaskStatus::Active), app.palette.yellow);
         assert_eq!(app.palette.task_status_color(TaskStatus::Done), app.palette.green);
         assert_eq!(app.palette.task_status_color(TaskStatus::Cancelled), app.palette.red);
 
@@ -12646,7 +12697,7 @@ mod tests {
             "narrow shows ids: {narrow}"
         );
         assert!(
-            narrow.contains("✓ I32") && narrow.contains("× J3") && narrow.contains("○ U234"),
+            narrow.contains("✓ I32") && narrow.contains("▶ A1") && narrow.contains("× J3") && narrow.contains("○ U234"),
             "narrow shows status glyphs: {narrow}"
         );
         assert!(!narrow.contains("First task"), "narrow hides titles: {narrow}");
@@ -12662,13 +12713,13 @@ mod tests {
         let _ = press(&mut app, KeyCode::Char('T'));
         assert_eq!(app.tasks_panel, TasksPanel::Expanded);
         let expanded = snapshot(&app, 100, 24)?;
-        assert!(expanded.contains("Tasks (4)"), "expanded title shows the count: {expanded}");
+        assert!(expanded.contains("Tasks (5)"), "expanded title shows the count: {expanded}");
         assert!(
-            expanded.contains("First task") && expanded.contains("Third task"),
+            expanded.contains("First task") && expanded.contains("Active task") && expanded.contains("Third task"),
             "expanded shows titles: {expanded}"
         );
-        assert!(expanded.contains("dev (2)") && expanded.contains("qa (1)"), "stream groups show counts: {expanded}");
-        let dev_group = expanded.find("dev (2)").ok_or("missing dev group")?;
+        assert!(expanded.contains("dev (3)") && expanded.contains("qa (1)"), "stream groups show counts: {expanded}");
+        let dev_group = expanded.find("dev (3)").ok_or("missing dev group")?;
         let qa_group = expanded.find("qa (1)").ok_or("missing qa group")?;
         let adr_task = expanded.find("ADR").ok_or("missing ADR task")?;
         assert!(dev_group < qa_group && qa_group < adr_task, "groups follow first task appearance: {expanded}");
@@ -12740,6 +12791,61 @@ mod tests {
         app.apply_event(&event);
         assert_eq!(app.tasks.len(), 1);
         assert_eq!(app.tasks.first().map(|task| task.id.as_str()), Some("ONLY"));
+        Ok(())
+    }
+
+    #[test]
+    fn shift_plus_and_minus_resize_the_streams_pane_with_clamped_bounds() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        app.streams.push(tui_stream_view("dev")?);
+        assert_eq!(app.streams_percent(), STREAMS_DEFAULT_PERCENT);
+        let before = snapshot(&app, 100, 24)?;
+        let before_edge = before
+            .lines()
+            .find(|line| line.contains("Streams"))
+            .and_then(|line| line.find('┐'))
+            .ok_or("streams pane top border")?;
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('+'), KeyModifiers::SHIFT));
+        assert_eq!(app.streams_percent(), STREAMS_DEFAULT_PERCENT + STREAMS_WIDTH_STEP);
+        let wider = snapshot(&app, 100, 24)?;
+        let wider_edge = wider
+            .lines()
+            .find(|line| line.contains("Streams"))
+            .and_then(|line| line.find('┐'))
+            .ok_or("widened streams pane top border")?;
+        assert!(wider_edge > before_edge, "Shift + widens the streams pane: {wider}");
+
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('_'), KeyModifiers::SHIFT));
+        assert_eq!(app.streams_percent(), STREAMS_DEFAULT_PERCENT, "Shift - narrows it back");
+        let _ = press(&mut app, KeyCode::Char('-'));
+        assert_eq!(app.streams_percent(), STREAMS_DEFAULT_PERCENT - STREAMS_WIDTH_STEP);
+
+        for _ in 0..100 {
+            let _ = press(&mut app, KeyCode::Char('-'));
+        }
+        assert_eq!(app.streams_percent(), STREAMS_MIN_PERCENT, "the streams pane keeps its minimum width");
+        for _ in 0..100 {
+            let _ = press(&mut app, KeyCode::Char('+'));
+        }
+        assert_eq!(app.streams_percent(), STREAMS_MAX_PERCENT, "the streams pane keeps its maximum width");
+        for _ in 0..100 {
+            let _ = press(&mut app, KeyCode::Char('='));
+        }
+        assert_eq!(app.streams_percent(), STREAMS_MAX_PERCENT, "clamped at the top");
+
+        let mut with_tasks = TuiApp::new();
+        with_tasks.streams.push(tui_stream_view("dev")?);
+        with_tasks.set_tasks(vec![Task {
+            id: "U234".to_owned(),
+            title: "Task".to_owned(),
+            status: TaskStatus::Active,
+            stream: Some("dev".to_owned()),
+        }]);
+        assert_eq!(
+            with_tasks.streams_percent(),
+            STREAMS_DEFAULT_WITH_TASKS_PERCENT,
+            "the default with the task sidebar visible stays as before"
+        );
         Ok(())
     }
 }

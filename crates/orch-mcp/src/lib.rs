@@ -584,8 +584,8 @@ fn task_stream_json(value: &Json) -> Result<Json, String> {
 
 fn task_status_json(value: &Json) -> Result<Json, String> {
     match value.as_str() {
-        Some(word @ ("queued" | "done" | "cancelled")) => Ok(Json::string(word)),
-        Some(other) => Err(format!("unknown task status `{other}` (expected queued, done or cancelled)")),
+        Some(word @ ("queued" | "active" | "done" | "cancelled")) => Ok(Json::string(word)),
+        Some(other) => Err(format!("unknown task status `{other}` (expected queued, active, done or cancelled)")),
         None => Err(format!("`status` must be a string, found {}", value.kind())),
     }
 }
@@ -647,7 +647,7 @@ fn tool_list() -> Json {
             (
                 "description",
                 Json::string(
-                    "List the chief's ordered task list top to bottom; each task has id, title, stream group and status (queued, done or cancelled). Read-only.",
+                    "List the chief's ordered task list top to bottom; each task has id, title, stream group and status (queued, active, done or cancelled). Read-only.",
                 ),
             ),
             ("inputSchema", schema(Vec::new(), &[], false)),
@@ -657,7 +657,7 @@ fn tool_list() -> Json {
             (
                 "description",
                 Json::string(
-                    "Add a task to the chief's ordered task list at the end or at a zero-based position. The id is any short label (for example U234 or ADR), title is a short description, stream optionally groups it under a stream key, status defaults to queued. Requires confirmed: true and is journaled under the caller's name.",
+                    "Add a task to the chief's ordered task list at the end or at a zero-based position. The id is any short label (for example U234 or ADR), title is a short description written in the owner's language, stream optionally groups it under a stream key, status defaults to queued. Requires confirmed: true and is journaled under the caller's name.",
                 ),
             ),
             (
@@ -681,6 +681,7 @@ fn tool_list() -> Json {
                                     "enum",
                                     Json::array(vec![
                                         Json::string("queued"),
+                                        Json::string("active"),
                                         Json::string("done"),
                                         Json::string("cancelled"),
                                     ]),
@@ -703,7 +704,7 @@ fn tool_list() -> Json {
             (
                 "description",
                 Json::string(
-                    "Change a task's title, stream group (null clears it), status (queued, done or cancelled) or zero-based position in the ordered list; omitted fields stay unchanged. Requires confirmed: true and is journaled under the caller's name.",
+                    "Change a task's title, stream group (null clears it), status (queued, active, done or cancelled) or zero-based position in the ordered list; omitted fields stay unchanged. Requires confirmed: true and is journaled under the caller's name.",
                 ),
             ),
             (
@@ -727,6 +728,7 @@ fn tool_list() -> Json {
                                     "enum",
                                     Json::array(vec![
                                         Json::string("queued"),
+                                        Json::string("active"),
                                         Json::string("done"),
                                         Json::string("cancelled"),
                                     ]),

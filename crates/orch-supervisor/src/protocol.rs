@@ -799,7 +799,9 @@ pub fn task_from_json(json: &Json) -> Result<Task, ProtocolError> {
             "status" => match value {
                 Json::String(text) => {
                     let parsed = TaskStatus::from_word(text).ok_or_else(|| {
-                        ProtocolError::new(format!("unknown task status `{text}` (expected queued, done or cancelled)"))
+                        ProtocolError::new(format!(
+                            "unknown task status `{text}` (expected queued, active, done or cancelled)"
+                        ))
                     })?;
                     status = Some(parsed);
                 }

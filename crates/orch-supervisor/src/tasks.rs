@@ -21,6 +21,8 @@ pub const MAX_TASK_STREAM_CHARS: usize = 64;
 pub enum TaskStatus {
     /// Queued for the future; a newly added task starts here.
     Queued,
+    /// A stream is working on it now.
+    Active,
     /// Finished.
     Done,
     /// Dropped without finishing.
@@ -32,6 +34,7 @@ impl TaskStatus {
     pub fn word(self) -> &'static str {
         match self {
             Self::Queued => "queued",
+            Self::Active => "active",
             Self::Done => "done",
             Self::Cancelled => "cancelled",
         }
@@ -41,6 +44,7 @@ impl TaskStatus {
     pub fn from_word(word: &str) -> Option<Self> {
         match word {
             "queued" => Some(Self::Queued),
+            "active" => Some(Self::Active),
             "done" => Some(Self::Done),
             "cancelled" => Some(Self::Cancelled),
             _ => None,
