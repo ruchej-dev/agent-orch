@@ -429,8 +429,9 @@ full body.
 
 Agent replies are rendered as a Markdown subset in the transcript: headings, bold/italic,
 inline code, links, bullet and numbered lists, task checkboxes, blockquotes, horizontal rules,
-fenced code blocks with a labeled background frame, and pipe tables with aligned box borders
-fitted to the pane width. The stream prefix stays on the first line, raw message text is kept for
+fenced code blocks with a labeled background frame (fence length is respected, and a fence
+labelled `markdown` or `md` renders recursively as Markdown so chat answers wrapped in a Markdown
+fence appear formatted), and pipe tables with aligned box borders fitted to the pane width. The stream prefix stays on the first line, raw message text is kept for
 yank, and malformed Markdown or too-narrow tables fall back to readable text. The transcript wraps
 long agent messages, tool results, prompts and command output to the pane width, so nothing is cut
 off at the right edge; scrolling counts the wrapped rows and clamps to the real overflow so short

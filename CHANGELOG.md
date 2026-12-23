@@ -13,6 +13,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Changed
 
+- Fenced code blocks respect their fence length, and blocks labelled `markdown`/`md` render as
+  Markdown recursively so assistant answers wrapped in a Markdown fence appear formatted (B38).
+
 - The person's own messages render the Markdown subset inside the framed highlighted block, with
   code blocks and tables fitted to the pane width (B37).
 

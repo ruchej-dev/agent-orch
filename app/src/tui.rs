@@ -6026,25 +6026,35 @@ fn picker_window(cursor: usize, total: usize, visible: usize) -> (usize, usize) 
 }
 
 fn render_markdown(text: &str, palette: &Palette, width: usize) -> Vec<Line<'static>> {
+    render_markdown_depth(text, palette, width, 0)
+}
+
+fn render_markdown_depth(text: &str, palette: &Palette, width: usize, depth: u8) -> Vec<Line<'static>> {
     let width = width.max(4);
     let source: Vec<&str> = text.lines().collect();
     let mut out: Vec<Line<'static>> = Vec::new();
     let mut index = 0usize;
     while let Some(raw) = source.get(index).copied() {
         let trimmed = raw.trim_start();
-        if let Some(info) = trimmed.strip_prefix("```") {
-            let lang = info.trim();
+        if let Some((fence_char, fence_count, info)) = fence_open(trimmed) {
+            let lang = info.split_whitespace().next().unwrap_or("");
             let mut code: Vec<&str> = Vec::new();
             index = index.saturating_add(1);
             while let Some(body) = source.get(index).copied() {
-                if body.trim_start().starts_with("```") {
+                if fence_closes(body, fence_char, fence_count) {
                     index = index.saturating_add(1);
                     break;
                 }
                 code.push(body);
                 index = index.saturating_add(1);
             }
-            push_code_block(&mut out, lang, &code, palette, width);
+            let markdown_lang = lang.eq_ignore_ascii_case("markdown") || lang.eq_ignore_ascii_case("md");
+            if markdown_lang && depth < 4 {
+                let inner = code.join("\n");
+                out.extend(render_markdown_depth(&inner, palette, width, depth.saturating_add(1)));
+            } else {
+                push_code_block(&mut out, lang, &code, palette, width);
+            }
             continue;
         }
         if is_table_start(&source, index) {
@@ -6092,6 +6102,31 @@ fn render_markdown(text: &str, palette: &Palette, width: usize) -> Vec<Line<'sta
         index = index.saturating_add(1);
     }
     out
+}
+
+fn fence_open(line: &str) -> Option<(char, usize, &str)> {
+    let ch = line.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = line.chars().take_while(|candidate| *candidate == ch).count();
+    if count < 3 {
+        return None;
+    }
+    let rest = line.get(count..)?;
+    if ch == '`' && rest.contains('`') {
+        return None;
+    }
+    Some((ch, count, rest.trim()))
+}
+
+fn fence_closes(line: &str, ch: char, count: usize) -> bool {
+    let trimmed = line.trim();
+    let run = trimmed.chars().take_while(|candidate| *candidate == ch).count();
+    if run < count || run == 0 {
+        return false;
+    }
+    trimmed.get(run..).is_some_and(|rest| rest.trim().is_empty())
 }
 
 fn heading_parts(line: &str) -> Option<(usize, &str)> {
@@ -9251,6 +9286,70 @@ mod tests {
         assert!(
             narrow_text.contains("A") && narrow_text.contains("B"),
             "narrow fallback keeps table text: {narrow_text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn markdown_fences_respect_length_and_render_markdown_fences_formatted() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let dev = key("dev")?;
+        let text = [
+            "Intro",
+            "",
+            "````markdown",
+            "# Документ",
+            "",
+            "```json",
+            "{\"a\": 1}",
+            "```",
+            "",
+            "| A | B |",
+            "| --- | --- |",
+            "| 1 | 2 |",
+            "````",
+            "",
+            "~~~markdown",
+            "## Второй",
+            "~~~",
+        ]
+        .join("\n");
+        app.logs.insert(dev.clone(), vec![LoggedEvent { seq: 1, event: AgentEvent::Message { text } }]);
+        let lines = app.transcript_lines(&dev, 60);
+        let texts: Vec<String> =
+            lines.iter().map(|(line, _)| line.spans.iter().map(|span| span.content.as_ref()).collect()).collect();
+        let joined = texts.join("\n");
+        assert!(joined.contains("Intro"), "prose before the fence is kept: {joined}");
+        assert!(
+            joined.contains("Документ") && !joined.contains("# Документ"),
+            "outer markdown fence renders heading: {joined}"
+        );
+        assert!(
+            joined.contains("Второй") && !joined.contains("## Второй"),
+            "tilde markdown fence renders heading: {joined}"
+        );
+        assert!(!joined.contains("````") && !joined.contains("~~~"), "fence markers are not shown: {joined}");
+        assert!(
+            joined.contains("┌─ json") && joined.contains("{\"a\": 1}"),
+            "nested json stays a code block: {joined}"
+        );
+        assert!(joined.contains('┌') && joined.contains('│'), "table inside markdown fence is boxed: {joined}");
+
+        let rust = ["````rust", "fn main() {", "```", "}", "````"].join("\n");
+        app.logs.insert(dev.clone(), vec![LoggedEvent { seq: 1, event: AgentEvent::Message { text: rust } }]);
+        let rust_lines = app.transcript_lines(&dev, 60);
+        let rust_text: String = rust_lines
+            .iter()
+            .map(|(line, _)| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rust_text.contains("┌─ rust") && rust_text.contains("fn main() {"),
+            "rust block stays framed: {rust_text}"
+        );
+        assert!(
+            rust_text.contains("```"),
+            "a shorter inner fence stays literal inside a longer code fence: {rust_text}"
         );
         Ok(())
     }
