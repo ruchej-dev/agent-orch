@@ -19,19 +19,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **B30** Chief row is one compact line and logs use icons for agent and tool
-  Why: The chief row wastes space with a label and second detail line, and long words in
-   transcripts are slower to scan than icons.
-  Shape: Render the chief stream as one line with robot icon, name chief and status only (no
-   label or detail line); hide the chief label in transcript title and info line and stop
-   creating a default chief label; in transcripts replace the agent prefix with a robot icon
-   only for the chief and the tool words with a tool icon everywhere, including collapsed tool
-   summaries; update tests and docs.
-  Done: The chief row shows only robot icon, chief name and status on one line without a label,
-   and transcripts show the robot icon for the chief's agent messages and a tool icon instead
-   of tool words while other streams keep the agent prefix; tests/docs/CHANGELOG cover the
-   change.
-  `files: app/src/tui.rs,crates/orch-supervisor/src/chief.rs,app/src/init.rs,app/src/chief.rs,app/tests/cli.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Bugs
 
@@ -49,6 +36,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B30** Chief row is one compact line and logs use icons for agent and tool
+  Why: The chief row wastes space with a label and second detail line, and long words in
+   transcripts are slower to scan than icons.
+  Shape: Render the chief stream as one line with robot icon, name chief and status only (no
+   label or detail line); hide the chief label in transcript title and info line and stop
+   creating a default chief label; in transcripts replace the agent prefix with a robot icon
+   only for the chief and the tool words with a tool icon everywhere, including collapsed tool
+   summaries; update tests and docs.
+  Done: The chief row shows only robot icon, chief name and status on one line without a label,
+   and transcripts show the robot icon for the chief's agent messages and a tool icon instead
+   of tool words while other streams keep the agent prefix; tests/docs/CHANGELOG cover the
+   change.
+  `files: app/src/tui.rs,crates/orch-supervisor/src/chief.rs,app/src/init.rs,app/src/chief.rs,app/tests/cli.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `53d2955`
+
 - `[x]` **D7** Assistant stream with read-only project access, temp scratch and send_to_chief
   Why: The owner needs a scratch assistant to discuss ideas and run examples without polluting
    the chief's orchestration context or touching the project or other streams.
