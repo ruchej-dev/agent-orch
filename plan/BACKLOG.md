@@ -20,20 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **D9** Active task status with graded colors, owner-language titles and resizable streams pane
-  Why: The chief task list had no in-progress status, so active work looked queued, titles were
-   written in whatever language the chief chose, and the streams pane could not be resized.
-  Shape: Add an active task status (queued/active/done/cancelled) across the supervisor,
-   protocol, MCP tools and TUI with a distinct color and glyph, tell the chief to mark the
-   active task while its stream works and write titles in the owner's language, and let Shift
-   +/- resize the streams pane in the split layout while keeping the defaults; document the
-   keys and statuses.
-  Done: The chief can mark a task active and the console shows queued, active, done and
-   cancelled with graded colors and glyphs; the chief prompt asks for titles in the owner's
-   language and truthful active marking; Shift +/- widen and narrow the streams pane with
-   clamped bounds; tests, README, man page and CHANGELOG cover it.
-  `files: crates/orch-supervisor,crates/orch-mcp,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 
 ## Next
@@ -68,6 +54,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor,crates/orch-core,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **D9** Active task status with graded colors, owner-language titles and resizable streams pane
+  Why: The chief task list had no in-progress status, so active work looked queued, titles were
+   written in whatever language the chief chose, and the streams pane could not be resized.
+  Shape: Add an active task status (queued/active/done/cancelled) across the supervisor,
+   protocol, MCP tools and TUI with a distinct color and glyph, tell the chief to mark the
+   active task while its stream works and write titles in the owner's language, and let Shift
+   +/- resize the streams pane in the split layout while keeping the defaults; document the
+   keys and statuses.
+  Done: The chief can mark a task active and the console shows queued, active, done and
+   cancelled with graded colors and glyphs; the chief prompt asks for titles in the owner's
+   language and truthful active marking; Shift +/- widen and narrow the streams pane with
+   clamped bounds; tests, README, man page and CHANGELOG cover it.
+  `files: crates/orch-supervisor,crates/orch-mcp,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `5f9bd94`
+
 - `[x]` **B40** Stop the supervisor from the console with a confirmed command
   Why: The Supervisor panel can reload and restart the supervisor, but there is no way to stop
    it from the console; closing the console leaves the detached supervisor and its agents
