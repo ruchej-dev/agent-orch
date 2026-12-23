@@ -20,22 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B39** Add a vim-like modal log cursor and visual selection mode
-  Why: Идти по строкам и копировать фрагменты чата неудобно: J/K прыгают только по сообщениям,
-   y/Y копируют сообщение целиком, а s лишь отпускает мышь.
-  Shape: Add an explicit modal vim-like log cursor mode (s / /select) over rendered transcript
-   rows: hjkl/arrows, w/b/e, 0/$/^, gg/G, counts, PgUp/PgDn, Ctrl+U/D move a visible cursor; v
-   charwise and V linewise visual selection with o swap, y copies the selected rendered text
-   through the existing clipboard path with bounded truncation and label, Esc cancels visual
-   then leaves the mode, s also leaves; keep normal j/k scrolling untouched outside the mode,
-   update footer/help/man/README and cover motions, selection, copy, clamping and highlight
-   with TUI tests.
-  Done: From the console, pressing s enters an explicit log cursor mode with a visible cursor
-   over the transcript and vim-style motions, v/V select characterwise/linewise text, y copies
-   the selection as plain text through OSC 52/helper with a notice, Esc steps back from visual
-   then exits to normal fast scrolling, and tests/docs/CHANGELOG cover it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 
 ## Next
@@ -70,6 +54,22 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor,crates/orch-core,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B39** Add a vim-like modal log cursor and visual selection mode
+  Why: Идти по строкам и копировать фрагменты чата неудобно: J/K прыгают только по сообщениям,
+   y/Y копируют сообщение целиком, а s лишь отпускает мышь.
+  Shape: Add an explicit modal vim-like log cursor mode (s / /select) over rendered transcript
+   rows: hjkl/arrows, w/b/e, 0/$/^, gg/G, counts, PgUp/PgDn, Ctrl+U/D move a visible cursor; v
+   charwise and V linewise visual selection with o swap, y copies the selected rendered text
+   through the existing clipboard path with bounded truncation and label, Esc cancels visual
+   then leaves the mode, s also leaves; keep normal j/k scrolling untouched outside the mode,
+   update footer/help/man/README and cover motions, selection, copy, clamping and highlight
+   with TUI tests.
+  Done: From the console, pressing s enters an explicit log cursor mode with a visible cursor
+   over the transcript and vim-style motions, v/V select characterwise/linewise text, y copies
+   the selection as plain text through OSC 52/helper with a notice, Esc steps back from visual
+   then exits to normal fast scrolling, and tests/docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `82171ae`
+
 - `[x]` **B38** Render markdown-labelled fenced blocks and respect fence length
   Why: An assistant reply wrapped in a markdown fence (with nested three-backtick code blocks)
    renders as literal raw text because the parser ignores fence length and treats every fenced
