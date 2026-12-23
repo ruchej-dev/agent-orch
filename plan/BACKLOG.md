@@ -20,9 +20,47 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **D7** Assistant stream with read-only project access, temp scratch and send_to_chief
+  Why: The owner needs a scratch assistant to discuss ideas and run examples without polluting
+   the chief's orchestration context or touching the project or other streams.
+  Shape: Add an auto-created assistant stream in .orch/assistant with temp scratch
+   .orch/assistant/tmp and a config assistant section; give it a role prompt,
+   read-project/write-only-temp pi permissions, no stream tools beyond a confirmed journaled
+   send_to_chief MCP tool that prompts the chief stream; exclude it from chief wake events;
+   cover config, supervisor, mcp, backend permission tests and docs.
+  Done: A workspace has an assistant stream that sleeps until prompted, reads the project but
+   cannot edit it, writes examples only in its temp dir, knows no other streams, and can hand
+   an idea to the chief via confirmed send_to_chief journaled under its actor without waking
+   the chief on its turns.
+  `files: crates/orch-supervisor/src,crates/orch-supervisor/src/config.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/chief.rs,crates/orch-backend/src/backend.rs,crates/orch-backend/src/fake.rs,crates/orch-backend-pi/src/pi.rs,crates/orch-mcp/src/lib.rs,app/src/main.rs,app/src/chief.rs,app/src/init.rs,crates/orch-mcp/tests/mcp.rs,crates/orch-supervisor/tests,app/tests/cli.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
 ## Bugs
 
 ## Next
+- `[ ]` **B30** Chief row is one compact line and logs use icons for agent and tool
+  Why: The chief row wastes space with a label and second detail line, and long words in
+   transcripts are slower to scan than icons.
+  Shape: Render the chief stream as one line with robot icon, name chief and status only (no
+   label or detail line); hide the chief label in transcript title and info line and stop
+   creating a default chief label; in transcripts replace the agent prefix with a robot icon
+   only for the chief and the tool words with a tool icon everywhere, including collapsed tool
+   summaries; update tests and docs.
+  Done: The chief row shows only robot icon, chief name and status on one line without a label,
+   and transcripts show the robot icon for the chief's agent messages and a tool icon instead
+   of tool words while other streams keep the agent prefix; tests/docs/CHANGELOG cover the
+   change.
+  `files: app/src/tui.rs,crates/orch-supervisor/src/chief.rs,app/src/init.rs,app/src/chief.rs,app/tests/cli.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+- `[ ]` **B31** Pin the assistant stream above the chief with a brain icon
+  Why: The assistant should sit beside the chief at the bottom of the stream list with a brain
+   icon, while Space keeps toggling only the chief and the previous stream.
+  Shape: Pin the assistant stream above the chief in the bottom block with a brain icon,
+   exclude it from the scrolling stream list and Space return target, keep it reachable by
+   navigation keys, show its icon in transcript title and input target, and cover the layout
+   and Space behaviour with TUI tests.
+  Done: The assistant stream appears pinned above the chief with a brain icon, Space does not
+   switch to it, it remains selectable by normal navigation, and tests/docs/CHANGELOG cover the
+   behaviour.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
 - `[x]` **X22** A stream with a missing workdir prevents the supervisor from starting

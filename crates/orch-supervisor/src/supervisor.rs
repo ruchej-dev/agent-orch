@@ -13,9 +13,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use orch_backend::{AgentBackend, AgentSession, EventSink, LaunchSpec, ModelCatalog, PermissionRules, ToolServer};
+use orch_backend::{
+    AgentBackend, AgentSession, EventSink, LaunchSpec, ModelCatalog, PermissionProfile, PermissionRules, ToolServer,
+};
 use orch_core::{AgentEvent, ModelChoice, PermissionAnswer, PermissionRequest, ResourceUsage, Status, StreamKey};
 
+use crate::assistant::{assistant_system_prompt, ensure_assistant};
 use crate::chief::{chief_system_prompt, ensure_chief};
 use crate::config::{ChiefPermissionPolicy, StreamSpec, WorkspaceConfig};
 use crate::journal::Journal;
@@ -52,8 +55,14 @@ pub struct SupervisorConfig {
     pub state_dir: Option<PathBuf>,
     /// The stream that should receive the supervisor's tool server, when configured.
     pub chief: Option<StreamKey>,
+    /// The scratch assistant stream, when configured.
+    pub assistant: Option<StreamKey>,
     /// The tool server handed to the chief stream's backend launch.
     pub tool_server: Option<ToolServer>,
+    /// The restricted tool server handed to the assistant stream's backend launch.
+    pub assistant_tool_server: Option<ToolServer>,
+    /// Role/system instructions handed to the assistant stream's backend launch.
+    pub assistant_instructions: Option<String>,
     /// Role/system instructions handed to the chief stream's backend launch.
     pub chief_instructions: Option<String>,
     /// Extra tool permission rules handed to the chief stream's backend launch.
@@ -79,7 +88,10 @@ impl Default for SupervisorConfig {
             journal: None,
             state_dir: None,
             chief: None,
+            assistant: None,
             tool_server: None,
+            assistant_tool_server: None,
+            assistant_instructions: None,
             chief_instructions: None,
             chief_permissions: PermissionRules::default(),
             chief_permission_policy: ChiefPermissionPolicy::Ask,
@@ -657,7 +669,10 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         journal,
         state_dir,
         chief,
+        assistant,
         tool_server,
+        assistant_tool_server,
+        assistant_instructions,
         chief_instructions,
         chief_permissions,
         chief_permission_policy,
@@ -692,8 +707,11 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         journal: Journal::new(journal),
         state: state_dir.map(StateStore::new),
         chief,
+        assistant,
         pending_wakes: Vec::new(),
         tool_server,
+        assistant_tool_server,
+        assistant_instructions,
         chief_instructions,
         chief_permissions,
         chief_permission_policy,
@@ -735,8 +753,11 @@ struct LoopState {
     journal: Journal,
     state: Option<StateStore>,
     chief: Option<StreamKey>,
+    assistant: Option<StreamKey>,
     pending_wakes: Vec<String>,
     tool_server: Option<ToolServer>,
+    assistant_tool_server: Option<ToolServer>,
+    assistant_instructions: Option<String>,
     chief_instructions: Option<String>,
     chief_permissions: PermissionRules,
     chief_permission_policy: ChiefPermissionPolicy,
@@ -986,6 +1007,7 @@ impl LoopState {
             let tool_server = self.tool_server_for(&spec.key);
             let instructions = self.instructions_for(&spec.key);
             let permissions = self.permissions_for(&spec.key);
+            let permission_profile = self.permission_profile_for(&spec.key);
             let generation = self.next_generation();
             runtime.generation = generation;
             match launch_session(
@@ -993,7 +1015,7 @@ impl LoopState {
                 &self.tx,
                 &spec,
                 None,
-                LaunchOptions { tool_server, instructions, permissions, generation },
+                LaunchOptions { tool_server, instructions, permissions, permission_profile, generation },
             ) {
                 Ok(session) => {
                     let token = session.session_token();
@@ -1031,15 +1053,37 @@ impl LoopState {
     }
 
     fn tool_server_for(&self, key: &StreamKey) -> Option<ToolServer> {
-        if self.chief.as_ref() == Some(key) { self.tool_server.clone() } else { None }
+        if self.chief.as_ref() == Some(key) {
+            self.tool_server.clone()
+        } else if self.assistant.as_ref() == Some(key) {
+            self.assistant_tool_server.clone()
+        } else {
+            None
+        }
     }
 
     fn instructions_for(&self, key: &StreamKey) -> Option<String> {
-        if self.chief.as_ref() == Some(key) { self.chief_instructions.clone() } else { None }
+        if self.chief.as_ref() == Some(key) {
+            self.chief_instructions.clone()
+        } else if self.assistant.as_ref() == Some(key) {
+            self.assistant_instructions.clone()
+        } else {
+            None
+        }
     }
 
     fn permissions_for(&self, key: &StreamKey) -> PermissionRules {
         if self.chief.as_ref() == Some(key) { self.chief_permissions.clone() } else { PermissionRules::default() }
+    }
+
+    fn permission_profile_for(&self, key: &StreamKey) -> PermissionProfile {
+        if self.chief.as_ref() == Some(key) {
+            PermissionProfile::Chief
+        } else if self.assistant.as_ref() == Some(key) {
+            PermissionProfile::Assistant
+        } else {
+            PermissionProfile::Standard
+        }
     }
 
     fn uses_sleep(&self) -> bool {
@@ -1060,6 +1104,7 @@ impl LoopState {
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
         let permissions = self.permissions_for(key);
+        let permission_profile = self.permission_profile_for(key);
         let generation = self.next_generation();
         let mut out = Vec::new();
         let mut logged_for_disk = Vec::new();
@@ -1077,7 +1122,7 @@ impl LoopState {
                 &self.tx,
                 &spec,
                 resume,
-                LaunchOptions { tool_server, instructions, permissions, generation },
+                LaunchOptions { tool_server, instructions, permissions, permission_profile, generation },
             ) {
                 Ok(session) => {
                     let token = session.session_token();
@@ -1243,6 +1288,36 @@ impl LoopState {
                 "changing `chief.stream` from `{old}` to `{new_chief}` requires a supervisor restart"
             )));
         }
+        let assistant_configured = self.assistant.is_some()
+            || workspace.assistant.is_some()
+            || workspace.streams.iter().any(|spec| spec.key.as_str() == "assistant");
+        let new_assistant = if assistant_configured {
+            let key = ensure_assistant(&mut workspace, &root_abs).map_err(|error| {
+                SupervisorError::new(format!("cannot prepare the assistant stream from `{}`: {error}", path.display()))
+            })?;
+            if let Some(old) = &self.assistant
+                && old != &key
+            {
+                return Err(SupervisorError::new(format!(
+                    "changing `assistant.stream` from `{old}` to `{key}` requires a supervisor restart"
+                )));
+            }
+            Some(key)
+        } else {
+            None
+        };
+        let new_assistant_instructions = new_assistant.as_ref().map(|_| assistant_system_prompt(&workspace, &root_abs));
+        let assistant_changed = new_assistant_instructions != self.assistant_instructions;
+        if assistant_changed
+            && let Some(key) = &new_assistant
+            && let Some(runtime) = self.streams.get(key)
+            && is_busy_status(runtime.status)
+        {
+            return Err(SupervisorError::new(format!(
+                "cannot apply changed assistant settings while stream `{key}` is {}; finish or abort its turn first",
+                runtime.status.word()
+            )));
+        }
         let new_instructions = Some(chief_system_prompt(&workspace));
         let new_policy = workspace.chief_permission_policy;
         let new_rules = workspace.chief_permission_rules.clone();
@@ -1316,12 +1391,20 @@ impl LoopState {
         if self.chief.is_none() {
             self.chief = Some(new_chief.clone());
         }
+        if self.assistant.is_none()
+            && let Some(key) = &new_assistant
+        {
+            self.assistant = Some(key.clone());
+        }
         let mut summary = ReloadSummary::default();
         let policy_changed = new_policy != self.chief_permission_policy;
         let rules_changed = new_rules != self.chief_permission_rules;
         if chief_changed {
             self.chief_instructions = new_instructions;
             self.chief_permissions = new_permissions;
+        }
+        if assistant_changed {
+            self.assistant_instructions = new_assistant_instructions;
         }
         if policy_changed {
             self.chief_permission_policy = new_policy;
@@ -1349,6 +1432,7 @@ impl LoopState {
             let tool_server = self.tool_server_for(&spec.key);
             let instructions = self.instructions_for(&spec.key);
             let permissions = self.permissions_for(&spec.key);
+            let permission_profile = self.permission_profile_for(&spec.key);
             let mut out_events = Vec::new();
             let mut logged_failed = None;
             {
@@ -1408,7 +1492,7 @@ impl LoopState {
                             &self.tx,
                             spec,
                             resume,
-                            LaunchOptions { tool_server, instructions, permissions, generation },
+                            LaunchOptions { tool_server, instructions, permissions, permission_profile, generation },
                         ) {
                             Ok(session) => {
                                 let token = session.session_token();
@@ -1462,6 +1546,7 @@ impl LoopState {
             let tool_server = self.tool_server_for(&key);
             let instructions = self.instructions_for(&key);
             let permissions = self.permissions_for(&key);
+            let permission_profile = self.permission_profile_for(&key);
             let mut out_events = Vec::new();
             let mut logged_failed = None;
             if let Some(runtime) = self.streams.get_mut(&key)
@@ -1481,7 +1566,7 @@ impl LoopState {
                     &self.tx,
                     &spec,
                     resume,
-                    LaunchOptions { tool_server, instructions, permissions, generation },
+                    LaunchOptions { tool_server, instructions, permissions, permission_profile, generation },
                 ) {
                     Ok(session) => {
                         let token = session.session_token();
@@ -1713,6 +1798,7 @@ impl LoopState {
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
         let permissions = self.permissions_for(key);
+        let permission_profile = self.permission_profile_for(key);
         let generation = self.next_generation();
         {
             let Some(runtime) = self.streams.get_mut(key) else {
@@ -1737,7 +1823,7 @@ impl LoopState {
                     &self.tx,
                     &spec,
                     resume,
-                    LaunchOptions { tool_server, instructions, permissions, generation },
+                    LaunchOptions { tool_server, instructions, permissions, permission_profile, generation },
                 ) {
                     Ok(session) => {
                         let token = session.session_token();
@@ -2017,6 +2103,7 @@ impl LoopState {
         let tool_server = self.tool_server_for(key);
         let instructions = self.instructions_for(key);
         let permissions = self.permissions_for(key);
+        let permission_profile = self.permission_profile_for(key);
         let generation = self.next_generation();
         let view = {
             let runtime = self.streams.get_mut(key).ok_or_else(|| unknown_stream(key))?;
@@ -2038,7 +2125,7 @@ impl LoopState {
                 &self.tx,
                 &spec,
                 resume,
-                LaunchOptions { tool_server, instructions, permissions, generation },
+                LaunchOptions { tool_server, instructions, permissions, permission_profile, generation },
             )?;
             let token = session.session_token();
             runtime.session = Some(session);
@@ -2066,6 +2153,7 @@ impl LoopState {
         let mut wake: Option<String> = None;
         let logged_for_disk;
         let is_chief = self.chief.as_ref() == Some(key);
+        let is_assistant = self.assistant.as_ref() == Some(key);
         {
             let Some(runtime) = self.streams.get_mut(key) else {
                 return;
@@ -2108,7 +2196,7 @@ impl LoopState {
                                     status: Status::WaitingForPermission,
                                 });
                             }
-                            if !is_chief {
+                            if !is_chief && !is_assistant {
                                 wake = Some(format!(
                                     "{name} is waiting for a permission request `{request_id}`: {title}."
                                 ));
@@ -2134,7 +2222,7 @@ impl LoopState {
                         if runtime.set_status(Status::Crashed) {
                             out.push(SupervisorEvent::StatusChanged { key: key.clone(), status: Status::Crashed });
                         }
-                        if !is_chief {
+                        if !is_chief && !is_assistant {
                             wake = Some(format!("{name} crashed: {reason}."));
                         }
                     }
@@ -2181,7 +2269,7 @@ impl LoopState {
                                     }
                                 }
                             }
-                            if !is_chief && runtime.status == Status::Idle {
+                            if !is_chief && !is_assistant && runtime.status == Status::Idle {
                                 wake = Some(format!("{name} finished its turn and is idle."));
                             }
                         }
@@ -2367,6 +2455,7 @@ struct LaunchOptions {
     tool_server: Option<ToolServer>,
     instructions: Option<String>,
     permissions: PermissionRules,
+    permission_profile: PermissionProfile,
     generation: u64,
 }
 
@@ -2388,6 +2477,7 @@ fn launch_session(
         tool_server: options.tool_server,
         instructions: options.instructions,
         permissions: options.permissions,
+        permission_profile: options.permission_profile,
     };
     let sink =
         Arc::new(SupervisorSink { key: spec.key.clone(), generation: options.generation, tx: Mutex::new(tx.clone()) });

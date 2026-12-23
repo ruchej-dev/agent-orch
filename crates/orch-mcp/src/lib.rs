@@ -289,6 +289,172 @@ impl McpServer {
     }
 }
 
+/// The assistant agent's restricted MCP surface: one confirmed tool that hands an idea to the chief.
+///
+/// The assistant has no tools to inspect or act on other streams; `send_to_chief` resolves the chief
+/// stream server-side and journals the prompt under the assistant's actor.
+pub struct AssistantServer {
+    socket: PathBuf,
+    chief: String,
+    actor: String,
+    client: Option<SocketClient>,
+}
+
+impl AssistantServer {
+    /// Creates a restricted server for the supervisor socket, sending to `chief` as `actor`.
+    pub fn new(socket: impl Into<PathBuf>, chief: impl Into<String>, actor: impl Into<String>) -> Self {
+        Self { socket: socket.into(), chief: chief.into(), actor: actor.into(), client: None }
+    }
+
+    /// Handles one JSON-RPC line and returns the response line, or `None` for a notification.
+    pub fn handle_line(&mut self, line: &str) -> Option<String> {
+        let request = match Json::parse(line) {
+            Ok(request) => request,
+            Err(error) => {
+                return Some(error_response(Json::Null, -32700, &format!("malformed JSON: {error}")).to_json_string());
+            }
+        };
+        if request.as_object().is_none() {
+            return Some(error_response(Json::Null, -32600, "a JSON-RPC request must be an object").to_json_string());
+        }
+        let id = request.get("id").cloned();
+        let Some(method) = request.get("method").and_then(Json::as_str) else {
+            return id
+                .map(|id| error_response(id, -32600, "the request is missing a string `method`").to_json_string());
+        };
+        if method.starts_with("notifications/") {
+            return None;
+        }
+        let params = request.get("params").cloned().unwrap_or(Json::Null);
+        let response = match method {
+            "initialize" => {
+                let protocol = params.get("protocolVersion").and_then(Json::as_str).unwrap_or("2024-11-05").to_owned();
+                Ok(Json::object(vec![
+                    ("protocolVersion", Json::string(protocol)),
+                    ("capabilities", Json::object(vec![("tools", Json::object(Vec::new()))])),
+                    (
+                        "serverInfo",
+                        Json::object(vec![
+                            ("name", Json::string("orch-assistant")),
+                            ("version", Json::string(env!("CARGO_PKG_VERSION"))),
+                        ]),
+                    ),
+                ]))
+            }
+            "ping" => Ok(Json::object(Vec::new())),
+            "tools/list" => Ok(assistant_tool_list()),
+            "tools/call" => self.call_tool(&params),
+            other => Err((-32601, format!("unknown method `{other}`"))),
+        };
+        let id = id.unwrap_or(Json::Null);
+        Some(
+            match response {
+                Ok(result) => success_response(id, result),
+                Err((code, message)) => error_response(id, code, &message),
+            }
+            .to_json_string(),
+        )
+    }
+
+    fn call_tool(&mut self, params: &Json) -> Result<Json, (i64, String)> {
+        let Some(name) = params.get("name").and_then(Json::as_str) else {
+            return Err((-32602, "tools/call is missing a string `name`".to_owned()));
+        };
+        let arguments = params.get("arguments").cloned().unwrap_or(Json::object(Vec::new()));
+        if arguments.as_object().is_none() {
+            return Ok(tool_error("tool arguments must be a JSON object".to_owned()));
+        }
+        let outcome = match name {
+            "send_to_chief" => self.tool_send_to_chief(&arguments),
+            other => Err(format!("unknown tool `{other}`")),
+        };
+        Ok(match outcome {
+            Ok(text) => tool_result(text, false),
+            Err(message) => tool_error(message),
+        })
+    }
+
+    fn tool_send_to_chief(&mut self, arguments: &Json) -> Result<String, String> {
+        let text = required_string(arguments, "text")?;
+        let confirmed = arguments.get("confirmed").and_then(Json::as_bool).unwrap_or(false);
+        if !confirmed {
+            return Err(
+                "send_to_chief is refused without confirmation; pass `confirmed: true` to send the brief to the chief"
+                    .to_owned(),
+            );
+        }
+        let result = self.call_socket(Json::object(vec![
+            ("command", Json::string("send_prompt")),
+            ("stream", Json::string(self.chief.clone())),
+            ("text", Json::string(text)),
+            ("sent_by", Json::string(self.actor.clone())),
+        ]))?;
+        Ok(result.to_json_string())
+    }
+
+    fn call_socket(&mut self, command: Json) -> Result<Json, String> {
+        if self.client.is_none() {
+            self.client = Some(SocketClient::connect(&self.socket).map_err(|error| error.0)?);
+        }
+        let first = match self.client.as_mut() {
+            Some(client) => client.request(command.clone()),
+            None => return Err(format!("no connection to `{}`", self.socket.display())),
+        };
+        match first {
+            Ok(result) => Ok(result),
+            Err(_) => {
+                self.client = None;
+                let mut client = SocketClient::connect(&self.socket).map_err(|error| error.0)?;
+                let result = client.request(command).map_err(|error| error.0)?;
+                self.client = Some(client);
+                Ok(result)
+            }
+        }
+    }
+}
+
+fn assistant_tool_list() -> Json {
+    let tools = vec![Json::object(vec![
+        ("name", Json::string("send_to_chief")),
+        (
+            "description",
+            Json::string(
+                "Send a concise, self-contained idea or brief to the chief agent so it can turn it into a task. Requires confirmed: true; the prompt is journaled under your actor.",
+            ),
+        ),
+        (
+            "inputSchema",
+            schema(
+                vec![("text", string_property()), ("confirmed", Json::object(vec![("type", Json::string("boolean"))]))],
+                &["text", "confirmed"],
+                false,
+            ),
+        ),
+    ])];
+    Json::object(vec![("tools", Json::array(tools))])
+}
+
+/// Runs the restricted assistant MCP server on stdin/stdout until stdin closes.
+pub fn run_assistant_stdio(socket: PathBuf, chief: String, actor: String) -> Result<(), String> {
+    let mut server = AssistantServer::new(socket, chief, actor);
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|error| format!("cannot read an MCP request from stdin: {error}"))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(response) = server.handle_line(&line) {
+            out.write_all(response.as_bytes())
+                .and_then(|()| out.write_all(b"\n"))
+                .and_then(|()| out.flush())
+                .map_err(|error| format!("cannot write an MCP response: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// Runs the MCP server on stdin/stdout until stdin closes.
 pub fn run_stdio(socket: PathBuf, actor: String, allow_answers: bool) -> Result<(), String> {
     let mut server = McpServer::new(socket, actor).with_allow_answers(allow_answers);

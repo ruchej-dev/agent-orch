@@ -279,3 +279,36 @@ fn config_load_keeps_a_stream_with_a_missing_workdir_for_startup_reporting() -> 
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn assistant_section_parses_round_trips_and_validates() -> Result<(), Box<dyn std::error::Error>> {
+    let config = WorkspaceConfig::parse(
+        r#"{ "streams": [
+            { "key": "dev", "workdir": "/tmp/dev", "backend": "fake", "model": { "model": "m" } }
+        ], "assistant": { "stream": "assistant" } }"#,
+    )?;
+    assert_eq!(config.assistant, Some(StreamKey::new("assistant")?));
+    let serialized = config.to_json_string();
+    assert!(serialized.contains("\"assistant\""), "assistant section serializes: {serialized}");
+    assert_eq!(WorkspaceConfig::parse(&serialized)?, config, "assistant section round-trips");
+
+    let string_form = WorkspaceConfig::parse(
+        r#"{ "streams": [
+            { "key": "assistant", "workdir": "/tmp/assistant", "backend": "fake", "model": { "model": "m" } }
+        ], "assistant": "assistant" }"#,
+    )?;
+    assert_eq!(string_form.assistant, Some(StreamKey::new("assistant")?));
+
+    let bad_name = WorkspaceConfig::parse(r#"{ "streams": [], "assistant": "helper" }"#)
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(bad_name.contains("assistant") && bad_name.contains("helper"), "missing stream is named: {bad_name}");
+
+    let unknown = WorkspaceConfig::parse(r#"{ "streams": [], "assistant": { "project": "x" } }"#)
+        .err()
+        .map(|error| error.0)
+        .unwrap_or_default();
+    assert!(unknown.contains("project"), "unknown assistant field is named: {unknown}");
+    Ok(())
+}

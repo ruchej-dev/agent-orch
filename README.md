@@ -69,7 +69,8 @@ It asks for the provider and model (`Provider (blank for none):`, `Model:`) and 
 with `-2` suffixes for collisions). Main, linked and detached worktrees are included; bare
 repositories are skipped. It also adds a `chief` stream whose workdir is the gitignored
 `.orch/chief`, and writes `"chief": "chief"` so the supervisor knows which stream gets the
-chief tools. Pass `--no-chief` to skip that row.
+chief tools. Pass `--no-chief` to skip that row. `orch serve` also adds an assistant stream in
+`.orch/assistant` with its scratch directory `.orch/assistant/tmp` without editing the file.
 
 To skip git entirely, pass workdirs by hand:
 
@@ -150,6 +151,11 @@ Current limits to know:
   project (path/write/edit/bash and external directories allowed, with critical secrets and
   destructive commands denied) and `chief.permission.allow`/`deny` overrides by path or command
   pattern; the overrides reload live and deny wins.
+- The assistant runs in `.orch/assistant` with scratch `.orch/assistant/tmp`; on a pi backend it
+  may read the project and run examples, but write/edit tools are denied outside its own workdir
+  (critical secrets and destructive commands stay denied). It receives only a restricted `orch
+  mcp --assistant` surface whose single tool `send_to_chief` sends a confirmed, journaled brief
+  to the chief; it gets no stream-inspection tools and is excluded from chief wake events.
 
 ## Run
 
@@ -167,6 +173,10 @@ If an older `orch.json` has no chief stream, `orch serve` adds a default `chief`
 backend launches the chief stream it adds/updates the `orch` entry in pi's
 `~/.pi/agent/mcp.json` automatically (preserving other servers) and excludes the
 `mcp__orch__*` tools from ordinary streams.
+
+The assistant stream is added automatically when missing (`.orch/assistant`, using the first
+stream's backend/model) unless the config names an existing `assistant` stream; it starts
+sleeping like other non-chief streams and never wakes the chief on its own turns.
 
 The chief stream always runs. Every other stream starts **sleeping** (`status: sleeping`): no
 agent process is launched until the first prompt or terminal command, a manual wake, or a chief
@@ -235,6 +245,7 @@ orch models <stream>                     # providers and models the backend repo
 orch model <stream> <model> [--provider <name>]  # switch a stream's model profile
 orch thinking <stream> <level>           # set a stream's thinking level (off/minimal/low/medium/high/xhigh/max)
 orch mcp [--socket <path>] [--actor <name>]      # MCP stdio server for the chief agent
+orch mcp --assistant --chief <key> [--socket <path>] [--actor <name>]   # send_to_chief only for the assistant
 orch tui [--system-colors] [--notify] [--socket <path>]   # terminal console
 orch man [--print]                       # manual page via man -l, or raw roff with --print
 orch help
@@ -509,6 +520,29 @@ Project overrides can extend those defaults under `chief.permission` (deny wins 
 `paths` apply to file reads, writes, edits and external-directory access; `commands` are bash
 patterns. The overrides are carried by the backend launch and apply live on reload.
 
+### Assistant stream
+
+The assistant is a scratch stream for discussing ideas and running examples without polluting
+the chief's orchestration context. `orch serve` adds `"assistant": { "stream": "assistant" }` in
+memory when the config has no assistant row (and the default stream's workdir is
+`.orch/assistant`, with `tmp/` inside it as the scratch directory); the root `assistant` key may
+also be a stream key string or an object naming an existing stream, with unknown fields refused.
+
+Its role prompt tells it to read the project without modifying it, create and run example files
+only under `<workdir>/tmp`, and know nothing about other streams. On a pi backend the assistant
+workdir's permission config allows reading the project and running examples, denies `write` and
+`edit` outside the assistant workdir, and keeps the critical secret and destructive-command
+denies. It is launched with a restricted MCP server exposing only one tool:
+
+```sh
+orch mcp --assistant --chief chief --socket .orch/orch.sock --actor assistant
+```
+
+`send_to_chief` requires `confirmed: true`, sends a prompt to the chief stream through the same
+supervisor command as the person, and is journaled under `assistant`. Assistant turns, permission
+requests and crashes do not wake the chief; the chief itself can still see the assistant as an
+ordinary stream.
+
 ### Permissions and chief wake flow
 
 ```mermaid
@@ -547,7 +581,7 @@ off with `systemctl poweroff`, falling back to `shutdown -h now`; the chief is i
 it only when the owner's instructions ask for automatic power-off, every other stream is idle
 with no open permissions and the project's tasks are complete.
 The chief does not poll: the supervisor sends it a short `[supervisor]` prompt when another stream
-finishes its turn and settles idle, asks for a permission or crashes; the chief reads that stream
+(not the assistant) finishes its turn and settles idle, asks for a permission or crashes; the chief reads that stream
 with `get_stream_status`/`get_stream_log`/`get_last_message` and answers or acts, or ends its turn
 when nothing needs attention, so it spends no tokens while no stream needs it. The chief is told
 to end its turn after `send_prompt` instead of polling the streams it prompted. Wake events that

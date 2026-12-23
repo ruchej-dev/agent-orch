@@ -43,6 +43,22 @@ pub struct ToolServer {
     pub args: Vec<String>,
 }
 
+/// The tool-permission profile a backend installs for a stream's agent.
+///
+/// Ordinary worker streams get no project permission override. The chief gets broad allows with
+/// critical deny patterns; the assistant may read the project but may write only inside its own
+/// workdir (its temp scratch lives there).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PermissionProfile {
+    /// An ordinary worker stream.
+    #[default]
+    Standard,
+    /// The chief agent.
+    Chief,
+    /// The assistant: read-only project access, writes confined to its own workdir.
+    Assistant,
+}
+
 /// Extra allow/deny rules the person configured for a stream's own tool permissions.
 ///
 /// Paths are glob patterns matching filesystem targets; commands are glob patterns matching shell
@@ -124,6 +140,8 @@ pub struct LaunchSpec {
     pub instructions: Option<String>,
     /// Extra tool permission rules for this session, when the stream needs them.
     pub permissions: PermissionRules,
+    /// Which built-in tool-permission profile the backend installs for this stream.
+    pub permission_profile: PermissionProfile,
 }
 
 /// Where a backend reports the events of one session.

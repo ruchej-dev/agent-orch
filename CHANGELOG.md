@@ -3,6 +3,16 @@
 What a person using Orch notices, newest first. One line per change with its task id. Groups per
 release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edits add no line.
 
+## Unreleased
+
+### Added
+
+- A scratch assistant stream is created in `.orch/assistant` with temp scratch
+  `.orch/assistant/tmp` (configurable through the root `assistant` key): it reads the project but
+  writes only inside its own workdir, has no stream inspection tools, is excluded from chief wake
+  events, and can hand an approved idea to the chief through a confirmed journaled `send_to_chief`
+  MCP tool (D7).
+
 ## 0.7.1 - 2026-12-22
 
 ### Fixed

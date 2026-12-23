@@ -14,6 +14,7 @@
     clippy::unreachable
 )]
 
+mod assistant;
 mod chief;
 mod init;
 mod man;
@@ -52,6 +53,7 @@ commands:
   model [--socket <path>] <stream> <model> [--provider <name>]   switch the stream's model profile
   thinking [--socket <path>] <stream> <level>  set the stream's thinking level
   mcp [--socket <path>] [--actor <name>] [--permission-policy ask|auto]   serve the supervisor commands as MCP tools for the chief agent
+  mcp --assistant --chief <key> [--socket <path>] [--actor <name>]   serve only send_to_chief for the assistant agent
   tui [--system-colors] [--notify] [--socket <path>]   open the terminal console against a running supervisor
   man [--print]                               show the manual page through man (--print prints it raw)
   help                                        print this text
@@ -130,12 +132,15 @@ fn run_serve(args: &[String]) -> Result<(), String> {
     let root_abs = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     let chief_key = chief::ensure(&mut workspace, &root_abs)
         .map_err(|error| format!("cannot prepare the chief stream: {error}"))?;
+    let assistant_key = assistant::ensure(&mut workspace, &root_abs)
+        .map_err(|error| format!("cannot prepare the assistant stream: {error}"))?;
     let state_dir = root.join(".orch");
     let exe = std::env::current_exe().map_err(|error| format!("cannot locate the orch executable: {error}"))?;
     let chief_instructions = chief::system_prompt(&workspace);
+    let assistant_instructions = assistant::system_prompt(&workspace, &root_abs);
     let tool_server = orch_supervisor::ToolServer {
         name: orch_supervisor::TOOL_SERVER_NAME.to_owned(),
-        command: exe,
+        command: exe.clone(),
         args: vec![
             "mcp".to_owned(),
             "--socket".to_owned(),
@@ -146,6 +151,20 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             workspace.chief_permission_policy.word().to_owned(),
         ],
     };
+    let assistant_tool_server = orch_supervisor::ToolServer {
+        name: orch_supervisor::TOOL_SERVER_NAME.to_owned(),
+        command: exe,
+        args: vec![
+            "mcp".to_owned(),
+            "--assistant".to_owned(),
+            "--chief".to_owned(),
+            chief_key.to_string(),
+            "--socket".to_owned(),
+            abs_socket.to_string_lossy().into_owned(),
+            "--actor".to_owned(),
+            "assistant".to_owned(),
+        ],
+    };
     let stream_idle_sleep = workspace
         .idle_sleep_seconds
         .map(std::time::Duration::from_secs)
@@ -154,7 +173,10 @@ fn run_serve(args: &[String]) -> Result<(), String> {
         journal: Some(state_dir.join("journal.jsonl")),
         state_dir: Some(state_dir),
         chief: Some(chief_key),
+        assistant: Some(assistant_key),
         tool_server: Some(tool_server),
+        assistant_tool_server: Some(assistant_tool_server),
+        assistant_instructions: Some(assistant_instructions),
         chief_instructions: Some(chief_instructions),
         chief_permissions: workspace.chief_permissions.clone(),
         chief_permission_policy: workspace.chief_permission_policy,
@@ -550,12 +572,27 @@ fn run_mcp(args: &[String]) -> Result<(), String> {
     let mut socket_path = None;
     let mut actor = orch_mcp::DEFAULT_ACTOR.to_owned();
     let mut allow_answers = true;
+    let mut assistant_mode = false;
+    let mut chief: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         match args.get(index).map(String::as_str) {
             Some("--socket") => {
                 let value = args.get(index + 1).ok_or("`--socket` needs a path")?;
                 socket_path = Some(PathBuf::from(value));
+                index += 2;
+            }
+            Some("--assistant") => {
+                assistant_mode = true;
+                actor = "assistant".to_owned();
+                index += 1;
+            }
+            Some("--chief") => {
+                let value = args.get(index + 1).ok_or("`--chief` needs a stream key")?;
+                if value.trim().is_empty() {
+                    return Err("`--chief` must not be empty".to_owned());
+                }
+                chief = Some(value.to_owned());
                 index += 2;
             }
             Some("--actor") => {
@@ -580,6 +617,13 @@ fn run_mcp(args: &[String]) -> Result<(), String> {
         }
     }
     let socket_path = socket_path.unwrap_or_else(default_socket);
+    if assistant_mode {
+        let chief = chief.ok_or("`mcp --assistant` needs `--chief <key>`")?;
+        return orch_mcp::run_assistant_stdio(socket_path, chief, actor);
+    }
+    if chief.is_some() {
+        return Err("`--chief` is only used with `mcp --assistant`".to_owned());
+    }
     orch_mcp::run_stdio(socket_path, actor, allow_answers)
 }
 

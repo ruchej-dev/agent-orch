@@ -73,14 +73,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         std::fs::create_dir_all(&chief_dir)
             .map_err(|error| format!("cannot create the chief workdir `{}`: {error}", chief_dir.display()))?;
         let chief_dir = std::fs::canonicalize(&chief_dir).unwrap_or(chief_dir);
-        streams.push(
-            StreamSpec::new(chief_key.clone(), chief_dir, &options.backend, model.clone()).with_label("chief agent"),
-        );
+        streams.push(StreamSpec::new(chief_key.clone(), chief_dir, &options.backend, model.clone()));
         Some(chief_key)
     };
     let workspace = WorkspaceConfig {
         streams,
         chief,
+        assistant: None,
         chief_instructions: None,
         chief_permission_policy: orch_supervisor::ChiefPermissionPolicy::Ask,
         chief_permission_rules: Vec::new(),

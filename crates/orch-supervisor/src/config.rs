@@ -116,6 +116,8 @@ pub struct WorkspaceConfig {
     pub streams: Vec<StreamSpec>,
     /// The stream that acts as the chief agent and receives the supervisor tools, when configured.
     pub chief: Option<StreamKey>,
+    /// The stream that acts as the scratch assistant, when configured.
+    pub assistant: Option<StreamKey>,
     /// Project-supplied extra instructions appended to the chief's system prompt.
     pub chief_instructions: Option<String>,
     /// Whether the chief may answer permission requests itself or must ask the owner.
@@ -148,11 +150,13 @@ impl WorkspaceConfig {
         };
         let mut streams_value = None;
         let mut chief_value = None;
+        let mut assistant_value = None;
         let mut idle_sleep_value = None;
         for (name, value) in root {
             match name.as_str() {
                 "streams" => streams_value = Some(value),
                 "chief" => chief_value = Some(value),
+                "assistant" => assistant_value = Some(value),
                 "idle_sleep_seconds" => match value {
                     Json::Null => idle_sleep_value = Some(None),
                     Json::Number(_) => {
@@ -171,7 +175,7 @@ impl WorkspaceConfig {
                 },
                 other => {
                     return Err(ConfigError::new(format!(
-                        "unknown field `{other}` in the config (allowed: chief, idle_sleep_seconds, streams)"
+                        "unknown field `{other}` in the config (allowed: assistant, chief, idle_sleep_seconds, streams)"
                     )));
                 }
             }
@@ -309,9 +313,60 @@ impl WorkspaceConfig {
                 "config `chief` names stream `{key}`, which is not in the `streams` list"
             )));
         }
+        let assistant = match assistant_value {
+            None | Some(Json::Null) => None,
+            Some(Json::String(text)) => Some(
+                StreamKey::new(&text)
+                    .map_err(|error| ConfigError::new(format!("config `assistant` is invalid: {error}")))?,
+            ),
+            Some(Json::Object(fields)) => {
+                let mut stream_value = None;
+                for (name, value) in fields {
+                    match name.as_str() {
+                        "stream" => match value {
+                            Json::Null => stream_value = Some(None),
+                            Json::String(text) => stream_value = Some(Some(text)),
+                            other => {
+                                return Err(ConfigError::new(format!(
+                                    "`assistant.stream` must be a string or null, found {}",
+                                    other.kind()
+                                )));
+                            }
+                        },
+                        other => {
+                            return Err(ConfigError::new(format!(
+                                "unknown field `{other}` in `assistant` (allowed: stream)"
+                            )));
+                        }
+                    }
+                }
+                match stream_value {
+                    Some(Some(text)) => Some(
+                        StreamKey::new(&text)
+                            .map_err(|error| ConfigError::new(format!("`assistant.stream` is invalid: {error}")))?,
+                    ),
+                    Some(None) | None => Some(StreamKey::new("assistant").map_err(|error| ConfigError::new(error.0))?),
+                }
+            }
+            Some(other) => {
+                return Err(ConfigError::new(format!(
+                    "`assistant` must be a stream key string, an object or null, found {}",
+                    other.kind()
+                )));
+            }
+        };
+        if let Some(key) = &assistant
+            && key.as_str() != "assistant"
+            && !streams.iter().any(|spec| &spec.key == key)
+        {
+            return Err(ConfigError::new(format!(
+                "config `assistant` names stream `{key}`, which is not in the `streams` list"
+            )));
+        }
         Ok(Self {
             streams,
             chief,
+            assistant,
             chief_instructions,
             chief_permission_policy,
             chief_permission_rules,
@@ -327,6 +382,9 @@ impl WorkspaceConfig {
         if let Some(seconds) = self.idle_sleep_seconds {
             let raw = i64::try_from(seconds).unwrap_or(i64::MAX);
             fields.push(("idle_sleep_seconds", Json::integer(raw)));
+        }
+        if let Some(assistant) = &self.assistant {
+            fields.push(("assistant", Json::object(vec![("stream", Json::string(assistant.as_str()))])));
         }
         if self.chief.is_some()
             || self.chief_instructions.is_some()

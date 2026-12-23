@@ -692,7 +692,7 @@ fn init_writes_config_from_git_worktrees_and_prompts_for_provider_and_model() ->
     assert_eq!(dev.label.as_deref(), Some("dev"));
     assert_eq!(feature.workdir, std::fs::canonicalize(&linked)?);
     assert_eq!(feature.label.as_deref(), Some("feature/one"));
-    assert_eq!(chief.label.as_deref(), Some("chief agent"));
+    assert_eq!(chief.label, None, "the chief row has no default label");
     assert_eq!(chief.workdir, std::fs::canonicalize(repo.join(".orch/chief"))?);
     for spec in &config.streams {
         assert_eq!(spec.backend, "pi");

@@ -18,7 +18,7 @@ use std::time::Duration;
 use orch_backend::PermissionRules;
 use orch_backend::{
     AgentBackend, AgentSession, BackendError, ChiefPermissionDefaults, EventSink, LaunchSpec, ModelCatalog,
-    TOOL_SERVER_NAME, ToolServer,
+    PermissionProfile, TOOL_SERVER_NAME, ToolServer,
 };
 use orch_core::json::Json;
 use orch_core::{
@@ -122,7 +122,7 @@ impl AgentBackend for PiRpc {
         }
         if let Some(server) = &spec.tool_server {
             install_tool_server(server, &self.mcp_config_path()?)?;
-            install_tool_permissions(server, &spec.workdir, &spec.permissions)?;
+            install_tool_permissions(server, &spec.workdir, &spec.permissions, spec.permission_profile)?;
             command.arg("--approve");
         } else {
             command.arg("--exclude-tools").arg(format!("mcp__{TOOL_SERVER_NAME}__*"));
@@ -526,6 +526,31 @@ const CHIEF_ALLOW_PATH_EXCEPTIONS: &[&str] = &["**/.env.example"];
 const CHIEF_DENY_COMMANDS: &[&str] =
     &["sudo *", "su *", "rm -rf /", "rm -rf /*", "rm -rf ~", "rm -rf ~/*", "git push --force*", "git reset --hard*"];
 
+/// Path patterns under which the assistant may write or edit: its own workdir and its `tmp` scratch.
+fn writable_workdir_patterns(workdir: &Path) -> Vec<String> {
+    let mut patterns = Vec::new();
+    let absolute = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    for path in [&absolute, &workdir.to_path_buf()] {
+        let text = path.to_string_lossy();
+        let trimmed = text.trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        for pattern in [trimmed.to_owned(), format!("{trimmed}/**")] {
+            if !patterns.contains(&pattern) {
+                patterns.push(pattern);
+            }
+        }
+    }
+    for pattern in ["tmp", "tmp/**"] {
+        let owned = pattern.to_owned();
+        if !patterns.contains(&owned) {
+            patterns.push(owned);
+        }
+    }
+    patterns
+}
+
 /// Installs the chief workdir's pi permission rules so the chief has almost full freedom without
 /// asking the owner for routine tools, while keeping critical paths and commands denied. Other
 /// rules and fields are preserved, and configured path/command allow/deny rules extend the defaults
@@ -534,6 +559,7 @@ fn install_tool_permissions(
     server: &ToolServer,
     workdir: &Path,
     overrides: &PermissionRules,
+    profile: PermissionProfile,
 ) -> Result<(), BackendError> {
     let path = workdir.join(".pi").join("extensions").join("pi-permission-system").join("config.json");
     let existing = match std::fs::read_to_string(&path) {
@@ -569,19 +595,56 @@ fn install_tool_permissions(
     let mut edit_rules = permission_map(&mut permission, "edit", &path)?;
     let mut external_rules = permission_map(&mut permission, "external_directory", &path)?;
     let mut bash_rules = permission_map(&mut permission, "bash", &path)?;
-    for map in [&mut path_rules, &mut write_rules, &mut edit_rules, &mut external_rules] {
-        set_rule_if_absent(map, "*", "allow");
-        for pattern in CHIEF_DENY_PATHS {
-            set_rule(map, pattern, "deny");
+    let write_patterns = writable_workdir_patterns(workdir);
+    match profile {
+        PermissionProfile::Assistant => {
+            for map in [&mut path_rules, &mut external_rules] {
+                set_rule_if_absent(map, "*", "allow");
+                for pattern in CHIEF_DENY_PATHS {
+                    set_rule(map, pattern, "deny");
+                }
+                for pattern in CHIEF_ALLOW_PATH_EXCEPTIONS {
+                    set_rule(map, pattern, "allow");
+                }
+                for pattern in &overrides.allow_paths {
+                    set_rule(map, pattern, "allow");
+                }
+                for pattern in &overrides.deny_paths {
+                    set_rule(map, pattern, "deny");
+                }
+            }
+            for map in [&mut write_rules, &mut edit_rules] {
+                set_rule_if_absent(map, "*", "deny");
+                for pattern in &write_patterns {
+                    set_rule(map, pattern, "allow");
+                }
+                for pattern in CHIEF_ALLOW_PATH_EXCEPTIONS {
+                    set_rule(map, pattern, "allow");
+                }
+                for pattern in &overrides.allow_paths {
+                    set_rule(map, pattern, "allow");
+                }
+                for pattern in &overrides.deny_paths {
+                    set_rule(map, pattern, "deny");
+                }
+            }
         }
-        for pattern in CHIEF_ALLOW_PATH_EXCEPTIONS {
-            set_rule(map, pattern, "allow");
-        }
-        for pattern in &overrides.allow_paths {
-            set_rule(map, pattern, "allow");
-        }
-        for pattern in &overrides.deny_paths {
-            set_rule(map, pattern, "deny");
+        PermissionProfile::Chief | PermissionProfile::Standard => {
+            for map in [&mut path_rules, &mut write_rules, &mut edit_rules, &mut external_rules] {
+                set_rule_if_absent(map, "*", "allow");
+                for pattern in CHIEF_DENY_PATHS {
+                    set_rule(map, pattern, "deny");
+                }
+                for pattern in CHIEF_ALLOW_PATH_EXCEPTIONS {
+                    set_rule(map, pattern, "allow");
+                }
+                for pattern in &overrides.allow_paths {
+                    set_rule(map, pattern, "allow");
+                }
+                for pattern in &overrides.deny_paths {
+                    set_rule(map, pattern, "deny");
+                }
+            }
         }
     }
     set_rule_if_absent(&mut bash_rules, "*", "allow");
@@ -1899,7 +1962,8 @@ mod tests {
             command: PathBuf::from("/usr/local/bin/orch"),
             args: vec!["mcp".to_owned()],
         };
-        install_tool_permissions(&server, &dir, &PermissionRules::default()).expect("permission config is updated");
+        install_tool_permissions(&server, &dir, &PermissionRules::default(), PermissionProfile::Chief)
+            .expect("permission config is updated");
         let text = std::fs::read_to_string(&path).expect("permission config is readable");
         let parsed = Json::parse(&text).expect("updated permission config is JSON");
         assert_eq!(parsed.get("debugLog").and_then(Json::as_bool), Some(true), "root fields survive");
@@ -1928,7 +1992,7 @@ mod tests {
         let string_path = string_mcp.join(".pi/extensions/pi-permission-system/config.json");
         assert!(std::fs::create_dir_all(string_path.parent().unwrap_or(&dir)).is_ok());
         assert!(std::fs::write(&string_path, r#"{"permission":{"mcp":"ask"}}"#).is_ok());
-        install_tool_permissions(&server, &string_mcp, &PermissionRules::default())
+        install_tool_permissions(&server, &string_mcp, &PermissionRules::default(), PermissionProfile::Chief)
             .expect("string mcp state is widened to a map");
         let text = std::fs::read_to_string(&string_path).expect("permission config is readable");
         let parsed = Json::parse(&text).expect("updated permission config is JSON");
@@ -1940,7 +2004,7 @@ mod tests {
         let broken_path = broken.join(".pi/extensions/pi-permission-system/config.json");
         assert!(std::fs::create_dir_all(broken_path.parent().unwrap_or(&dir)).is_ok());
         assert!(std::fs::write(&broken_path, "not json").is_ok());
-        let error = install_tool_permissions(&server, &broken, &PermissionRules::default())
+        let error = install_tool_permissions(&server, &broken, &PermissionRules::default(), PermissionProfile::Chief)
             .err()
             .map(|error| error.0)
             .unwrap_or_default();
@@ -1969,7 +2033,8 @@ mod tests {
             allow_commands: vec!["cargo *".to_owned()],
             deny_commands: vec!["curl *".to_owned(), "sudo *".to_owned()],
         };
-        install_tool_permissions(&server, &dir, &rules).expect("permission config is updated");
+        install_tool_permissions(&server, &dir, &rules, PermissionProfile::Chief)
+            .expect("permission config is updated");
         let path = dir.join(".pi/extensions/pi-permission-system/config.json");
         let parsed = Json::parse(&std::fs::read_to_string(path).expect("config readable")).expect("config is JSON");
         let permission = parsed.get("permission").expect("permission exists");
@@ -2028,6 +2093,7 @@ mod tests {
             tool_server: Some(server),
             instructions: Some("You are the chief.".to_owned()),
             permissions: PermissionRules::default(),
+            permission_profile: PermissionProfile::Chief,
         };
         let session = backend.launch(spec, Arc::new(NoopSink)).expect("chief script launches");
         let args = std::fs::read_to_string(&args_file).expect("script wrote its args");
@@ -2247,6 +2313,7 @@ mod tests {
             tool_server: None,
             instructions: None,
             permissions: PermissionRules::default(),
+            permission_profile: PermissionProfile::Standard,
         };
         let mut session = backend.launch(spec, Arc::new(NoopSink)).expect("script launches");
         let args = std::fs::read_to_string(&args_file).expect("script wrote its args");
@@ -2275,9 +2342,62 @@ mod tests {
             tool_server: None,
             instructions: None,
             permissions: PermissionRules::default(),
+            permission_profile: PermissionProfile::Standard,
         };
         let error = backend.launch(spec, Arc::new(NoopSink)).err().map(|error| error.0).unwrap_or_default();
         assert!(error.contains("orch-no-such-program-for-test"), "error names the program: {error}");
         assert!(error.contains("--mode rpc"), "error names the launch: {error}");
+    }
+
+    #[test]
+    fn assistant_profile_allows_project_reads_but_confines_writes_to_its_workdir() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("orch-pi-assistant-{}-{unique}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let server = ToolServer {
+            name: "orch".to_owned(),
+            command: PathBuf::from("/usr/local/bin/orch"),
+            args: vec!["mcp".to_owned(), "--assistant".to_owned()],
+        };
+        install_tool_permissions(&server, &dir, &PermissionRules::default(), PermissionProfile::Assistant)
+            .expect("assistant permission config is updated");
+        let path = dir.join(".pi/extensions/pi-permission-system/config.json");
+        let parsed = Json::parse(&std::fs::read_to_string(path).expect("config readable")).expect("config is JSON");
+        let permission = parsed.get("permission").expect("permission exists");
+        assert_eq!(
+            permission.get("path").and_then(|value| value.get("*")).and_then(Json::as_str),
+            Some("allow"),
+            "the assistant may read the project"
+        );
+        assert_eq!(
+            permission.get("external_directory").and_then(|value| value.get("*")).and_then(Json::as_str),
+            Some("allow"),
+            "the assistant may reach the project outside its workdir"
+        );
+        for tool in ["write", "edit"] {
+            let rules = permission.get(tool).expect("write/edit rules exist");
+            assert_eq!(rules.get("*").and_then(Json::as_str), Some("deny"), "{tool} is denied by default");
+            let allow_pattern = format!("{}/**", dir.to_string_lossy());
+            assert_eq!(
+                rules.get(&allow_pattern).and_then(Json::as_str),
+                Some("allow"),
+                "{tool} is allowed inside the assistant workdir"
+            );
+        }
+        assert_eq!(
+            permission.get("bash").and_then(|value| value.get("*")).and_then(Json::as_str),
+            Some("allow"),
+            "the assistant may run examples"
+        );
+        assert_eq!(
+            permission.get("mcp").and_then(|value| value.get("orch")).and_then(Json::as_str),
+            Some("allow"),
+            "the assistant's restricted MCP server is allowed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

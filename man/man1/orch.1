@@ -109,6 +109,14 @@ entry in pi's
 .I ~/.pi/agent/mcp.json
 and ordinary pi streams exclude
 .IR mcp__orch__* .
+An assistant stream is likewise added in memory when missing (workdir
+.I .orch/assistant
+with scratch
+.IR .orch/assistant/tmp );
+it may read the project but write only inside its workdir, receives only a restricted MCP server
+with the confirmed
+.B send_to_chief
+tool, and its turns, permission requests and crashes do not wake the chief.
 .PP
 The chief stream always runs.  Every other stream starts sleeping (status
 .IR sleeping )
@@ -253,6 +261,15 @@ rings the terminal bell when a stream starts waiting for permission or crashes.
 Serve supervisor commands as MCP tools over JSON-RPC 2.0 on stdin/stdout for the chief agent.
 Default actor is
 .IR chief-agent .
+With
+.BR \-\-assistant ,
+the server exposes only
+.B send_to_chief
+for the assistant stream; it needs
+.B \-\-chief
+.IR key
+to name the chief stream and defaults the actor to
+.IR assistant .
 .TP
 .B man
 .RB [ \-\-print ]
@@ -324,7 +341,21 @@ the key comes from the directory name.
 Actor name recorded in the journal for
 .B mcp
 actions; default
-.IR chief-agent .
+.IR chief-agent
+(or
+.I assistant
+with
+.BR \-\-assistant ).
+.TP
+.B \-\-assistant
+Run
+.B mcp
+as the assistant's restricted server exposing only
+.BR send_to_chief .
+.TP
+.BI \-\-chief " key"
+Chief stream key used by
+.BR "mcp \-\-assistant" .
 .TP
 .BI \-\-permission-policy " ask|auto"
 For
@@ -347,6 +378,13 @@ The local config is
 (written by
 .BR "orch init" ).
 Unknown fields are refused so a project-specific field cannot slip in.
+The root
+.I assistant
+key may be a stream key string or an object with
+.IR stream
+naming the assistant stream (normally the auto-created
+.IR assistant ),
+like the chief key.
 .PP
 .nf
 {
@@ -737,6 +775,14 @@ Refresh the board or quit; inside the Supervisor panel r reloads the config live
 .I supervisor unavailable \-\-\- reconnecting...
 while the supervisor is absent.
 .SH MCP TOOLS
+.B orch mcp\ \-\-assistant\ \-\-chief\ key
+exposes only
+.BR send_to_chief ,
+which requires
+.I confirmed:\ true
+and sends a prompt to the chief stream journaled under the assistant actor; the assistant has no
+tools to inspect or act on streams and does not wake the chief.
+.PP
 .B orch mcp
 exposes
 .BR list_streams ,
