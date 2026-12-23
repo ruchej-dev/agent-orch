@@ -20,18 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B37** Render Markdown in the person's own transcript messages
-  Why: The person's highlighted transcript block renders its text literally, so Markdown in the
-   owner's own messages is not formatted like agent replies.
-  Shape: Render person Prompt events through the same Markdown subset as agent messages
-   (headings, emphasis, inline code, links, lists, blockquotes, rules, code blocks and tables),
-   keep the cyan framed highlight background on every line, keep raw text for yank and no
-   sender prefix, and cover the rendered person block with tests and docs.
-  Done: Markdown in the person's own messages renders formatted inside the framed highlighted
-   block with code blocks and tables fitted to the pane width, raw yank text stays unchanged,
-   and tests/README/man/CHANGELOG cover it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 
 ## Next
@@ -66,6 +54,18 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor,crates/orch-core,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B37** Render Markdown in the person's own transcript messages
+  Why: The person's highlighted transcript block renders its text literally, so Markdown in the
+   owner's own messages is not formatted like agent replies.
+  Shape: Render person Prompt events through the same Markdown subset as agent messages
+   (headings, emphasis, inline code, links, lists, blockquotes, rules, code blocks and tables),
+   keep the cyan framed highlight background on every line, keep raw text for yank and no
+   sender prefix, and cover the rendered person block with tests and docs.
+  Done: Markdown in the person's own messages renders formatted inside the framed highlighted
+   block with code blocks and tables fitted to the pane width, raw yank text stays unchanged,
+   and tests/README/man/CHANGELOG cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `3e7a0ce`
+
 - `[x]` **B36** Drop the redundant you: prefix from highlighted person messages
   Why: The person's messages are already framed and highlighted, but every source line still
    carries the redundant you: prefix.
