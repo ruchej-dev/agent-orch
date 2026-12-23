@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=- state=idle base=53d2955 updated=2026-12-23
+STATE: milestone=M1 phase=A task=B31 state=doing base=53d2955 updated=2026-12-23
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -20,7 +20,7 @@ journaled shutdown_host tool for powering off the host when the work is done.
 
 ## Next
 
-Nothing is scheduled: 1 open task waits in `## Next`.
+B31 is next: Pin the assistant stream above the chief with a brain icon
 
 ## Index
 

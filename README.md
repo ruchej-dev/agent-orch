@@ -266,7 +266,8 @@ not edit pi settings, so a local model whose provider only exposes one level nee
 │   stream/agent · sleeping  ││ 🔧 bash: cargo test                                         │ │
 │   stream/catalog · sleeping││ 🔧 bash ok: 42 passed                                       │ │
 │   ──────────────────────── ││ — turn ended —                                              │ │
-│   🤖 chief · ⠋ working     ││ image: /tmp/shot.png                                        │ │
+│   🧠 assistant · idle      ││ image: /tmp/shot.png                                        │ │
+│   🤖 chief · ⠋ working     ││                                                             │ │
 └────────────────────────────┘└─────────────────────────────────────────────────────────────┘ │
 ┌ Permissions (0)────────────────────────────────────────────────────────────────────────────┐
 │ no open permission requests                                                                │
@@ -278,7 +279,10 @@ stream stream/core (stream/core) · ⠋ working · model opencode-go-2/deepseek-
 
 The chief stream shows a robot icon 🤖 to the left of its name in its row and at the left of its
 transcript title; its row is a single compact line with only the icon, name and status (no label
-or detail line), and messages from the chief use the robot icon instead of the `agent:` prefix. Working streams animate a braille spinner (⠋⠙⠹…) before `working` like pi's
+or detail line), and messages from the chief use the robot icon instead of the `agent:` prefix.
+The assistant stream is pinned directly above the chief with a brain icon 🧠 (also in its transcript
+title and prompt target) and stays selectable by normal navigation, but `Space` still toggles only
+between the chief and the last ordinary stream, never landing on the assistant. Working streams animate a braille spinner (⠋⠙⠹…) before `working` like pi's
 working indicator, so you can see an agent is thinking; sleeping streams are dim gray, working is
 bright yellow, waiting for permission bright red, crashed bright magenta, resuming bright cyan and
 idle bright green. Long transcript lines wrap;
@@ -333,7 +337,7 @@ full body.
   crash or unread events), wrapping around the board and loading its transcript; Russian `х`/`ъ`
   work too
 - `Space` — toggle between the chief stream and the last other stream selected before jumping
-  to the chief, loading the selected transcript
+  to the chief, loading the selected transcript (the assistant is never a Space target)
 - `i` or `Enter` — prompt input: the box wraps and grows with multi-line text and has a real
   cursor, and its prompt line names the target stream (`to dev`, or `to 🤖 chief` for the chief).
   Each stream keeps its own draft, cursor and prompt history with a merged global history
@@ -438,9 +442,9 @@ working when the backend streams reasoning, thinking level (when the backend rep
 unread and attention badges and last activity without repeating the provider/model: a stream waiting
 for permission or crashed shows `! N perm` or `! crashed`, and events that arrived on another stream
 since it was last viewed show `● N`. The header summarizes the board (`2 working · 1 waiting ·
-chief idle`, adding crashed and unread counts when present); the `chief` stream row is a single
-line pinned at the bottom of the pane under a horizontal divider, while the other streams form a
-scrolling list above it
+chief idle`, adding crashed and unread counts when present); the assistant and `chief` stream
+rows form a pinned bottom block under a horizontal divider (assistant above the single-line chief
+row), while the other streams form a scrolling list above it
 that keeps the selected card in view (and `Space` toggles between the chief and the last other
 stream selected before it), and `started:` lines use
 their own blue color in the transcript; the selected stream's provider/model, thinking level and

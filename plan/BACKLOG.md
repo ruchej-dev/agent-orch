@@ -19,11 +19,7 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-
-## Bugs
-
-## Next
-- `[ ]` **B31** Pin the assistant stream above the chief with a brain icon
+- `[~]` **B31** Pin the assistant stream above the chief with a brain icon
   Why: The assistant should sit beside the chief at the bottom of the stream list with a brain
    icon, while Space keeps toggling only the chief and the previous stream.
   Shape: Pin the assistant stream above the chief in the bottom block with a brain icon,
@@ -34,6 +30,10 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
    switch to it, it remains selectable by normal navigation, and tests/docs/CHANGELOG cover the
    behaviour.
   `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
+## Bugs
+
+## Next
 
 ## Done
 - `[x]` **B30** Chief row is one compact line and logs use icons for agent and tool

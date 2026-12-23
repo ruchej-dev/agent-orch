@@ -1199,6 +1199,7 @@ impl TuiApp {
     fn input_target_label(&self) -> String {
         match self.selected_key() {
             Some(key) if is_chief_stream(&key) => format!("{CHIEF_ICON} {key}"),
+            Some(key) if is_assistant_stream(&key) => format!("{ASSISTANT_ICON} {key}"),
             Some(key) => key.to_string(),
             None => "no stream".to_owned(),
         }
@@ -1471,7 +1472,7 @@ impl TuiApp {
                     && !self
                         .streams
                         .iter()
-                        .any(|view| !is_chief_stream(&view.key) && view.group.as_deref() == Some(group.as_str()))
+                        .any(|view| !is_pinned_stream(&view.key) && view.group.as_deref() == Some(group.as_str()))
                 {
                     self.selected_group = None;
                 }
@@ -3451,7 +3452,7 @@ impl TuiApp {
         let mut rows = Vec::new();
         let mut seen_groups: HashSet<String> = HashSet::new();
         for (index, view) in self.streams.iter().enumerate() {
-            if is_chief_stream(&view.key) {
+            if is_pinned_stream(&view.key) {
                 continue;
             }
             if let Some(group) = view.group.as_deref().filter(|group| !group.trim().is_empty()) {
@@ -3459,7 +3460,7 @@ impl TuiApp {
                     rows.push(StreamRow::Group(group.to_owned()));
                     if !self.collapsed_groups.contains(group) {
                         for (member_index, member) in self.streams.iter().enumerate() {
-                            if !is_chief_stream(&member.key) && member.group.as_deref() == Some(group) {
+                            if !is_pinned_stream(&member.key) && member.group.as_deref() == Some(group) {
                                 rows.push(StreamRow::Stream(member_index));
                             }
                         }
@@ -3474,6 +3475,9 @@ impl TuiApp {
 
     fn navigation_rows(&self) -> Vec<StreamRow> {
         let mut rows = self.top_rows();
+        if let Some(index) = self.streams.iter().position(|view| is_assistant_stream(&view.key)) {
+            rows.push(StreamRow::Stream(index));
+        }
         if let Some(index) = self.streams.iter().position(|view| is_chief_stream(&view.key)) {
             rows.push(StreamRow::Stream(index));
         }
@@ -3512,22 +3516,25 @@ impl TuiApp {
             .streams
             .iter()
             .enumerate()
-            .filter(|(_, view)| !is_chief_stream(&view.key))
+            .filter(|(_, view)| !is_pinned_stream(&view.key))
             .map(|(index, _)| index)
             .collect();
+        if let Some(index) = self.streams.iter().position(|view| is_assistant_stream(&view.key)) {
+            order.push(index);
+        }
         if let Some(index) = self.streams.iter().position(|view| is_chief_stream(&view.key)) {
             order.push(index);
         }
         order
     }
 
-    /// Toggles Space between the chief stream and the last non-chief stream selected before it.
+    /// Toggles Space between the chief stream and the last other ordinary stream selected before it.
     fn toggle_chief(&mut self) -> Option<Action> {
         let selected_is_chief = self.selected_key().is_some_and(|key| is_chief_stream(&key));
         if selected_is_chief {
             let previous = self.return_stream.take();
             let index = previous
-                .and_then(|key| self.streams.iter().position(|view| view.key == key && !is_chief_stream(&view.key)));
+                .and_then(|key| self.streams.iter().position(|view| view.key == key && !is_pinned_stream(&view.key)));
             if let Some(index) = index {
                 self.select_stream(index);
             }
@@ -3535,7 +3542,9 @@ impl TuiApp {
         }
         match self.streams.iter().position(|view| is_chief_stream(&view.key)) {
             Some(index) => {
-                if let Some(key) = self.selected_key() {
+                if let Some(key) = self.selected_key()
+                    && !is_assistant_stream(&key)
+                {
                     self.return_stream = Some(key);
                 }
                 if self.selected != index {
@@ -3582,10 +3591,10 @@ impl TuiApp {
         None
     }
 
-    /// Remembers the selected non-chief stream as Space's return target after the chief.
+    /// Remembers the selected ordinary stream as Space's return target after the chief.
     fn remember_selection(&mut self) {
         if let Some(key) = self.selected_key()
-            && !is_chief_stream(&key)
+            && !is_pinned_stream(&key)
         {
             self.return_stream = Some(key);
         }
@@ -3962,6 +3971,9 @@ impl TuiApp {
         let mut head_spans = vec![Span::styled(marker.to_owned(), base.fg(status_style).add_modifier(Modifier::BOLD))];
         if is_chief_stream(&view.key) {
             head_spans.push(Span::styled(format!("{CHIEF_ICON} "), base.fg(status_style).add_modifier(Modifier::BOLD)));
+        } else if is_assistant_stream(&view.key) {
+            head_spans
+                .push(Span::styled(format!("{ASSISTANT_ICON} "), base.fg(status_style).add_modifier(Modifier::BOLD)));
         }
         head_spans.extend([
             Span::styled(view.key.to_string(), base.fg(status_style).add_modifier(Modifier::BOLD)),
@@ -4023,7 +4035,7 @@ impl TuiApp {
         let members: Vec<&StreamView> = self
             .streams
             .iter()
-            .filter(|view| !is_chief_stream(&view.key) && view.group.as_deref() == Some(group))
+            .filter(|view| !is_pinned_stream(&view.key) && view.group.as_deref() == Some(group))
             .collect();
         let selected = self.selected_group.as_deref() == Some(group);
         let base = if selected {
@@ -4077,16 +4089,22 @@ impl TuiApp {
         if inner.width == 0 || inner.height == 0 {
             return;
         }
+        let assistant_index = self.streams.iter().position(|view| is_assistant_stream(&view.key));
         let chief_index = self.streams.iter().position(|view| is_chief_stream(&view.key));
         let top_rows = self.top_rows();
         let has_others = !top_rows.is_empty();
-        let chief_rows = match chief_index {
-            Some(_) if !has_others => 1,
-            Some(_) => 2,
-            None => 0,
-        };
-        let chief_height = u16::try_from(chief_rows).unwrap_or(0).min(inner.height);
-        let top_height = inner.height.saturating_sub(chief_height);
+        let mut bottom_lines: Vec<Line<'static>> = Vec::new();
+        if has_others && (assistant_index.is_some() || chief_index.is_some()) {
+            bottom_lines.push(Line::styled("─".repeat(inner_width), Style::default().fg(self.palette.muted)));
+        }
+        if let Some(index) = assistant_index {
+            bottom_lines.extend(self.stream_lines(index));
+        }
+        if let Some(index) = chief_index {
+            bottom_lines.extend(self.stream_lines(index));
+        }
+        let bottom_height = u16::try_from(bottom_lines.len()).unwrap_or(0).min(inner.height);
+        let top_height = inner.height.saturating_sub(bottom_height);
         let top_area = Rect::new(inner.x, inner.y, inner.width, top_height);
         if has_others && top_height > 0 {
             let entries: Vec<(StreamRow, Vec<Line<'static>>)> = top_rows
@@ -4124,16 +4142,12 @@ impl TuiApp {
             visible_lines.truncate(available.max(1));
             frame.render_widget(Paragraph::new(Text::from(visible_lines)), top_area);
         }
-        if let Some(index) = chief_index
-            && chief_height > 0
-        {
-            let mut lines = Vec::new();
-            if has_others && chief_height >= 2 {
-                lines.push(Line::styled("─".repeat(inner_width), Style::default().fg(self.palette.muted)));
-            }
-            lines.extend(self.stream_lines(index));
-            let chief_area = Rect::new(inner.x, inner.y.saturating_add(top_height), inner.width, chief_height);
-            frame.render_widget(Paragraph::new(Text::from(lines)), chief_area);
+        if bottom_height > 0 {
+            let available = usize::from(bottom_height);
+            let start = bottom_lines.len().saturating_sub(available);
+            let shown: Vec<Line<'static>> = bottom_lines.into_iter().skip(start).collect();
+            let bottom_area = Rect::new(inner.x, inner.y.saturating_add(top_height), inner.width, bottom_height);
+            frame.render_widget(Paragraph::new(Text::from(shown)), bottom_area);
         }
     }
 
@@ -4215,7 +4229,13 @@ impl TuiApp {
                 line
             })
             .collect();
-        let icon = if is_chief_stream(&view.key) { format!("{CHIEF_ICON} ") } else { String::new() };
+        let icon = if is_chief_stream(&view.key) {
+            format!("{CHIEF_ICON} ")
+        } else if is_assistant_stream(&view.key) {
+            format!("{ASSISTANT_ICON} ")
+        } else {
+            String::new()
+        };
         let search_suffix = match &self.last_search {
             Some(query) if !query.is_empty() => format!(" · /{query}"),
             _ => String::new(),
@@ -5743,12 +5763,21 @@ fn format_usage_summary(usage: &UsageSummary) -> String {
 }
 
 const CHIEF_ICON: &str = "🤖";
+const ASSISTANT_ICON: &str = "🧠";
 const TOOL_ICON: &str = "🔧";
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_INTERVAL: Duration = Duration::from_millis(80);
 
 fn is_chief_stream(key: &StreamKey) -> bool {
     key.as_str() == "chief"
+}
+
+fn is_assistant_stream(key: &StreamKey) -> bool {
+    key.as_str() == "assistant"
+}
+
+fn is_pinned_stream(key: &StreamKey) -> bool {
+    is_chief_stream(key) || is_assistant_stream(key)
 }
 
 fn pane_title(focused: bool, title: &str) -> String {
@@ -7568,6 +7597,92 @@ mod tests {
         assert!(
             solo.last_error.as_deref().is_some_and(|error| error.contains("chief")),
             "Space without a chief stream says so"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn assistant_is_pinned_above_the_chief_with_a_brain_icon_and_space_skips_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let view = |name: &str| StreamView {
+            key: StreamKey::new(name).expect("valid key"),
+            workdir: PathBuf::from(format!("/tmp/{name}")),
+            label: None,
+            group: None,
+            backend: "fake".to_owned(),
+            model: ModelChoice { provider: Some("p".to_owned()), model: "m".to_owned() },
+            status: Status::Idle,
+            exit_code: None,
+            pending_prompts: 0,
+            open_permissions: Vec::new(),
+            usage: UsageSummary::default(),
+            thinking_level: None,
+            resources: None,
+            reasoning: None,
+            reasoning_finished: false,
+        };
+        let mut app = TuiApp::new();
+        app.streams = vec![view("dev"), view("assistant"), view("chief")];
+        let snap = snapshot(&app, 80, 24)?;
+        let left = left_panel(&snap);
+        let lines: Vec<&str> = left.lines().collect();
+        let dev_row = lines.iter().position(|line| line.contains("dev ·")).ok_or("dev row")?;
+        let assistant_row = lines.iter().position(|line| line.contains("assistant ·")).ok_or("assistant row")?;
+        let chief_row = lines.iter().position(|line| line.contains("chief ·")).ok_or("chief row")?;
+        let divider_row = lines
+            .iter()
+            .enumerate()
+            .skip(dev_row.saturating_add(1))
+            .find(|(_, line)| line.contains("────"))
+            .map(|(index, _)| index)
+            .ok_or("divider row")?;
+        assert!(dev_row < divider_row && divider_row < assistant_row, "the divider sits above the pinned pair: {left}");
+        assert!(assistant_row < chief_row, "the assistant sits above the chief: {left}");
+        let assistant_line = lines.get(assistant_row).ok_or("assistant line")?;
+        let brain_at = assistant_line.find(ASSISTANT_ICON).ok_or("brain icon")?;
+        let name_at = assistant_line.find("assistant").ok_or("assistant name")?;
+        assert!(brain_at < name_at, "the brain icon sits left of the assistant name: {left}");
+
+        let action = press(&mut app, KeyCode::Char(' '));
+        assert!(action.is_none(), "Space only selects the stream");
+        assert_eq!(
+            app.selected_key().map(|key| key.as_str().to_owned()),
+            Some("chief".to_owned()),
+            "Space jumps to the chief, never to the assistant"
+        );
+        let chief_snap = snapshot(&app, 80, 24)?;
+        assert!(
+            chief_snap.lines().any(|line| { line.contains(CHIEF_ICON) && line.contains("Stream `chief`") }),
+            "the chief transcript title keeps the robot icon: {chief_snap}"
+        );
+        let _ = app.take_refresh();
+        let _ = press(&mut app, KeyCode::Char(' '));
+        assert_eq!(
+            app.selected_key().map(|key| key.as_str().to_owned()),
+            Some("dev".to_owned()),
+            "Space returns to the last ordinary stream"
+        );
+
+        let _ = press(&mut app, KeyCode::Char('j'));
+        assert_eq!(
+            app.selected_key().map(|key| key.as_str().to_owned()),
+            Some("assistant".to_owned()),
+            "the assistant remains selectable by normal navigation"
+        );
+        let assistant_snap = snapshot(&app, 80, 24)?;
+        assert!(
+            assistant_snap.lines().any(|line| { line.contains(ASSISTANT_ICON) && line.contains("Stream `assistant`") }),
+            "the assistant transcript title shows the brain icon: {assistant_snap}"
+        );
+        let _ = app.take_refresh();
+        let _ = press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.selected_key().map(|key| key.as_str().to_owned()), Some("chief".to_owned()));
+        let _ = app.take_refresh();
+        let _ = press(&mut app, KeyCode::Char(' '));
+        assert_eq!(
+            app.selected_key().map(|key| key.as_str().to_owned()),
+            Some("dev".to_owned()),
+            "Space from the assistant returns to the last ordinary stream, not the assistant"
         );
         Ok(())
     }

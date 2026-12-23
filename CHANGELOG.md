@@ -5,6 +5,12 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ## Unreleased
 
+### Added
+
+- The assistant stream is pinned directly above the chief with a brain icon (also in its
+  transcript title and prompt target), remains reachable by normal navigation, and is excluded
+  from the Space chief toggle's targets (B31).
+
 ### Changed
 
 - The chief stream row is one compact line with only the robot icon, name and status (no label or
