@@ -31,6 +31,7 @@ mod runtime;
 pub mod server;
 mod state;
 mod supervisor;
+mod tasks;
 
 pub use assistant::{assistant_system_prompt, ensure_assistant};
 pub use chief::{chief_system_prompt, ensure_chief};
@@ -46,3 +47,4 @@ pub use supervisor::{
     ChiefAccess, ChiefAccessRule, ChiefAccessUpdate, OpenPermission, ReloadSummary, SendCommand, SendOutcome,
     Supervisor, SupervisorConfig, SupervisorError, SupervisorEvent,
 };
+pub use tasks::{Task, TaskStatus, TaskUpdate};

@@ -24,6 +24,7 @@ use crate::config::{ChiefPermissionPolicy, StreamSpec, WorkspaceConfig};
 use crate::journal::Journal;
 use crate::runtime::{LoggedEvent, StreamRuntime, StreamView};
 use crate::state::{LoadedStream, StateStore, StreamRecord};
+use crate::tasks::{self, Task, TaskStatus, TaskUpdate};
 
 /// A supervisor command failed, with a sentence a reader can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -278,31 +279,98 @@ pub enum SupervisorEvent {
         /// Whether the latest reasoning block finished (for example at turn end).
         finished: bool,
     },
+    /// The chief's ordered task list changed.
+    Tasks {
+        /// The whole ordered task list, top to bottom.
+        tasks: Vec<Task>,
+    },
 }
 
 enum Command {
-    RegisterBackend { name: String, backend: Box<dyn AgentBackend> },
+    RegisterBackend {
+        name: String,
+        backend: Box<dyn AgentBackend>,
+    },
     AddStream(StreamSpec),
-    Send { key: StreamKey, sent_by: String, action: SendCommand },
-    SetModel { key: StreamKey, model: ModelChoice },
-    SetGroup { key: StreamKey, group: Option<String> },
-    SetThinkingLevel { key: StreamKey, level: String },
-    Answer { key: StreamKey, answered_by: String, answer: PermissionAnswer },
+    Send {
+        key: StreamKey,
+        sent_by: String,
+        action: SendCommand,
+    },
+    SetModel {
+        key: StreamKey,
+        model: ModelChoice,
+    },
+    SetGroup {
+        key: StreamKey,
+        group: Option<String>,
+    },
+    SetThinkingLevel {
+        key: StreamKey,
+        level: String,
+    },
+    Answer {
+        key: StreamKey,
+        answered_by: String,
+        answer: PermissionAnswer,
+    },
     Restart(StreamKey),
-    NewSession { key: StreamKey, by: String },
-    StartStream { key: StreamKey, by: String },
-    StopStream { key: StreamKey, by: String },
-    Shell { key: StreamKey, command: String, exclude_from_context: bool },
-    Notify { from: String, message: String },
+    NewSession {
+        key: StreamKey,
+        by: String,
+    },
+    StartStream {
+        key: StreamKey,
+        by: String,
+    },
+    StopStream {
+        key: StreamKey,
+        by: String,
+    },
+    Shell {
+        key: StreamKey,
+        command: String,
+        exclude_from_context: bool,
+    },
+    Notify {
+        from: String,
+        message: String,
+    },
     Reload,
     ListStreams,
     ListPermissions,
     Stream(StreamKey),
     AvailableModels(StreamKey),
-    RecentEvents { key: StreamKey, limit: Option<usize> },
+    RecentEvents {
+        key: StreamKey,
+        limit: Option<usize>,
+    },
     ChiefAccess,
-    UpdateChiefAccess { actor: String, update: ChiefAccessUpdate },
-    ShutdownHost { actor: String },
+    UpdateChiefAccess {
+        actor: String,
+        update: ChiefAccessUpdate,
+    },
+    ListTasks,
+    AddTask {
+        actor: String,
+        id: String,
+        title: String,
+        stream: Option<String>,
+        status: TaskStatus,
+        position: Option<usize>,
+    },
+    UpdateTask {
+        actor: String,
+        id: String,
+        update: TaskUpdate,
+    },
+    RemoveTask {
+        actor: String,
+        id: String,
+    },
+    ShutdownHost {
+        actor: String,
+    },
     Subscribe,
 }
 
@@ -317,6 +385,7 @@ enum Response {
     Subscription(Receiver<SupervisorEvent>),
     Reloaded(ReloadSummary),
     ChiefAccess(Box<ChiefAccess>),
+    Tasks(Vec<Task>),
 }
 
 enum Message {
@@ -344,15 +413,18 @@ impl Supervisor {
         if config.event_ring == 0 {
             return Err(SupervisorError::new("the event ring capacity must be at least 1"));
         }
-        let loaded = match &config.state_dir {
-            Some(dir) => StateStore::new(dir.clone()).load(config.event_ring)?,
-            None => Vec::new(),
+        let (loaded, tasks) = match &config.state_dir {
+            Some(dir) => {
+                let store = StateStore::new(dir.clone());
+                (store.load(config.event_ring)?, store.load_tasks()?)
+            }
+            None => (Vec::new(), Vec::new()),
         };
         let (tx, rx) = mpsc::channel();
         let loop_tx = tx.clone();
         let join = std::thread::Builder::new()
             .name("orch-supervisor".to_owned())
-            .spawn(move || run_loop(rx, loop_tx, config, loaded))
+            .spawn(move || run_loop(rx, loop_tx, config, loaded, tasks))
             .map_err(|error| SupervisorError::new(format!("cannot start the supervisor thread: {error}")))?;
         Ok(Self { tx, join: Some(join) })
     }
@@ -616,6 +688,65 @@ impl Supervisor {
         }
     }
 
+    /// The chief's ordered task list, top to bottom.
+    pub fn list_tasks(&self) -> Result<Vec<Task>, SupervisorError> {
+        match self.request(Command::ListTasks)? {
+            Response::Tasks(tasks) => Ok(tasks),
+            other => Err(wrong_reply("list_tasks", &other)),
+        }
+    }
+
+    /// Adds a task to the ordered list on behalf of a named client and returns the whole list.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_task(
+        &self,
+        actor: impl Into<String>,
+        id: impl Into<String>,
+        title: impl Into<String>,
+        stream: Option<String>,
+        status: TaskStatus,
+        position: Option<usize>,
+    ) -> Result<Vec<Task>, SupervisorError> {
+        let actor = actor.into();
+        if actor.trim().is_empty() {
+            return Err(SupervisorError::new("a task change needs a non-empty `actor`"));
+        }
+        let command = Command::AddTask { actor, id: id.into(), title: title.into(), stream, status, position };
+        match self.request(command)? {
+            Response::Tasks(tasks) => Ok(tasks),
+            other => Err(wrong_reply("add_task", &other)),
+        }
+    }
+
+    /// Applies a title, stream, status or position change to one task and returns the whole list.
+    pub fn update_task(
+        &self,
+        actor: impl Into<String>,
+        id: impl Into<String>,
+        update: TaskUpdate,
+    ) -> Result<Vec<Task>, SupervisorError> {
+        let actor = actor.into();
+        if actor.trim().is_empty() {
+            return Err(SupervisorError::new("a task change needs a non-empty `actor`"));
+        }
+        match self.request(Command::UpdateTask { actor, id: id.into(), update })? {
+            Response::Tasks(tasks) => Ok(tasks),
+            other => Err(wrong_reply("update_task", &other)),
+        }
+    }
+
+    /// Removes one task from the ordered list and returns the whole list.
+    pub fn remove_task(&self, actor: impl Into<String>, id: impl Into<String>) -> Result<Vec<Task>, SupervisorError> {
+        let actor = actor.into();
+        if actor.trim().is_empty() {
+            return Err(SupervisorError::new("a task change needs a non-empty `actor`"));
+        }
+        match self.request(Command::RemoveTask { actor, id: id.into() })? {
+            Response::Tasks(tasks) => Ok(tasks),
+            other => Err(wrong_reply("remove_task", &other)),
+        }
+    }
+
     /// Reloads the workspace config file, applying new streams, settings and removals live.
     pub fn reload(&self) -> Result<ReloadSummary, SupervisorError> {
         match self.request(Command::Reload)? {
@@ -669,11 +800,18 @@ fn wrong_reply(command: &str, response: &Response) -> SupervisorError {
         Response::Subscription(_) => "a subscription",
         Response::Reloaded(_) => "a reload summary",
         Response::ChiefAccess(_) => "the chief access summary",
+        Response::Tasks(_) => "a task list",
     };
     SupervisorError::new(format!("the supervisor answered `{command}` with {kind} instead of its own reply"))
 }
 
-fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: SupervisorConfig, loaded: Vec<LoadedStream>) {
+fn run_loop(
+    receiver: Receiver<Message>,
+    tx: Sender<Message>,
+    config: SupervisorConfig,
+    loaded: Vec<LoadedStream>,
+    tasks: Vec<Task>,
+) {
     let SupervisorConfig {
         event_ring,
         journal,
@@ -735,6 +873,7 @@ fn run_loop(receiver: Receiver<Message>, tx: Sender<Message>, config: Supervisor
         backends: HashMap::new(),
         streams,
         order,
+        tasks,
         subscribers: Vec::new(),
     };
     let interval = resource_sample_interval.max(Duration::from_millis(1));
@@ -781,6 +920,7 @@ struct LoopState {
     backends: HashMap<String, Box<dyn AgentBackend>>,
     streams: HashMap<StreamKey, StreamRuntime>,
     order: Vec<StreamKey>,
+    tasks: Vec<Task>,
     subscribers: Vec<Sender<SupervisorEvent>>,
 }
 
@@ -887,6 +1027,12 @@ impl LoopState {
             Command::UpdateChiefAccess { actor, update } => {
                 self.update_chief_access(&actor, update).map(|access| Response::ChiefAccess(Box::new(access)))
             }
+            Command::ListTasks => Ok(Response::Tasks(self.tasks.clone())),
+            Command::AddTask { actor, id, title, stream, status, position } => {
+                self.add_task(&actor, &id, &title, stream.as_deref(), status, position).map(Response::Tasks)
+            }
+            Command::UpdateTask { actor, id, update } => self.update_task(&actor, &id, update).map(Response::Tasks),
+            Command::RemoveTask { actor, id } => self.remove_task(&actor, &id).map(Response::Tasks),
             Command::ShutdownHost { actor } => self.shutdown_host(&actor).map(|()| Response::Unit),
             Command::Subscribe => {
                 let (sender, receiver) = mpsc::channel();
@@ -894,6 +1040,59 @@ impl LoopState {
                 Ok(Response::Subscription(receiver))
             }
         }
+    }
+
+    fn add_task(
+        &mut self,
+        actor: &str,
+        id: &str,
+        title: &str,
+        stream: Option<&str>,
+        status: TaskStatus,
+        position: Option<usize>,
+    ) -> Result<Vec<Task>, SupervisorError> {
+        let next = tasks::add_task(&self.tasks, id, title, stream, status, position).map_err(SupervisorError::new)?;
+        let at = position.unwrap_or(self.tasks.len());
+        let task =
+            next.get(at).cloned().ok_or_else(|| SupervisorError::new("the added task is missing from the list"))?;
+        self.commit_tasks("add", actor, next, &task, position)
+    }
+
+    fn update_task(&mut self, actor: &str, id: &str, update: TaskUpdate) -> Result<Vec<Task>, SupervisorError> {
+        let position = update.position;
+        let next = tasks::update_task(&self.tasks, id, update).map_err(SupervisorError::new)?;
+        let wanted = id.trim();
+        let task = next
+            .iter()
+            .find(|task| task.id == wanted)
+            .cloned()
+            .ok_or_else(|| SupervisorError::new(format!("task `{wanted}` is missing after the update")))?;
+        self.commit_tasks("update", actor, next, &task, position)
+    }
+
+    fn remove_task(&mut self, actor: &str, id: &str) -> Result<Vec<Task>, SupervisorError> {
+        let (next, removed) = tasks::remove_task(&self.tasks, id).map_err(SupervisorError::new)?;
+        self.commit_tasks("remove", actor, next, &removed, None)
+    }
+
+    fn commit_tasks(
+        &mut self,
+        action: &str,
+        actor: &str,
+        next: Vec<Task>,
+        task: &Task,
+        position: Option<usize>,
+    ) -> Result<Vec<Task>, SupervisorError> {
+        if actor.trim().is_empty() {
+            return Err(SupervisorError::new("a task change needs a non-empty `actor`"));
+        }
+        if let Some(store) = &self.state {
+            store.write_tasks(&next)?;
+        }
+        self.journal.record_task(actor, action, task, position)?;
+        self.tasks = next;
+        broadcast(&mut self.subscribers, SupervisorEvent::Tasks { tasks: self.tasks.clone() });
+        Ok(self.tasks.clone())
     }
 
     fn build_chief_access(&self) -> ChiefAccess {

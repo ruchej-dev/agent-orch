@@ -14,9 +14,10 @@ use orch_core::StreamKey;
 use orch_core::json::Json;
 use orch_core::jsonl::JsonlReader;
 
-use crate::protocol::{chief_access_from_json, chief_access_update_to_json, stream_view_from_json};
+use crate::protocol::{chief_access_from_json, chief_access_update_to_json, stream_view_from_json, tasks_from_json};
 use crate::runtime::StreamView;
 use crate::supervisor::{ChiefAccess, ChiefAccessUpdate};
+use crate::tasks::Task;
 
 /// The client could not reach or understand the supervisor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +120,12 @@ impl SocketClient {
             ("group", group.map(Json::string).unwrap_or(Json::Null)),
         ]))?;
         stream_view_from_json(&result).map_err(|error| ClientError::new(error.0))
+    }
+
+    /// Fetches the chief's ordered task list.
+    pub fn list_tasks(&mut self) -> Result<Vec<Task>, ClientError> {
+        let result = self.request(Json::object(vec![("command", Json::string("list_tasks"))]))?;
+        tasks_from_json(&result).map_err(|error| ClientError::new(error.0))
     }
 
     /// Subscribes this connection to pushed supervisor events.

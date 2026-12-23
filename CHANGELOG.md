@@ -15,6 +15,13 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Added
 
+- The chief can maintain an ordered task list through confirmed MCP tools (`list_tasks`,
+  `add_task`, `update_task`, `remove_task`): each task has a chief-chosen short id, a title, an
+  optional stream group and a `queued`, `done` or `cancelled` status, changes are journaled and
+  persisted in `.orch/tasks.json`; `orch tui` shows it read-only in a task sidebar that cycles with
+  `T` or `/tasks` between narrow (id and colored status), expanded (titles and stream group
+  headers with counts) and hidden, while scrolling long lists (D8).
+
 - `orch tui` select/copy mode (`s` or `/select`) is now an explicit modal vim-like log cursor over
   the rendered transcript: `h`/`j`/`k`/`l`, arrows, `w`/`b`/`e`, `0`/`^`/`$`, `gg`/`G`, counts
   and paging move the cursor, `v`/`V` make characterwise/linewise visual selections with `o` to

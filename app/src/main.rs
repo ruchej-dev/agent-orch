@@ -724,6 +724,7 @@ fn format_lifecycle_event(event: &SupervisorEvent) -> Option<String> {
         SupervisorEvent::Notice { from, message } => Some(format!("notice from {from}: {message}")),
         SupervisorEvent::ResourcesChanged { .. } => None,
         SupervisorEvent::Reasoning { .. } => None,
+        SupervisorEvent::Tasks { .. } => None,
     }
 }
 

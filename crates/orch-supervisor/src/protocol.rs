@@ -21,6 +21,7 @@ use orch_core::{
 use crate::config::ChiefPermissionPolicy;
 use crate::runtime::{LoggedEvent, StreamView};
 use crate::supervisor::{ChiefAccess, ChiefAccessRule, ChiefAccessUpdate, OpenPermission, SupervisorEvent};
+use crate::tasks::{Task, TaskStatus};
 
 /// A protocol record did not match the schema, in a sentence a reader can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -760,6 +761,93 @@ pub fn chief_access_update_from_json(json: &Json) -> Result<ChiefAccessUpdate, P
     Ok(ChiefAccessUpdate { policy, permission_rules, overrides })
 }
 
+/// Serializes one ordered-list task.
+pub fn task_to_json(task: &Task) -> Json {
+    Json::object(vec![
+        ("id", Json::string(task.id.clone())),
+        ("title", Json::string(task.title.clone())),
+        ("status", Json::string(task.status.word())),
+        ("stream", task.stream.as_deref().map(Json::string).unwrap_or(Json::Null)),
+    ])
+}
+
+/// Parses one ordered-list task, refusing unknown fields and malformed values.
+pub fn task_from_json(json: &Json) -> Result<Task, ProtocolError> {
+    let Some(fields) = json.as_object() else {
+        return Err(ProtocolError::new(format!("a task must be an object, found {}", json.kind())));
+    };
+    let mut id = None;
+    let mut title = None;
+    let mut status = None;
+    let mut stream = None;
+    for (name, value) in fields {
+        match name.as_str() {
+            "id" => match value {
+                Json::String(text) if !text.trim().is_empty() => id = Some(text.clone()),
+                Json::String(_) => return Err(ProtocolError::new("`task.id` must not be empty")),
+                other => {
+                    return Err(ProtocolError::new(format!("`task.id` must be a string, found {}", other.kind())));
+                }
+            },
+            "title" => match value {
+                Json::String(text) if !text.trim().is_empty() => title = Some(text.clone()),
+                Json::String(_) => return Err(ProtocolError::new("`task.title` must not be empty")),
+                other => {
+                    return Err(ProtocolError::new(format!("`task.title` must be a string, found {}", other.kind())));
+                }
+            },
+            "status" => match value {
+                Json::String(text) => {
+                    let parsed = TaskStatus::from_word(text).ok_or_else(|| {
+                        ProtocolError::new(format!("unknown task status `{text}` (expected queued, done or cancelled)"))
+                    })?;
+                    status = Some(parsed);
+                }
+                other => {
+                    return Err(ProtocolError::new(format!("`task.status` must be a string, found {}", other.kind())));
+                }
+            },
+            "stream" => match value {
+                Json::Null => stream = None,
+                Json::String(text) if !text.trim().is_empty() => stream = Some(text.clone()),
+                Json::String(_) => {
+                    return Err(ProtocolError::new("`task.stream` must not be empty; send null to clear it"));
+                }
+                other => {
+                    return Err(ProtocolError::new(format!(
+                        "`task.stream` must be a string or null, found {}",
+                        other.kind()
+                    )));
+                }
+            },
+            other => {
+                return Err(ProtocolError::new(format!(
+                    "unknown field `{other}` in a task (allowed: id, title, status, stream)"
+                )));
+            }
+        }
+    }
+    Ok(Task {
+        id: id.ok_or_else(|| ProtocolError::new("task is missing `id`"))?,
+        title: title.ok_or_else(|| ProtocolError::new("task is missing `title`"))?,
+        status: status.ok_or_else(|| ProtocolError::new("task is missing `status`"))?,
+        stream,
+    })
+}
+
+/// Serializes the ordered task list as the `{"tasks": [...]}` reply payload.
+pub fn tasks_to_json(tasks: &[Task]) -> Json {
+    Json::object(vec![("tasks", Json::array(tasks.iter().map(task_to_json).collect()))])
+}
+
+/// Parses the `tasks` array of a list reply or `tasks` push event.
+pub fn tasks_from_json(json: &Json) -> Result<Vec<Task>, ProtocolError> {
+    let Some(items) = json.get("tasks").and_then(Json::as_array) else {
+        return Err(ProtocolError::new("the task reply is missing a `tasks` array"));
+    };
+    items.iter().map(task_from_json).collect()
+}
+
 /// Serializes a supervisor report as a pushed event record.
 pub fn supervisor_event_to_json(event: &SupervisorEvent) -> Json {
     match event {
@@ -833,6 +921,11 @@ pub fn supervisor_event_to_json(event: &SupervisorEvent) -> Json {
             ("stream", Json::string(key.as_str())),
             ("reasoning", reasoning.as_deref().map(Json::string).unwrap_or(Json::Null)),
             ("finished", Json::Bool(*finished)),
+        ]),
+        SupervisorEvent::Tasks { tasks } => Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("tasks")),
+            ("tasks", Json::array(tasks.iter().map(task_to_json).collect())),
         ]),
     }
 }

@@ -15,9 +15,13 @@ use orch_core::jsonl::JsonlReader;
 use orch_core::{Status, StreamKey, UsageSummary};
 
 use crate::config::{StreamSpec, stream_spec_from_json, stream_spec_to_json};
-use crate::protocol::{logged_event_from_json, logged_event_to_json, usage_summary_from_json, usage_summary_to_json};
+use crate::protocol::{
+    logged_event_from_json, logged_event_to_json, tasks_from_json, tasks_to_json, usage_summary_from_json,
+    usage_summary_to_json,
+};
 use crate::runtime::LoggedEvent;
 use crate::supervisor::SupervisorError;
+use crate::tasks::{Task, validate_tasks};
 
 /// One stream's persisted snapshot: its config profile plus what it was doing and how to resume.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +64,41 @@ impl StateStore {
 
     fn log_path(&self, key: &StreamKey) -> PathBuf {
         self.logs_dir().join(format!("{}.jsonl", key.as_str()))
+    }
+
+    fn tasks_path(&self) -> PathBuf {
+        self.root.join("tasks.json")
+    }
+
+    pub(crate) fn load_tasks(&self) -> Result<Vec<Task>, SupervisorError> {
+        let path = self.tasks_path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(SupervisorError::new(format!("cannot read task list `{}`: {error}", path.display())));
+            }
+        };
+        let json = Json::parse(&text)
+            .map_err(|error| SupervisorError::new(format!("malformed task list `{}`: {error}", path.display())))?;
+        let tasks = tasks_from_json(&json)
+            .map_err(|error| SupervisorError::new(format!("invalid task list `{}`: {}", path.display(), error.0)))?;
+        validate_tasks(tasks)
+            .map_err(|message| SupervisorError::new(format!("invalid task list `{}`: {message}", path.display())))
+    }
+
+    pub(crate) fn write_tasks(&self, tasks: &[Task]) -> Result<(), SupervisorError> {
+        std::fs::create_dir_all(&self.root).map_err(|error| {
+            SupervisorError::new(format!("cannot create state directory `{}`: {error}", self.root.display()))
+        })?;
+        let path = self.tasks_path();
+        let temp = self.root.join("tasks.json.tmp");
+        let mut line = tasks_to_json(tasks).to_json_string();
+        line.push('\n');
+        std::fs::write(&temp, line)
+            .map_err(|error| SupervisorError::new(format!("cannot write task list `{}`: {error}", temp.display())))?;
+        std::fs::rename(&temp, &path)
+            .map_err(|error| SupervisorError::new(format!("cannot replace task list `{}`: {error}", path.display())))
     }
 
     pub(crate) fn write_record(&self, record: &StreamRecord) -> Result<(), SupervisorError> {

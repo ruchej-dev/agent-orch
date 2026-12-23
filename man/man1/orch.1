@@ -614,16 +614,17 @@ focused pane and active mode, fitted to the terminal width without clipping, whi
 permission notices stay in the banner line above.
 .TP
 .B Tab / h / l
-Cycle focus between streams, log and permissions; h and l move to the previous or next pane.  On
-terminals narrower than 80 columns only the focused pane is drawn, and Tab reaches all three.
+Cycle focus between streams, log, tasks (when the sidebar is shown) and permissions; h and l move
+to the previous or next pane.  On terminals narrower than 80 columns only the focused pane is
+drawn, and Tab reaches every visible pane.
 .TP
 .B o
-Toggle zoom: expand the focused pane, such as the transcript, to the full body and hide the other
-panes; press o again to restore the split layout.  Zoom uses o rather than Z so it cannot be
-confused with z sleep.
+Toggle zoom: expand the focused pane, such as the transcript or the task sidebar, to the full body
+and hide the other panes; press o again to restore the split layout.  Zoom uses o rather than Z so
+it cannot be confused with z sleep.
 .TP
 .B j / k
-Move in the focused list; when the log is focused, scroll it by a line.  A count prefix repeats
+Move in the focused list; when the log or task sidebar is focused, scroll it by a line.  A count prefix repeats
 the motion (for example 5j or 3k) while no permission request is waiting, because digits answer
 open permission options.  gg and G jump to the first or last stream, permission or transcript
 edge, and N G jumps to the N-th item or event.  Ctrl+U and Ctrl+D move half a page.  In the
@@ -658,6 +659,14 @@ newlines.  In the modal log cursor mode (s) y copies the visual selection, or th
 transcript line when nothing is selected.  The text goes to the clipboard through OSC 52, falling
 back to a system clipboard helper (wl-copy, xclip, xsel, pbcopy) when available; a notice names
 the copied stream and message.  Copied text is capped at 1000000 characters.
+.TP
+.B T / /tasks
+Control the chief's read-only ordered task sidebar on the right.  The narrow side shows each
+task's id and a colored status glyph (queued, done, cancelled); T cycles narrow, expanded (titles
+and stream group headers with counts) and hidden, while /tasks [narrow|expanded|hidden] sets a
+mode directly.  Focus the sidebar with Tab or h/l and scroll long lists with j/k, PgUp/PgDn and
+gg/G.  Only the chief adds, moves, edits or marks tasks through its MCP tools; the console never
+changes the list.
 .TP
 .B Space
 Jump to the chief stream, or when the chief is already selected, return to the last other stream
@@ -697,7 +706,8 @@ In the prompt input, a leading / opens a filtered command menu: Tab completes th
 command with a space, Up/Down choose, Enter runs it and Esc closes the menu before leaving the
 input.  Built-in commands are /model [provider/model], /thinking [level] (open the level picker
 or set the selected stream's level), /group [name] (assign the selected stream to a collapsible
-group, or clear its group with no name), /new, /abort, /wake, /sleep, /select, /zoom, /refresh,
+group, or clear its group with no name), /tasks [narrow|expanded|hidden] (cycle or set the task
+sidebar), /new, /abort, /wake, /sleep, /select, /zoom, /refresh,
 /reasoning (opens the live reasoning overlay), /access (opens the chief access overlay), /help
 (opens the keyboard help overlay) and /quit; unknown /text is sent to the agent as a prompt.  The
 .B /access
@@ -829,21 +839,34 @@ and
 .BR stop_stream ,
 plus
 .BR get_last_message ,
+.BR list_tasks ,
+.BR add_task ,
+.BR update_task ,
+.BR remove_task ,
 .BR notify_owner ,
 .BR new_session
 and
 .BR shutdown_host
 (confirmed, like pi `/new`),
-each mapping to the supervisor socket command. The first four are read-only;
+each mapping to the supervisor socket command. The read-only tools are list_streams,
+list_permissions, get_stream_status, get_stream_log, get_last_message and list_tasks;
 .BR send_prompt ,
+.BR add_task ,
+.BR update_task ,
+.BR remove_task ,
 .BR answer_permission ,
 .BR start_stream ,
 .B stop_stream
 and
-.B shutdown_host
+.BR shutdown_host
 are refused unless the arguments include
 .IR confirmed:\ true .
-Non-person actions are journaled with the actor's name.
+The task tools maintain one ordered chief-owned list persisted in
+.IR .orch/tasks.json :
+a task id is any short label chosen by the chief, its position top to bottom is the order, it has
+a short title, an optional stream key grouping it under that stream in the console sidebar, and a
+status of queued, done or cancelled; only the chief changes it and every change is journaled under
+the caller's actor. Non-person actions are journaled with the actor's name.
 .PP
 The chief does not poll for changes: the supervisor sends it a short prompt when another stream
 finishes its turn and settles idle, asks for a permission or crashes. The chief inspects that
@@ -870,8 +893,11 @@ Config snapshot, last status, exit code, session reference and order of one stre
 .I logs/<key>.jsonl
 Append-only event log of one stream, rebuilt into the recent event ring on start.
 .TP
+.I tasks.json
+The chief's ordered task list: id, title, optional stream group and status.
+.TP
 .I journal.jsonl
-Append-only permission decisions and non-person actions, with actor and UTC time.
+Append-only permission decisions, task changes and non-person actions, with actor and UTC time.
 .PP
 On restart the chief stream is restored as
 .I resuming

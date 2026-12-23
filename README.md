@@ -22,7 +22,7 @@ flowchart LR
   SUP -->|"lazy spawn / wake · pi --mode rpc"| A["stream dev → project A"]
   SUP --> B["stream core → project A / worktree"]
   SUP --> C["stream b-main → project B"]
-  SUP <-->|"snapshots · logs · journal"| STATE[(".orch/")]
+  SUP <-->|"snapshots · logs · tasks · journal"| STATE[(".orch/")]
   SUP -->|"permission inbox + events"| TUI
 ```
 
@@ -312,12 +312,13 @@ full body.
   fits the terminal width instead of clipping); connection and permission notices stay in the
   banner above. Press `?` (or run `/help`) for a full-screen keyboard help overlay grouped by
   pane and mode — `Esc`, `?` or `q` closes it, `j`/`k` and `PgUp`/`PgDn` scroll it.
-- `Tab` — cycle focus: streams / log / permissions; `h` / `l` move to the previous / next pane.
-  The focused pane has a bright yellow bold border and a `* ` title marker (`* Streams`,
-  `* Stream ... — transcript`, `* Permissions (N)`). On terminals narrower than 80 columns the
-  console switches to a single-pane layout that shows only the focused pane while `Tab` reaches
-  all three. `o` toggles zoom: the focused pane (for example the transcript) fills the whole body
-  and the other panes are hidden until `o` restores them (so zoom is not confused with `z` sleep).
+- `Tab` — cycle focus: streams / log / tasks (when shown) / permissions; `h` / `l` move to the
+  previous / next pane. The focused pane has a bright yellow bold border and a `* ` title marker
+  (`* Streams`, `* Stream ... — transcript`, `* Tasks`, `* Permissions (N)`). On terminals
+  narrower than 80 columns the console switches to a single-pane layout that shows only the
+  focused pane while `Tab` reaches every visible pane. `o` toggles zoom: the focused pane (for
+  example the transcript or the task sidebar) fills the whole body and the other panes are hidden
+  until `o` restores them (so zoom is not confused with `z` sleep).
 - `j` / `k` — move in the focused list, or scroll the log by a line; a count prefix repeats the
   motion (`5j`, `3k`) while no permission request is waiting (digits answer options when one is
   open). `gg` / `G` jump to the first/last stream, permission or transcript edge; `N G` jumps to
@@ -346,6 +347,12 @@ full body.
   work too
 - `Space` — toggle between the chief stream and the last other stream selected before jumping
   to the chief, loading the selected transcript (the assistant is never a Space target)
+- `T` (or `/tasks [narrow|expanded|hidden]`) — control the chief's read-only task sidebar on the
+  right: the normal narrow side shows each task's id and a colored status glyph (`○` queued,
+  `✓` done, `×` cancelled; cyan, green and red), `T` cycles to the wide expanded side with task
+  titles and stream group headers with counts, then hides it, and `/tasks` accepts an explicit
+  mode. Long lists scroll when the sidebar is focused (`j`/`k`, `PgUp`/`PgDn`, `gg`/`G`); the
+  console never adds, moves or marks tasks — only the chief changes them through its MCP tools
 - `i` or `Enter` — prompt input: the box wraps and grows with multi-line text and has a real
   cursor, and its prompt line names the target stream (`to dev`, or `to 🤖 chief` for the chief).
   Each stream keeps its own draft, cursor and prompt history with a merged global history
@@ -371,6 +378,7 @@ full body.
   the input (the draft stays for that stream). Built-in commands: `/model [provider/model]` (open the picker or switch the selected
   stream), `/thinking [level]` (open the level picker or set the selected stream's level),
   `/group [name]` (assign the selected stream to a collapsible group, or clear it with no name),
+  `/tasks [narrow|expanded|hidden]` (cycle or set the chief's task sidebar),
   `/new`, `/abort`, `/wake`, `/sleep`, `/select`, `/zoom`, `/refresh`, `/reasoning` (opens the live
   reasoning overlay), `/access` (shows/edits the chief's effective access policy and permission
   rules), `/help` (opens the keyboard help overlay), `/quit`; unknown `/text` is sent to the agent
@@ -433,7 +441,8 @@ full body.
 - `r` — refresh, `q` — quit
 - Letter shortcuts (`j`/`k`, `h`/`l`, `gg`/`G`, `J`/`K`, `y`/`Y`, `v`/`V`/`o`, `/`,
   `Ctrl+N`/`Ctrl+P`, `i`, `m`, `t`, `n`, `x`, `w`, `z`, `s`, `r`, `q`, permission answers and the
-  picker/confirmation keys) accept both Latin and Russian ЙЦУКЕН keys on the same physical keys;
+  picker/confirmation keys, including `T` for the task sidebar) accept both Latin and Russian
+  ЙЦУКЕН keys on the same physical keys;
   the prompt editor still inserts Cyrillic text as typed
 
 Agent replies are rendered as a Markdown subset in the transcript: headings, bold/italic,
@@ -610,9 +619,16 @@ orch mcp --socket .orch/orch.sock --actor chief-agent [--permission-policy ask|a
 ```
 
 Tools: `list_streams`, `list_permissions`, `get_stream_status`, `get_stream_log`,
-`get_last_message`, `notify_owner`, `new_session`, `send_prompt`, `start_stream`, `stop_stream`,
-`answer_permission` and `shutdown_host` (the mutations require `"confirmed": true`; with policy
-`ask`, `answer_permission` is refused). `start_stream`/`stop_stream` wake or park a stream process
+`get_last_message`, `list_tasks`, `add_task`, `update_task`, `remove_task`, `notify_owner`,
+`new_session`, `send_prompt`, `start_stream`, `stop_stream`, `answer_permission` and
+`shutdown_host` (the mutations require `"confirmed": true`; with policy `ask`,
+`answer_permission` is refused). `list_tasks` is read-only; `add_task`, `update_task` and
+`remove_task` maintain the chief's one ordered task list: the id is an arbitrary short label the
+chief chooses (for example `U234`, `I32` or `ADR`), the order is top to bottom, a task carries a
+short title, an optional stream key grouping it under that stream's header in the console, and a
+status of `queued`, `done` or `cancelled`. Position changes move a task to a zero-based index;
+the list is persisted in `.orch/tasks.json`, each change is journaled under the chief actor, and
+the console shows it read-only in the task sidebar. `start_stream`/`stop_stream` wake or park a stream process
 and are journaled under the chief actor. `shutdown_host` journals the actor and powers the host
 off with `systemctl poweroff`, falling back to `shutdown -h now`; the chief is instructed to call
 it only when the owner's instructions ask for automatic power-off, every other stream is idle
@@ -648,7 +664,8 @@ Under `<config dir>/.orch/`:
 - `orch.sock` — supervisor Unix socket
 - `streams/<key>.json` — config snapshot, status, exit code, session reference, order
 - `logs/<key>.jsonl` — append-only event log
-- `journal.jsonl` — permission decisions and non-person actions
+- `tasks.json` — the chief's ordered task list (id, title, optional stream group, status)
+- `journal.jsonl` — permission decisions, task changes and non-person actions
 
 On restart the chief stream is restored as `resuming` until its first agent event and relaunches
 through its resume token when the backend supports it (pi receives `--session-id <saved id>`);

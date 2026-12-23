@@ -115,6 +115,12 @@ impl McpServer {
             "get_stream_status" => self.tool_stream_command("get_stream_status", &arguments, Vec::new()),
             "get_stream_log" => self.tool_stream_command("get_stream_log", &arguments, vec!["limit"]),
             "get_last_message" => self.tool_last_message(&arguments),
+            "list_tasks" => self
+                .call_socket(Json::object(vec![("command", Json::string("list_tasks"))]))
+                .map(|result| result.to_json_string()),
+            "add_task" => self.tool_add_task(&arguments),
+            "update_task" => self.tool_update_task(&arguments),
+            "remove_task" => self.tool_remove_task(&arguments),
             "send_prompt" => self.tool_send_prompt(&arguments),
             "new_session" => self.tool_new_session(&arguments),
             "start_stream" => self.tool_stream_control("start_stream", &arguments),
@@ -179,6 +185,90 @@ impl McpServer {
             ("command", Json::string(command)),
             ("stream", Json::string(stream)),
             ("sent_by", Json::string(self.actor.clone())),
+        ]))?;
+        Ok(result.to_json_string())
+    }
+
+    fn tool_add_task(&mut self, arguments: &Json) -> Result<String, String> {
+        let id = required_string(arguments, "id")?;
+        let title = required_string(arguments, "title")?;
+        let confirmed = arguments.get("confirmed").and_then(Json::as_bool).unwrap_or(false);
+        if !confirmed {
+            return Err(format!(
+                "add_task for `{id}` is refused without confirmation; pass `confirmed: true` to add it to the task list"
+            ));
+        }
+        let mut fields = vec![
+            ("command".to_owned(), Json::string("add_task")),
+            ("actor".to_owned(), Json::string(self.actor.clone())),
+            ("task_id".to_owned(), Json::string(id)),
+            ("title".to_owned(), Json::string(title)),
+        ];
+        if let Some(value) = arguments.get("stream") {
+            fields.push(("stream".to_owned(), task_stream_json(value)?));
+        }
+        if let Some(value) = arguments.get("status") {
+            fields.push(("status".to_owned(), task_status_json(value)?));
+        }
+        if let Some(value) = arguments.get("position") {
+            fields.push(("position".to_owned(), task_position_json(value)?));
+        }
+        let result = self.call_socket(Json::Object(fields))?;
+        Ok(result.to_json_string())
+    }
+
+    fn tool_update_task(&mut self, arguments: &Json) -> Result<String, String> {
+        let id = required_string(arguments, "id")?;
+        let confirmed = arguments.get("confirmed").and_then(Json::as_bool).unwrap_or(false);
+        if !confirmed {
+            return Err(format!(
+                "update_task for `{id}` is refused without confirmation; pass `confirmed: true` to change the task list"
+            ));
+        }
+        let mut fields = vec![
+            ("command".to_owned(), Json::string("update_task")),
+            ("actor".to_owned(), Json::string(self.actor.clone())),
+            ("task_id".to_owned(), Json::string(id)),
+        ];
+        let mut changed = false;
+        if let Some(value) = arguments.get("title") {
+            let Some(text) = value.as_str() else {
+                return Err(format!("`title` must be a string, found {}", value.kind()));
+            };
+            fields.push(("title".to_owned(), Json::string(text)));
+            changed = true;
+        }
+        if let Some(value) = arguments.get("stream") {
+            fields.push(("stream".to_owned(), task_stream_json(value)?));
+            changed = true;
+        }
+        if let Some(value) = arguments.get("status") {
+            fields.push(("status".to_owned(), task_status_json(value)?));
+            changed = true;
+        }
+        if let Some(value) = arguments.get("position") {
+            fields.push(("position".to_owned(), task_position_json(value)?));
+            changed = true;
+        }
+        if !changed {
+            return Err("update_task needs at least one of `title`, `stream`, `status` or `position`".to_owned());
+        }
+        let result = self.call_socket(Json::Object(fields))?;
+        Ok(result.to_json_string())
+    }
+
+    fn tool_remove_task(&mut self, arguments: &Json) -> Result<String, String> {
+        let id = required_string(arguments, "id")?;
+        let confirmed = arguments.get("confirmed").and_then(Json::as_bool).unwrap_or(false);
+        if !confirmed {
+            return Err(format!(
+                "remove_task for `{id}` is refused without confirmation; pass `confirmed: true` to remove it from the task list"
+            ));
+        }
+        let result = self.call_socket(Json::object(vec![
+            ("command", Json::string("remove_task")),
+            ("actor", Json::string(self.actor.clone())),
+            ("task_id", Json::string(id)),
         ]))?;
         Ok(result.to_json_string())
     }
@@ -484,6 +574,32 @@ fn required_string(arguments: &Json, field: &str) -> Result<String, String> {
         .ok_or_else(|| format!("missing string argument `{field}`"))
 }
 
+fn task_stream_json(value: &Json) -> Result<Json, String> {
+    match value {
+        Json::Null => Ok(Json::Null),
+        Json::String(text) => Ok(Json::string(text.clone())),
+        other => Err(format!("`stream` must be a string or null, found {}", other.kind())),
+    }
+}
+
+fn task_status_json(value: &Json) -> Result<Json, String> {
+    match value.as_str() {
+        Some(word @ ("queued" | "done" | "cancelled")) => Ok(Json::string(word)),
+        Some(other) => Err(format!("unknown task status `{other}` (expected queued, done or cancelled)")),
+        None => Err(format!("`status` must be a string, found {}", value.kind())),
+    }
+}
+
+fn task_position_json(value: &Json) -> Result<Json, String> {
+    let Some(raw) = value.as_i64() else {
+        return Err(format!("`position` must be a non-negative integer, found {}", value.kind()));
+    };
+    if raw < 0 {
+        return Err("`position` must be a non-negative integer".to_owned());
+    }
+    Ok(Json::integer(raw))
+}
+
 fn success_response(id: Json, result: Json) -> Json {
     Json::object(vec![("jsonrpc", Json::string("2.0")), ("id", id), ("result", result)])
 }
@@ -526,6 +642,128 @@ fn string_property() -> Json {
 
 fn tool_list() -> Json {
     let tools = vec![
+        Json::object(vec![
+            ("name", Json::string("list_tasks")),
+            (
+                "description",
+                Json::string(
+                    "List the chief's ordered task list top to bottom; each task has id, title, stream group and status (queued, done or cancelled). Read-only.",
+                ),
+            ),
+            ("inputSchema", schema(Vec::new(), &[], false)),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("add_task")),
+            (
+                "description",
+                Json::string(
+                    "Add a task to the chief's ordered task list at the end or at a zero-based position. The id is any short label (for example U234 or ADR), title is a short description, stream optionally groups it under a stream key, status defaults to queued. Requires confirmed: true and is journaled under the caller's name.",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema(
+                    vec![
+                        ("id", string_property()),
+                        ("title", string_property()),
+                        (
+                            "stream",
+                            Json::object(vec![(
+                                "type",
+                                Json::array(vec![Json::string("string"), Json::string("null")]),
+                            )]),
+                        ),
+                        (
+                            "status",
+                            Json::object(vec![
+                                ("type", Json::string("string")),
+                                (
+                                    "enum",
+                                    Json::array(vec![
+                                        Json::string("queued"),
+                                        Json::string("done"),
+                                        Json::string("cancelled"),
+                                    ]),
+                                ),
+                            ]),
+                        ),
+                        (
+                            "position",
+                            Json::object(vec![("type", Json::string("integer")), ("minimum", Json::integer(0))]),
+                        ),
+                        ("confirmed", Json::object(vec![("type", Json::string("boolean"))])),
+                    ],
+                    &["id", "title", "confirmed"],
+                    false,
+                ),
+            ),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("update_task")),
+            (
+                "description",
+                Json::string(
+                    "Change a task's title, stream group (null clears it), status (queued, done or cancelled) or zero-based position in the ordered list; omitted fields stay unchanged. Requires confirmed: true and is journaled under the caller's name.",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema(
+                    vec![
+                        ("id", string_property()),
+                        ("title", string_property()),
+                        (
+                            "stream",
+                            Json::object(vec![(
+                                "type",
+                                Json::array(vec![Json::string("string"), Json::string("null")]),
+                            )]),
+                        ),
+                        (
+                            "status",
+                            Json::object(vec![
+                                ("type", Json::string("string")),
+                                (
+                                    "enum",
+                                    Json::array(vec![
+                                        Json::string("queued"),
+                                        Json::string("done"),
+                                        Json::string("cancelled"),
+                                    ]),
+                                ),
+                            ]),
+                        ),
+                        (
+                            "position",
+                            Json::object(vec![("type", Json::string("integer")), ("minimum", Json::integer(0))]),
+                        ),
+                        ("confirmed", Json::object(vec![("type", Json::string("boolean"))])),
+                    ],
+                    &["id", "confirmed"],
+                    false,
+                ),
+            ),
+        ]),
+        Json::object(vec![
+            ("name", Json::string("remove_task")),
+            (
+                "description",
+                Json::string(
+                    "Remove one task from the chief's ordered task list. Requires confirmed: true and is journaled under the caller's name.",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema(
+                    vec![
+                        ("id", string_property()),
+                        ("confirmed", Json::object(vec![("type", Json::string("boolean"))])),
+                    ],
+                    &["id", "confirmed"],
+                    false,
+                ),
+            ),
+        ]),
         Json::object(vec![
             ("name", Json::string("list_streams")),
             (

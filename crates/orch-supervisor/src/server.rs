@@ -23,9 +23,10 @@ use orch_core::{ModelChoice, StreamKey};
 use crate::protocol::{
     chief_access_to_json, chief_access_update_from_json, error_response, logged_event_to_json, model_catalog_to_json,
     model_to_json, ok_response, open_permission_to_json, permission_answer_from_json, stream_view_to_json,
-    supervisor_event_to_json,
+    supervisor_event_to_json, tasks_to_json,
 };
 use crate::supervisor::{SendCommand, SendOutcome, Supervisor, SupervisorEvent};
+use crate::tasks::{TaskStatus, TaskUpdate};
 
 /// The supervisor could not own its socket.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,6 +321,76 @@ fn dispatch(command: &str, request: &Json, supervisor: &Supervisor, subscribed: 
             let access = supervisor.update_chief_access(actor, update).map_err(|error| error.0)?;
             Ok(Dispatch::Reply(chief_access_to_json(&access)))
         }
+        "list_tasks" => {
+            let tasks = supervisor.list_tasks().map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(tasks_to_json(&tasks)))
+        }
+        "add_task" => {
+            let actor = request_actor(request)?;
+            let id =
+                request.get("task_id").and_then(Json::as_str).ok_or_else(|| "missing string `task_id`".to_owned())?;
+            let title =
+                request.get("title").and_then(Json::as_str).ok_or_else(|| "missing string `title`".to_owned())?;
+            let stream = match request.get("stream") {
+                None | Some(Json::Null) => None,
+                Some(Json::String(text)) => Some(text.clone()),
+                Some(other) => {
+                    return Err(format!("`stream` must be a string or null, found {}", other.kind()));
+                }
+            };
+            let status = match request.get("status") {
+                None | Some(Json::Null) => TaskStatus::Queued,
+                Some(Json::String(word)) => TaskStatus::from_word(word)
+                    .ok_or_else(|| format!("unknown task status `{word}` (expected queued, done or cancelled)"))?,
+                Some(other) => {
+                    return Err(format!("`status` must be a string, found {}", other.kind()));
+                }
+            };
+            let position = request_position(request)?;
+            let tasks = supervisor.add_task(actor, id, title, stream, status, position).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(tasks_to_json(&tasks)))
+        }
+        "update_task" => {
+            let actor = request_actor(request)?;
+            let id =
+                request.get("task_id").and_then(Json::as_str).ok_or_else(|| "missing string `task_id`".to_owned())?;
+            let title = match request.get("title") {
+                None => None,
+                Some(Json::String(text)) => Some(text.clone()),
+                Some(other) => {
+                    return Err(format!("`title` must be a string, found {}", other.kind()));
+                }
+            };
+            let stream = match request.get("stream") {
+                None => None,
+                Some(Json::Null) => Some(None),
+                Some(Json::String(text)) => Some(Some(text.clone())),
+                Some(other) => {
+                    return Err(format!("`stream` must be a string or null, found {}", other.kind()));
+                }
+            };
+            let status = match request.get("status") {
+                None | Some(Json::Null) => None,
+                Some(Json::String(word)) => Some(
+                    TaskStatus::from_word(word)
+                        .ok_or_else(|| format!("unknown task status `{word}` (expected queued, done or cancelled)"))?,
+                ),
+                Some(other) => {
+                    return Err(format!("`status` must be a string, found {}", other.kind()));
+                }
+            };
+            let position = request_position(request)?;
+            let update = TaskUpdate { title, stream, status, position };
+            let tasks = supervisor.update_task(actor, id, update).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(tasks_to_json(&tasks)))
+        }
+        "remove_task" => {
+            let actor = request_actor(request)?;
+            let id =
+                request.get("task_id").and_then(Json::as_str).ok_or_else(|| "missing string `task_id`".to_owned())?;
+            let tasks = supervisor.remove_task(actor, id).map_err(|error| error.0)?;
+            Ok(Dispatch::Reply(tasks_to_json(&tasks)))
+        }
         "shutdown_host" => {
             let actor = match request.get("actor") {
                 None | Some(Json::Null) => "person".to_owned(),
@@ -500,6 +571,31 @@ fn request_stream(request: &Json) -> Result<StreamKey, String> {
 
 fn request_text(request: &Json) -> Result<String, String> {
     request.get("text").and_then(Json::as_str).map(str::to_owned).ok_or_else(|| "missing string `text`".to_owned())
+}
+
+fn request_actor(request: &Json) -> Result<String, String> {
+    let actor = match request.get("actor") {
+        None | Some(Json::Null) => "person".to_owned(),
+        Some(Json::String(text)) => text.clone(),
+        Some(other) => {
+            return Err(format!("`actor` must be a string or null, found {}", other.kind()));
+        }
+    };
+    if actor.trim().is_empty() {
+        return Err("`actor` must not be empty".to_owned());
+    }
+    Ok(actor)
+}
+
+fn request_position(request: &Json) -> Result<Option<usize>, String> {
+    match request.get("position") {
+        None | Some(Json::Null) => Ok(None),
+        Some(value) => {
+            let raw = value.as_i64().ok_or_else(|| "`position` must be a non-negative integer".to_owned())?;
+            let position = usize::try_from(raw).map_err(|_| "`position` must be a non-negative integer".to_owned())?;
+            Ok(Some(position))
+        }
+    }
 }
 
 fn outcome_word(outcome: SendOutcome) -> &'static str {

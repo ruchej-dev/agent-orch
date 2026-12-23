@@ -11,6 +11,7 @@ use orch_core::StreamKey;
 use orch_core::json::Json;
 
 use crate::supervisor::SupervisorError;
+use crate::tasks::Task;
 
 /// The journal file under the workspace's `.orch/`, when configured.
 pub(crate) struct Journal {
@@ -76,6 +77,26 @@ impl Journal {
             ("overrides", crate::protocol::permission_rules_to_json(overrides)),
         ]);
         self.append(&record)
+    }
+
+    pub(crate) fn record_task(
+        &self,
+        actor: &str,
+        action: &str,
+        task: &Task,
+        position: Option<usize>,
+    ) -> Result<(), SupervisorError> {
+        let mut fields = vec![
+            ("time", Json::string(utc_now())),
+            ("type", Json::string("task")),
+            ("action", Json::string(action)),
+            ("actor", Json::string(actor)),
+            ("task", crate::protocol::task_to_json(task)),
+        ];
+        if let Some(position) = position {
+            fields.push(("position", Json::integer(i64::try_from(position).unwrap_or(i64::MAX))));
+        }
+        self.append(&Json::object(fields))
     }
 
     pub(crate) fn record_notice(&self, from: &str, message: &str) -> Result<(), SupervisorError> {

@@ -20,6 +20,22 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **D8** Show the chief's ordered task list in a collapsible TUI sidebar and chief MCP tools
+  Why: The chief tracks a queue of work in its own memory, so the owner cannot see the order,
+   status and per-stream grouping of tasks without asking it.
+  Shape: Add a supervisor-owned task list (id, title, optional stream group, status
+   queued/done/cancelled, ordered top-to-bottom) persisted in .orch/tasks.json and journaled,
+   read-only list_tasks and confirmed add_task/update_task/remove_task MCP tools for the chief
+   only, a tasks broadcast event, and a TUI sidebar with narrow (number and colored status),
+   expanded (titles, stream group headers and counts, scrolling) and hidden modes toggled by a
+   key and slash command; keep the console read-only and bound the list and text sizes.
+  Done: The chief can list and confirm-mutate an ordered task list whose numbers are arbitrary
+   strings, tasks carry a title, optional stream group and queued/done/cancelled status,
+   changes persist across supervisor restart and journal under the chief actor, the TUI shows
+   the list in a sidebar that hides/collapses/expands with status colors and stream groups, and
+   tests/README/man/CHANGELOG cover it.
+  `files: crates/orch-supervisor,crates/orch-mcp,app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
 ## Bugs
 
 ## Next

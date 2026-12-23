@@ -152,6 +152,10 @@ fn a_scripted_chief_watches_the_board_and_acts_only_after_confirmation() -> Test
         "get_stream_status",
         "get_stream_log",
         "get_last_message",
+        "list_tasks",
+        "add_task",
+        "update_task",
+        "remove_task",
         "notify_owner",
         "send_prompt",
         "new_session",
@@ -458,5 +462,134 @@ fn chief_shutdown_host_requires_confirmation_runs_the_configured_command_and_jou
     assert_eq!(record.get("type").and_then(Json::as_str), Some("action"));
     assert_eq!(record.get("action").and_then(Json::as_str), Some("shutdown_host"));
     assert_eq!(record.get("actor").and_then(Json::as_str), Some(DEFAULT_ACTOR));
+    Ok(())
+}
+
+#[test]
+fn chief_maintains_the_ordered_task_list_with_confirmed_tools() -> TestResult {
+    let temp = TempDir::new("tasks")?;
+    let journal_path = temp.path().join("journal.jsonl");
+    let config = SupervisorConfig { journal: Some(journal_path.clone()), ..SupervisorConfig::default() };
+    let supervisor = Arc::new(Supervisor::with_config(config)?);
+    let server = SocketServer::start(temp.path().join("orch.sock"), Arc::clone(&supervisor))?;
+    let mut mcp = McpServer::new(server.path(), DEFAULT_ACTOR);
+
+    let (listed, is_error) = tool_call(&mut mcp, "list_tasks", Json::object(Vec::new()))?;
+    assert!(!is_error, "list_tasks is read-only: {listed}");
+    assert_eq!(Json::parse(&listed)?.get("tasks").and_then(Json::as_array).map(<[Json]>::len), Some(0));
+    assert!(journal_records(&journal_path).is_err(), "a read writes no journal record");
+
+    let (refused, is_error) = tool_call(
+        &mut mcp,
+        "add_task",
+        Json::object(vec![("id", Json::string("U234")), ("title", Json::string("First task"))]),
+    )?;
+    assert!(is_error && refused.contains("confirmation"), "unconfirmed add_task is refused: {refused}");
+    assert!(supervisor.list_tasks()?.is_empty(), "a refused add does not change the list");
+    assert!(journal_records(&journal_path).is_err(), "a refused add writes no journal record");
+
+    let (added, is_error) = tool_call(
+        &mut mcp,
+        "add_task",
+        Json::object(vec![
+            ("id", Json::string("U234")),
+            ("title", Json::string("First task")),
+            ("stream", Json::string("dev")),
+            ("status", Json::string("queued")),
+            ("confirmed", Json::Bool(true)),
+        ]),
+    )?;
+    assert!(!is_error, "a confirmed add_task passes: {added}");
+    let added = Json::parse(&added)?;
+    let tasks = added.get("tasks").and_then(Json::as_array).ok_or("missing tasks")?;
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks.first().and_then(|task| task.get("id")).and_then(Json::as_str), Some("U234"));
+    assert_eq!(tasks.first().and_then(|task| task.get("stream")).and_then(Json::as_str), Some("dev"));
+    assert_eq!(tasks.first().and_then(|task| task.get("status")).and_then(Json::as_str), Some("queued"));
+
+    let (added, is_error) = tool_call(
+        &mut mcp,
+        "add_task",
+        Json::object(vec![
+            ("id", Json::string("I32")),
+            ("title", Json::string("Second task")),
+            ("stream", Json::Null),
+            ("position", Json::integer(0)),
+            ("confirmed", Json::Bool(true)),
+        ]),
+    )?;
+    assert!(!is_error, "a task can be inserted at a position with no stream group: {added}");
+    let added = Json::parse(&added)?;
+    let ids: Vec<&str> = added
+        .get("tasks")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|task| task.get("id").and_then(Json::as_str))
+        .collect();
+    assert_eq!(ids, vec!["I32", "U234"], "the ordered list puts I32 on top");
+
+    let (refused, is_error) = tool_call(
+        &mut mcp,
+        "update_task",
+        Json::object(vec![
+            ("id", Json::string("U234")),
+            ("status", Json::string("done")),
+            ("confirmed", Json::Bool(false)),
+        ]),
+    )?;
+    assert!(is_error && refused.contains("confirmation"), "unconfirmed update_task is refused: {refused}");
+
+    let (updated, is_error) = tool_call(
+        &mut mcp,
+        "update_task",
+        Json::object(vec![
+            ("id", Json::string("U234")),
+            ("title", Json::string("First task done")),
+            ("status", Json::string("done")),
+            ("position", Json::integer(0)),
+            ("confirmed", Json::Bool(true)),
+        ]),
+    )?;
+    assert!(!is_error, "a confirmed update_task passes: {updated}");
+    let updated = Json::parse(&updated)?;
+    let tasks = updated.get("tasks").and_then(Json::as_array).ok_or("missing tasks")?;
+    assert_eq!(tasks.first().and_then(|task| task.get("id")).and_then(Json::as_str), Some("U234"));
+    assert_eq!(tasks.first().and_then(|task| task.get("title")).and_then(Json::as_str), Some("First task done"));
+    assert_eq!(tasks.first().and_then(|task| task.get("status")).and_then(Json::as_str), Some("done"));
+
+    let (cleared, is_error) = tool_call(
+        &mut mcp,
+        "update_task",
+        Json::object(vec![("id", Json::string("U234")), ("stream", Json::Null), ("confirmed", Json::Bool(true))]),
+    )?;
+    assert!(!is_error, "stream null clears the group: {cleared}");
+    let cleared = Json::parse(&cleared)?;
+    assert_eq!(
+        cleared
+            .get("tasks")
+            .and_then(Json::as_array)
+            .and_then(|tasks| tasks.first())
+            .and_then(|task| task.get("stream")),
+        Some(&Json::Null),
+        "a null stream clears the group"
+    );
+
+    let (refused, is_error) = tool_call(&mut mcp, "remove_task", Json::object(vec![("id", Json::string("I32"))]))?;
+    assert!(is_error && refused.contains("confirmation"), "unconfirmed remove_task is refused: {refused}");
+    let (removed, is_error) = tool_call(
+        &mut mcp,
+        "remove_task",
+        Json::object(vec![("id", Json::string("I32")), ("confirmed", Json::Bool(true))]),
+    )?;
+    assert!(!is_error, "a confirmed remove_task passes: {removed}");
+    assert_eq!(supervisor.list_tasks()?.len(), 1);
+
+    let records = journal_records(&journal_path)?;
+    assert_eq!(records.len(), 5, "add, add, update, update and remove are journaled");
+    for record in &records {
+        assert_eq!(record.get("type").and_then(Json::as_str), Some("task"));
+        assert_eq!(record.get("actor").and_then(Json::as_str), Some(DEFAULT_ACTOR));
+    }
     Ok(())
 }

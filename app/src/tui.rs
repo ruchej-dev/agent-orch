@@ -30,8 +30,11 @@ use orch_core::{AgentEvent, ModelChoice, ResourceUsage, Status, StreamKey, Usage
 use orch_supervisor::protocol::{
     chief_access_from_json, logged_event_from_json, model_catalog_from_json, model_from_json,
     open_permission_from_json, permission_rules_to_json, resource_usage_from_json, stream_view_from_json,
+    tasks_from_json,
 };
-use orch_supervisor::{ChiefAccess, LoggedEvent, OpenPermission, PermissionRules, SocketClient, StreamView};
+use orch_supervisor::{
+    ChiefAccess, LoggedEvent, OpenPermission, PermissionRules, SocketClient, StreamView, Task, TaskStatus,
+};
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -78,6 +81,9 @@ const CLIPBOARD_CHAR_LIMIT: usize = 1_000_000;
 const COLLAPSE_LINE_THRESHOLD: usize = 6;
 const NARROW_TERMINAL_WIDTH: u16 = 80;
 const INBOX_MAX_CONTENT_ROWS: usize = 8;
+const TASKS_NARROW_WIDTH: u16 = 14;
+const TASKS_EXPANDED_MIN_WIDTH: u16 = 24;
+const TASKS_EXPANDED_MAX_WIDTH: u16 = 40;
 
 struct SlashCommand {
     name: &'static str,
@@ -100,6 +106,11 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
         name: "group",
         args: "[name]",
         description: "Assign the selected stream to a group, or clear its group",
+    },
+    SlashCommand {
+        name: "tasks",
+        args: "[narrow|expanded|hidden]",
+        description: "Cycle or set the chief's task sidebar (narrow, expanded or hidden)",
     },
     SlashCommand {
         name: "reasoning",
@@ -233,6 +244,14 @@ impl Palette {
     }
 
     /// Renders terminal command output with ANSI SGR colors mapped to the terminal's own palette.
+    fn task_status_color(&self, status: TaskStatus) -> Color {
+        match status {
+            TaskStatus::Queued => self.cyan,
+            TaskStatus::Done => self.green,
+            TaskStatus::Cancelled => self.red,
+        }
+    }
+
     fn command_output_lines(&self, text: &str) -> Vec<Line<'static>> {
         let default_style = Style::default();
         let mut rows: Vec<Vec<(char, Style)>> = Vec::new();
@@ -409,23 +428,32 @@ impl Palette {
 enum Focus {
     Streams,
     Log,
+    Tasks,
     Inbox,
 }
 
-impl Focus {
-    fn next(self) -> Self {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TasksPanel {
+    Hidden,
+    Narrow,
+    Expanded,
+}
+
+impl TasksPanel {
+    fn cycle(self) -> Self {
         match self {
-            Self::Streams => Self::Log,
-            Self::Log => Self::Inbox,
-            Self::Inbox => Self::Streams,
+            Self::Hidden => Self::Narrow,
+            Self::Narrow => Self::Expanded,
+            Self::Expanded => Self::Hidden,
         }
     }
 
-    fn previous(self) -> Self {
-        match self {
-            Self::Streams => Self::Inbox,
-            Self::Inbox => Self::Log,
-            Self::Log => Self::Streams,
+    fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "hidden" => Some(Self::Hidden),
+            "narrow" => Some(Self::Narrow),
+            "expanded" => Some(Self::Expanded),
+            _ => None,
         }
     }
 }
@@ -952,6 +980,7 @@ impl InputEditor {
 pub enum RequestTag {
     ListStreams,
     ListPermissions,
+    ListTasks,
     GetLog(StreamKey),
     ListModels(StreamKey),
     Prompt(StreamKey),
@@ -987,6 +1016,10 @@ pub struct TuiApp {
     logs: HashMap<StreamKey, Vec<LoggedEvent>>,
     last_seen: HashMap<StreamKey, u64>,
     permissions: Vec<OpenPermission>,
+    tasks: Vec<Task>,
+    tasks_panel: TasksPanel,
+    tasks_scroll: usize,
+    tasks_scroll_limit: Cell<usize>,
     selected: usize,
     selected_group: Option<String>,
     collapsed_groups: HashSet<String>,
@@ -1061,6 +1094,10 @@ impl TuiApp {
             logs: HashMap::new(),
             last_seen: HashMap::new(),
             permissions: Vec::new(),
+            tasks: Vec::new(),
+            tasks_panel: TasksPanel::Narrow,
+            tasks_scroll: 0,
+            tasks_scroll_limit: Cell::new(0),
             selected: 0,
             selected_group: None,
             collapsed_groups: HashSet::new(),
@@ -1192,6 +1229,82 @@ impl TuiApp {
     /// The currently selected stream key, when any stream exists.
     pub fn selected_key(&self) -> Option<StreamKey> {
         self.streams.get(self.selected).map(|view| view.key.clone())
+    }
+
+    /// Whether the task sidebar is currently drawn (the chief has queued tasks and the owner did not hide it).
+    fn tasks_visible(&self) -> bool {
+        self.tasks_panel != TasksPanel::Hidden && !self.tasks.is_empty()
+    }
+
+    /// Replaces the task list from the supervisor and keeps focus and scrolling valid.
+    fn set_tasks(&mut self, tasks: Vec<Task>) {
+        self.tasks = tasks;
+        if !self.tasks_visible() && self.focus == Focus::Tasks {
+            self.focus = Focus::Streams;
+        }
+    }
+
+    fn ensure_focus_visible(&mut self) {
+        if self.focus == Focus::Tasks && !self.tasks_visible() {
+            self.focus = Focus::Streams;
+        }
+    }
+
+    fn next_focus(&self) -> Focus {
+        match self.focus {
+            Focus::Streams => Focus::Log,
+            Focus::Log if self.tasks_visible() => Focus::Tasks,
+            Focus::Log => Focus::Inbox,
+            Focus::Tasks => Focus::Inbox,
+            Focus::Inbox => Focus::Streams,
+        }
+    }
+
+    fn previous_focus(&self) -> Focus {
+        match self.focus {
+            Focus::Streams => Focus::Inbox,
+            Focus::Log => Focus::Streams,
+            Focus::Tasks => Focus::Log,
+            Focus::Inbox if self.tasks_visible() => Focus::Tasks,
+            Focus::Inbox => Focus::Log,
+        }
+    }
+
+    fn scroll_tasks_by(&mut self, down: bool, lines: usize) {
+        let max_scroll = self.tasks_scroll_limit.get();
+        if down {
+            self.tasks_scroll = self.tasks_scroll.saturating_add(lines).min(max_scroll);
+        } else {
+            self.tasks_scroll = self.tasks_scroll.saturating_sub(lines);
+        }
+    }
+
+    fn apply_tasks_panel(&mut self, mode: TasksPanel) {
+        self.tasks_panel = mode;
+        self.ensure_focus_visible();
+        if mode != TasksPanel::Hidden && self.tasks.is_empty() {
+            self.notice = Some("the chief has not queued any tasks yet".to_owned());
+        }
+    }
+
+    fn cycle_tasks_panel(&mut self) {
+        let next = self.tasks_panel.cycle();
+        self.apply_tasks_panel(next);
+    }
+
+    fn slash_tasks(&mut self, args: &str) -> Option<Action> {
+        let trimmed = args.trim();
+        if trimmed.is_empty() {
+            self.cycle_tasks_panel();
+            return None;
+        }
+        match TasksPanel::from_word(&trimmed.to_ascii_lowercase()) {
+            Some(mode) => self.apply_tasks_panel(mode),
+            None => {
+                self.last_error = Some(format!("`/tasks` takes narrow, expanded or hidden, not `{trimmed}`"));
+            }
+        }
+        None
     }
 
     /// How many events of one stream the owner has not seen yet.
@@ -1336,6 +1449,13 @@ impl TuiApp {
             let from = record.get("from").and_then(Json::as_str).unwrap_or("?");
             let message = record.get("message").and_then(Json::as_str).unwrap_or("");
             self.notice = Some(format!("NOTICE from {from}: {message}"));
+            return;
+        }
+        if kind == "tasks" {
+            match tasks_from_json(record) {
+                Ok(tasks) => self.set_tasks(tasks),
+                Err(error) => self.last_error = Some(error.0),
+            }
             return;
         }
         let Some(stream_text) = record.get("stream").and_then(Json::as_str) else {
@@ -1623,6 +1743,13 @@ impl TuiApp {
                 }
                 self.last_error = None;
             }
+            RequestTag::ListTasks => match tasks_from_json(&result) {
+                Ok(tasks) => {
+                    self.set_tasks(tasks);
+                    self.last_error = None;
+                }
+                Err(error) => self.last_error = Some(error.0),
+            },
             RequestTag::GetLog(key) => {
                 let Some(items) = result.get("events").and_then(Json::as_array) else {
                     self.last_error = Some("the supervisor's reply has no `events` array".to_owned());
@@ -2580,6 +2707,7 @@ impl TuiApp {
                 "model" => return self.slash_model(args),
                 "thinking" => return self.slash_thinking(args),
                 "group" => return self.slash_group(args),
+                "tasks" => return self.slash_tasks(args),
                 "reasoning" => {
                     self.reasoning_overlay = true;
                     self.reasoning_scroll = 0;
@@ -3347,19 +3475,14 @@ impl TuiApp {
                 self.notice = None;
                 None
             }
-            KeyCode::Tab => {
-                let next = self.focus.next();
+            KeyCode::Tab | KeyCode::Char('l') => {
+                let next = self.next_focus();
                 self.set_focus(next);
                 None
             }
             KeyCode::Char('h') => {
-                let previous = self.focus.previous();
+                let previous = self.previous_focus();
                 self.set_focus(previous);
-                None
-            }
-            KeyCode::Char('l') => {
-                let next = self.focus.next();
-                self.set_focus(next);
                 None
             }
             KeyCode::Char('j') | KeyCode::Down => {
@@ -3388,7 +3511,9 @@ impl TuiApp {
             KeyCode::Char(']') => self.jump_attention(true),
             KeyCode::Char('[') => self.jump_attention(false),
             KeyCode::PageDown => {
-                if !self.permissions.is_empty() {
+                if self.focus == Focus::Tasks {
+                    self.scroll_tasks_by(true, 10);
+                } else if !self.permissions.is_empty() {
                     self.scroll_permission_text(true, 10);
                 } else {
                     self.scroll_log_by(true, 10);
@@ -3396,7 +3521,9 @@ impl TuiApp {
                 None
             }
             KeyCode::PageUp => {
-                if !self.permissions.is_empty() {
+                if self.focus == Focus::Tasks {
+                    self.scroll_tasks_by(false, 10);
+                } else if !self.permissions.is_empty() {
                     self.scroll_permission_text(false, 10);
                 } else {
                     self.scroll_log_by(false, 10);
@@ -3437,6 +3564,10 @@ impl TuiApp {
             KeyCode::Char('m') => self.model_list_action(),
             KeyCode::Char('t') => {
                 self.open_thinking_picker();
+                None
+            }
+            KeyCode::Char('T') => {
+                self.cycle_tasks_panel();
                 None
             }
             KeyCode::Char('a') if !self.permissions.is_empty() => self.answer_shortcut('a'),
@@ -3506,9 +3637,9 @@ impl TuiApp {
 
     fn half_page(&mut self, down: bool, lines: usize) {
         match self.focus {
-            Focus::Streams => self.move_focus_by(down, lines),
-            Focus::Inbox => self.move_focus_by(down, lines),
+            Focus::Streams | Focus::Inbox => self.move_focus_by(down, lines),
             Focus::Log => self.scroll_log_by(down, lines),
+            Focus::Tasks => self.scroll_tasks_by(down, lines),
         }
     }
 
@@ -3551,6 +3682,9 @@ impl TuiApp {
             }
             Focus::Log => {
                 self.scroll_log_by(forward, count);
+            }
+            Focus::Tasks => {
+                self.scroll_tasks_by(forward, count);
             }
         }
     }
@@ -3611,6 +3745,20 @@ impl TuiApp {
                     }
                 };
                 self.reveal_event(target);
+            }
+            Focus::Tasks => {
+                let limit = self.tasks_scroll_limit.get();
+                let target = match count {
+                    Some(number) => number.saturating_sub(1).min(limit),
+                    None => {
+                        if top {
+                            0
+                        } else {
+                            limit
+                        }
+                    }
+                };
+                self.tasks_scroll = target;
             }
         }
     }
@@ -4283,17 +4431,41 @@ impl TuiApp {
             match self.focus {
                 Focus::Streams => self.render_streams(frame, body),
                 Focus::Log => self.render_transcript(frame, body),
+                Focus::Tasks => self.render_tasks(frame, body),
                 Focus::Inbox => self.render_inbox(frame, body),
             }
         } else {
-            let columns = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(32), Constraint::Percentage(68)])
-                .split(body);
-            let left = columns.first().copied().unwrap_or(body);
-            let right = columns.get(1).copied().unwrap_or(body);
-            self.render_streams(frame, left);
-            self.render_transcript(frame, right);
+            if self.tasks_visible() {
+                let tasks_width = match self.tasks_panel {
+                    TasksPanel::Narrow => TASKS_NARROW_WIDTH,
+                    TasksPanel::Expanded => (area.width / 3).clamp(TASKS_EXPANDED_MIN_WIDTH, TASKS_EXPANDED_MAX_WIDTH),
+                    TasksPanel::Hidden => 0,
+                };
+                let main = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([Constraint::Min(20), Constraint::Length(tasks_width)])
+                    .split(body);
+                let left = main.first().copied().unwrap_or(body);
+                let right = main.get(1).copied().unwrap_or(body);
+                let columns = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([Constraint::Percentage(38), Constraint::Percentage(62)])
+                    .split(left);
+                let streams = columns.first().copied().unwrap_or(left);
+                let transcript = columns.get(1).copied().unwrap_or(left);
+                self.render_streams(frame, streams);
+                self.render_transcript(frame, transcript);
+                self.render_tasks(frame, right);
+            } else {
+                let columns = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([Constraint::Percentage(32), Constraint::Percentage(68)])
+                    .split(body);
+                let left = columns.first().copied().unwrap_or(body);
+                let right = columns.get(1).copied().unwrap_or(body);
+                self.render_streams(frame, left);
+                self.render_transcript(frame, right);
+            }
             if let Some(inbox) = inbox {
                 self.render_inbox(frame, inbox);
             }
@@ -4569,6 +4741,82 @@ impl TuiApp {
             let bottom_area = Rect::new(inner.x, inner.y.saturating_add(top_height), inner.width, bottom_height);
             frame.render_widget(Paragraph::new(Text::from(shown)), bottom_area);
         }
+    }
+
+    fn task_line(&self, task: &Task, detailed: bool, inner_width: usize) -> Line<'static> {
+        let color = self.palette.task_status_color(task.status);
+        let glyph = task_status_glyph(task.status);
+        let badge = Span::styled(format!("{glyph} "), Style::default().fg(color).add_modifier(Modifier::BOLD));
+        if !detailed {
+            let room = inner_width.saturating_sub(2);
+            let id = fit_chars(&task.id, room);
+            return Line::from(vec![badge, Span::styled(id, Style::default().fg(color))]);
+        }
+        let id_room = inner_width.saturating_sub(2);
+        let id = fit_chars(&task.id, id_room);
+        let used = 2usize.saturating_add(id.chars().count()).saturating_add(2);
+        let title_room = inner_width.saturating_sub(used);
+        let title = fit_chars(&task.title, title_room);
+        Line::from(vec![
+            badge,
+            Span::styled(format!("{id}  "), Style::default().fg(color).add_modifier(Modifier::BOLD)),
+            Span::styled(title, Style::default().fg(color)),
+        ])
+    }
+
+    fn task_lines(&self, inner_width: usize, detailed: bool) -> Vec<Line<'static>> {
+        let inner_width = inner_width.max(1);
+        if self.tasks.is_empty() {
+            return vec![Line::styled("no tasks", Style::default().fg(self.palette.dim))];
+        }
+        if !detailed {
+            return self.tasks.iter().map(|task| self.task_line(task, false, inner_width)).collect();
+        }
+        let has_groups = self.tasks.iter().any(|task| task.stream.is_some());
+        if !has_groups {
+            return self.tasks.iter().map(|task| self.task_line(task, true, inner_width)).collect();
+        }
+        let mut groups: Vec<(Option<String>, Vec<&Task>)> = Vec::new();
+        for task in &self.tasks {
+            let group = task.stream.clone();
+            if let Some((_, items)) = groups.iter_mut().find(|(existing, _)| *existing == group) {
+                items.push(task);
+            } else {
+                groups.push((group, vec![task]));
+            }
+        }
+        let mut lines = Vec::new();
+        for (group, items) in groups {
+            let name = group.unwrap_or_else(|| "—".to_owned());
+            let header = format!("{} ({})", fit_chars(&name, inner_width.saturating_sub(4)), items.len());
+            lines.push(Line::styled(header, Style::default().fg(self.palette.cyan).add_modifier(Modifier::BOLD)));
+            for task in items {
+                lines.push(self.task_line(task, true, inner_width));
+            }
+        }
+        lines
+    }
+
+    fn render_tasks(&self, frame: &mut Frame, area: Rect) {
+        let focused = self.focus == Focus::Tasks;
+        let detailed = self.tasks_panel == TasksPanel::Expanded;
+        let title = if detailed { format!("Tasks ({})", self.tasks.len()) } else { "Tasks".to_owned() };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(self.palette.pane_border_style(focused))
+            .title(pane_title(focused, &title));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let lines = self.task_lines(usize::from(inner.width).max(1), detailed);
+        let visible = usize::from(inner.height).max(1);
+        let max_scroll = lines.len().saturating_sub(visible);
+        self.tasks_scroll_limit.set(max_scroll);
+        let scroll = self.tasks_scroll.min(max_scroll);
+        let shown: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(visible).collect();
+        frame.render_widget(Paragraph::new(Text::from(shown)), inner);
     }
 
     fn render_transcript(&self, frame: &mut Frame, area: Rect) {
@@ -4962,6 +5210,7 @@ impl TuiApp {
                             "s select",
                             "o zoom",
                             "p supervisor",
+                            "T tasks",
                             "q quit",
                         ],
                         Focus::Log => vec![
@@ -4989,6 +5238,15 @@ impl TuiApp {
                             "d deny",
                             "1..9 option",
                             "p supervisor",
+                            "q quit",
+                        ],
+                        Focus::Tasks => vec![
+                            "Tab/h/l focus",
+                            "j/k scroll tasks",
+                            "PgUp/PgDn page",
+                            "gg/G top/bottom",
+                            "T narrow/expanded/hidden",
+                            "? help",
                             "q quit",
                         ],
                     }
@@ -5569,7 +5827,7 @@ impl TuiApp {
         };
         vec![
             heading("Global and panes"),
-            entry("Tab / h / l", "cycle focus: streams / transcript / permissions"),
+            entry("Tab / h / l", "cycle focus: streams / transcript / tasks (when shown) / permissions"),
             entry("o", "zoom the focused pane to the full body or restore the split"),
             entry("? ", "open this help overlay (Esc, ? or q closes)"),
             entry("r / p", "refresh the board / open the Supervisor panel"),
@@ -5578,7 +5836,7 @@ impl TuiApp {
             heading("Streams pane"),
             entry("j / k, gg / G, count", "select stream rows and group headers; Space toggles chief"),
             entry("Enter (group header)", "collapse or expand a named group's member streams"),
-            entry("/group [name]", "assign the selected stream to a group, or clear its group"),
+            entry("/group [name], /tasks [mode]", "assign/clear stream group; cycle or set task sidebar"),
             entry("[ / ]", "jump to the previous / next stream needing attention"),
             entry("i / Enter", "open the prompt input for the selected stream"),
             entry("m / t", "model picker / thinking-level picker"),
@@ -5623,7 +5881,7 @@ impl TuiApp {
             entry("/model [provider/model]", "open the model picker or switch the stream model"),
             entry("/thinking [level]", "open the thinking-level picker or set the level"),
             entry("/reasoning", "open the live model reasoning overlay like v"),
-            entry("/group [name]", "assign the selected stream to a group, or clear its group"),
+            entry("/group [name], /tasks [mode]", "assign/clear stream group; cycle or set task sidebar"),
             entry("/access", "show/edit chief access: p policy, a add rule, x remove rule, r reset overrides"),
             entry("/zoom", "toggle zoom like o"),
             entry("/new, /abort, /wake, /sleep", "new session, abort turn, start/confirm stop stream"),
@@ -5635,6 +5893,13 @@ impl TuiApp {
             entry("new session (n / /new)", "y or Enter confirms; any other key cancels"),
             entry("Supervisor panel (p)", "r reloads config, R restarts after y/Enter; p or Esc closes"),
             entry("restart confirmation", "y or Enter restarts; Esc cancels"),
+            Line::raw(""),
+            heading("Task sidebar (chief-owned, read-only)"),
+            entry("T / /tasks [mode]", "cycle narrow -> expanded -> hidden; narrow shows id + status"),
+            entry(
+                "Tab / h / l then j / k",
+                "focus and scroll; gg/G top/bottom; cyan queued, green done, red cancelled",
+            ),
         ]
     }
 
@@ -7438,6 +7703,28 @@ fn truncate(text: &str, max_chars: usize) -> String {
     if chars.next().is_some() { format!("{head}…") } else { head }
 }
 
+fn fit_chars(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+    let head: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{head}…")
+}
+
+fn task_status_glyph(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Queued => "○",
+        TaskStatus::Done => "✓",
+        TaskStatus::Cancelled => "×",
+    }
+}
+
 fn permission_actor_label(answered_by: &str) -> String {
     match answered_by {
         "person" | "owner" => "owner".to_owned(),
@@ -7990,6 +8277,13 @@ fn refresh_from_supervisor(app: &mut TuiApp, client: &mut Option<SocketClient>, 
     perform_request(
         RequestTag::ListPermissions,
         Json::object(vec![("command", Json::string("list_permissions"))]),
+        app,
+        client,
+        socket,
+    );
+    perform_request(
+        RequestTag::ListTasks,
+        Json::object(vec![("command", Json::string("list_tasks"))]),
         app,
         client,
         socket,
@@ -12162,6 +12456,140 @@ mod tests {
         let server = SocketServer::start(temp.path().join("orch.sock"), supervisor)?;
         let attached = ensure_supervisor_running(server.path())?;
         assert!(attached.is_none(), "an existing supervisor is attached to, not spawned twice");
+        Ok(())
+    }
+    #[test]
+    fn task_sidebar_has_narrow_expanded_hidden_modes_groups_and_scrolling() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        app.streams.push(tui_stream_view("dev")?);
+        app.streams.push(tui_stream_view("qa")?);
+        let tasks = vec![
+            Task {
+                id: "U234".to_owned(),
+                title: "First task".to_owned(),
+                status: TaskStatus::Queued,
+                stream: Some("dev".to_owned()),
+            },
+            Task {
+                id: "I32".to_owned(),
+                title: "Second task".to_owned(),
+                status: TaskStatus::Done,
+                stream: Some("qa".to_owned()),
+            },
+            Task {
+                id: "J3".to_owned(),
+                title: "Third task".to_owned(),
+                status: TaskStatus::Cancelled,
+                stream: Some("dev".to_owned()),
+            },
+            Task { id: "ADR".to_owned(), title: "Fourth task".to_owned(), status: TaskStatus::Queued, stream: None },
+        ];
+        app.apply_response(RequestTag::ListTasks, Ok(orch_supervisor::protocol::tasks_to_json(&tasks)));
+        assert_eq!(app.tasks.len(), 4);
+        assert_eq!(app.palette.task_status_color(TaskStatus::Queued), app.palette.cyan);
+        assert_eq!(app.palette.task_status_color(TaskStatus::Done), app.palette.green);
+        assert_eq!(app.palette.task_status_color(TaskStatus::Cancelled), app.palette.red);
+
+        let narrow = snapshot(&app, 100, 24)?;
+        assert!(
+            narrow.contains("Tasks") && narrow.contains("U234") && narrow.contains("I32"),
+            "narrow shows ids: {narrow}"
+        );
+        assert!(
+            narrow.contains("✓ I32") && narrow.contains("× J3") && narrow.contains("○ U234"),
+            "narrow shows status glyphs: {narrow}"
+        );
+        assert!(!narrow.contains("First task"), "narrow hides titles: {narrow}");
+
+        assert_eq!(app.focus, Focus::Streams);
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Log);
+        let _ = press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Tasks, "Tab reaches the task sidebar when it is shown");
+        let focused = snapshot(&app, 100, 24)?;
+        assert!(focused.contains("* Tasks"), "focused sidebar is marked: {focused}");
+
+        let _ = press(&mut app, KeyCode::Char('T'));
+        assert_eq!(app.tasks_panel, TasksPanel::Expanded);
+        let expanded = snapshot(&app, 100, 24)?;
+        assert!(expanded.contains("Tasks (4)"), "expanded title shows the count: {expanded}");
+        assert!(
+            expanded.contains("First task") && expanded.contains("Third task"),
+            "expanded shows titles: {expanded}"
+        );
+        assert!(expanded.contains("dev (2)") && expanded.contains("qa (1)"), "stream groups show counts: {expanded}");
+        let dev_group = expanded.find("dev (2)").ok_or("missing dev group")?;
+        let qa_group = expanded.find("qa (1)").ok_or("missing qa group")?;
+        let adr_task = expanded.find("ADR").ok_or("missing ADR task")?;
+        assert!(dev_group < qa_group && qa_group < adr_task, "groups follow first task appearance: {expanded}");
+        let first = expanded.find("First task").ok_or("missing first task")?;
+        let third = expanded.find("Third task").ok_or("missing third task")?;
+        assert!(first < third, "tasks keep their order inside a group: {expanded}");
+
+        let _ = press(&mut app, KeyCode::Char('T'));
+        assert_eq!(app.tasks_panel, TasksPanel::Hidden);
+        assert_eq!(app.focus, Focus::Streams, "hiding the sidebar leaves a visible focus");
+        let hidden = snapshot(&app, 100, 24)?;
+        assert!(!hidden.contains("Tasks") && !hidden.contains("First task"), "hidden sidebar is gone: {hidden}");
+        let _ = press(&mut app, KeyCode::Char('T'));
+        assert_eq!(app.tasks_panel, TasksPanel::Narrow);
+        let shown = snapshot(&app, 100, 24)?;
+        assert!(shown.contains("Tasks") && shown.contains("U234"), "the sidebar comes back narrow: {shown}");
+
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/tasks expanded");
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert_eq!(app.tasks_panel, TasksPanel::Expanded, "/tasks expanded sets the mode");
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/tasks hidden");
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert_eq!(app.tasks_panel, TasksPanel::Hidden, "/tasks hidden hides the sidebar");
+        let _ = press(&mut app, KeyCode::Char('i'));
+        app.input.insert_text("/tasks");
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert_eq!(app.tasks_panel, TasksPanel::Narrow, "/tasks cycles hidden -> narrow");
+
+        let mut long = Vec::new();
+        for index in 0..60 {
+            long.push(Task {
+                id: format!("T{index:02}"),
+                title: format!("Long task {index}"),
+                status: TaskStatus::Queued,
+                stream: Some((if index % 2 == 0 { "dev" } else { "qa" }).to_owned()),
+            });
+        }
+        app.set_tasks(long);
+        app.tasks_panel = TasksPanel::Expanded;
+        let _ = snapshot(&app, 100, 16)?;
+        let limit = app.tasks_scroll_limit.get();
+        assert!(limit > 0, "a long task list scrolls in a short terminal");
+        app.focus = Focus::Tasks;
+        let _ = press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.tasks_scroll, 1, "j scrolls the task list down");
+        let _ = press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.tasks_scroll, limit, "G jumps to the bottom of the task list");
+        let _ = press(&mut app, KeyCode::Char('g'));
+        let _ = press(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.tasks_scroll, 0, "gg jumps to the top of the task list");
+        let _ = press(&mut app, KeyCode::PageDown);
+        assert_eq!(app.tasks_scroll, 10.min(limit), "PgDn pages through tasks");
+
+        let event = Json::object(vec![
+            ("type", Json::string("event")),
+            ("kind", Json::string("tasks")),
+            (
+                "tasks",
+                Json::array(vec![orch_supervisor::protocol::task_to_json(&Task {
+                    id: "ONLY".to_owned(),
+                    title: "From event".to_owned(),
+                    status: TaskStatus::Done,
+                    stream: Some("dev".to_owned()),
+                })]),
+            ),
+        ]);
+        app.apply_event(&event);
+        assert_eq!(app.tasks.len(), 1);
+        assert_eq!(app.tasks.first().map(|task| task.id.as_str()), Some("ONLY"));
         Ok(())
     }
 }
