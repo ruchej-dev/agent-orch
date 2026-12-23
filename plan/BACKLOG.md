@@ -20,21 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B33** Create and assign stream groups from the console
-  Why: The console can fold existing groups but gives no way to create one or assign a stream
-   to it, so the groups help entry is misleading.
-  Shape: Add a supervisor set_group command that validates the name, updates the matching
-   orch.json stream row atomically, updates the live runtime and snapshot without relaunching
-   the stream, broadcasts a stream update and returns the stream view; add client support; add
-   the TUI /group [name] slash command for the selected stream (no name clears it), update the
-   stream on response, mention groups in the help overlay, and cover the supervisor, socket and
-   TUI paths with tests and docs.
-  Done: From the console prompt, /group <name> assigns the selected stream to a named
-   collapsible group and /group removes it, the change is saved in orch.json, appears live
-   without relaunching the stream and survives reload/restart, invalid or non-config streams
-   are refused with a readable sentence, and tests/help/README/man/CHANGELOG cover it.
-  `files: app/src/tui.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/client.rs,crates/orch-supervisor/tests,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 
 ## Next
@@ -69,6 +54,21 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor,crates/orch-core,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B33** Create and assign stream groups from the console
+  Why: The console can fold existing groups but gives no way to create one or assign a stream
+   to it, so the groups help entry is misleading.
+  Shape: Add a supervisor set_group command that validates the name, updates the matching
+   orch.json stream row atomically, updates the live runtime and snapshot without relaunching
+   the stream, broadcasts a stream update and returns the stream view; add client support; add
+   the TUI /group [name] slash command for the selected stream (no name clears it), update the
+   stream on response, mention groups in the help overlay, and cover the supervisor, socket and
+   TUI paths with tests and docs.
+  Done: From the console prompt, /group <name> assigns the selected stream to a named
+   collapsible group and /group removes it, the change is saved in orch.json, appears live
+   without relaunching the stream and survives reload/restart, invalid or non-config streams
+   are refused with a readable sentence, and tests/help/README/man/CHANGELOG cover it.
+  `files: app/src/tui.rs,crates/orch-supervisor/src/supervisor.rs,crates/orch-supervisor/src/server.rs,crates/orch-supervisor/src/client.rs,crates/orch-supervisor/tests,README.md,man/man1/orch.1,CHANGELOG.md` — `61eaae8`
+
 - `[x]` **B32** Make the person's transcript messages stand out
   Why: The person's own prompts are hard to spot in the transcript because only the cyan you:
    prefix differs from agent and tool lines.
