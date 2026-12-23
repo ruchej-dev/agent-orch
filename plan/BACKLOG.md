@@ -19,7 +19,13 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `X` — a defect in behaviour that already shipped
 
 ## Now
-- `[~]` **B32** Make the person's transcript messages stand out
+
+## Bugs
+
+## Next
+
+## Done
+- `[x]` **B32** Make the person's transcript messages stand out
   Why: The person's own prompts are hard to spot in the transcript because only the cyan you:
    prefix differs from agent and tool lines.
   Shape: Render each person's prompt as a highlighted block with a framed top and bottom rule
@@ -28,13 +34,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   Done: The person's transcript prompts stand out with visible framing and highlight in both
    the truecolor and system palettes, wrapping keeps the block readable, and
    tests/docs/CHANGELOG cover the behaviour.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `d68f5c0`
 
-## Bugs
-
-## Next
-
-## Done
 - `[x]` **B31** Pin the assistant stream above the chief with a brain icon
   Why: The assistant should sit beside the chief at the bottom of the stream list with a brain
    icon, while Space keeps toggling only the chief and the previous stream.
