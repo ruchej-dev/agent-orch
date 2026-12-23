@@ -20,20 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B38** Render markdown-labelled fenced blocks and respect fence length
-  Why: An assistant reply wrapped in a markdown fence (with nested three-backtick code blocks)
-   renders as literal raw text because the parser ignores fence length and treats every fenced
-   block as code.
-  Shape: Parse fences by their opening character and count so a closing fence must have at
-   least the same run, and render fenced blocks labelled markdown or md recursively as Markdown
-   (with a depth cap) so chat answers wrapped in a markdown fence appear formatted; keep other
-   code blocks literal and framed, and cover nested fences, tables/code inside markdown fences,
-   tildes and malformed fallback with tests and docs.
-  Done: A reply wrapped in a markdown fence renders its headings, lists, code blocks and tables
-   formatted, nested shorter fences no longer close outer fences early, ordinary code blocks
-   stay literal and framed, and tests/README/man/CHANGELOG cover it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 
 ## Next
@@ -68,6 +54,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor,crates/orch-core,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B38** Render markdown-labelled fenced blocks and respect fence length
+  Why: An assistant reply wrapped in a markdown fence (with nested three-backtick code blocks)
+   renders as literal raw text because the parser ignores fence length and treats every fenced
+   block as code.
+  Shape: Parse fences by their opening character and count so a closing fence must have at
+   least the same run, and render fenced blocks labelled markdown or md recursively as Markdown
+   (with a depth cap) so chat answers wrapped in a markdown fence appear formatted; keep other
+   code blocks literal and framed, and cover nested fences, tables/code inside markdown fences,
+   tildes and malformed fallback with tests and docs.
+  Done: A reply wrapped in a markdown fence renders its headings, lists, code blocks and tables
+   formatted, nested shorter fences no longer close outer fences early, ordinary code blocks
+   stay literal and framed, and tests/README/man/CHANGELOG cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `e8e57fa`
+
 - `[x]` **B37** Render Markdown in the person's own transcript messages
   Why: The person's highlighted transcript block renders its text literally, so Markdown in the
    owner's own messages is not formatted like agent replies.

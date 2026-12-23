@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M1 phase=A task=B38 state=doing base=3e7a0ce updated=2026-12-23
+STATE: milestone=M1 phase=A task=- state=idle base=e8e57fa updated=2026-12-23
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1 orders a broken plan.
 
@@ -20,7 +20,7 @@ journaled shutdown_host tool for powering off the host when the work is done.
 
 ## Next
 
-B38 is next: Render markdown-labelled fenced blocks and respect fence length
+Nothing is scheduled: 2 open tasks wait in `## Next`.
 
 ## Index
 
