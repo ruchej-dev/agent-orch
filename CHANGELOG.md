@@ -13,6 +13,9 @@ release: Added, Changed, Fixed, Removed, Security. Refactors, tests and plan edi
 
 ### Changed
 
+- The chief stream's own messages stand out as a green-framed, highlighted block with bright bold
+  text across wrapped rows, distinct from ordinary stream messages (B34).
+
 - The console prompt accepts `/group [name]` to assign the selected stream to a collapsible group
   or clear its group; the supervisor validates the name, saves the stream row in `orch.json`,
   updates the live stream and snapshot without relaunching it, and the help overlay documents it

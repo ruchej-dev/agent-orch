@@ -67,6 +67,7 @@ const COLOR_UNFOCUSED_BORDER: Color = Color::Rgb(80, 92, 84);
 const COLOR_IMAGE: Color = Color::Rgb(255, 150, 230);
 const COLOR_STARTED: Color = Color::Rgb(120, 170, 225);
 const COLOR_USER_BG: Color = Color::Rgb(28, 58, 78);
+const COLOR_CHIEF_BG: Color = Color::Rgb(26, 58, 44);
 
 const INPUT_CHAR_LIMIT: usize = 32_000;
 const INPUT_MAX_ROWS: usize = 8;
@@ -124,6 +125,7 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
 struct Palette {
     text: Color,
     user_bg: Color,
+    chief_bg: Color,
     dim: Color,
     muted: Color,
     green: Color,
@@ -156,6 +158,7 @@ impl Palette {
         Self {
             text: COLOR_TEXT,
             user_bg: COLOR_USER_BG,
+            chief_bg: COLOR_CHIEF_BG,
             dim: COLOR_DIM,
             muted: COLOR_MUTED,
             green: COLOR_GREEN,
@@ -188,6 +191,7 @@ impl Palette {
         Self {
             text: Color::White,
             user_bg: Color::DarkGray,
+            chief_bg: Color::DarkGray,
             dim: Color::Gray,
             muted: Color::DarkGray,
             green: Color::Green,
@@ -276,8 +280,26 @@ impl Palette {
                 vec![prefixed("started: ".to_owned(), self.started, detail.clone(), self.started)]
             }
             AgentEvent::Message { text } => {
-                let prefix = if chief { format!("{CHIEF_ICON} ") } else { "agent: ".to_owned() };
-                text.lines().map(|part| prefixed(prefix.clone(), self.agent, part.to_owned(), self.text)).collect()
+                if chief {
+                    text.lines()
+                        .map(|part| {
+                            Line::from(vec![
+                                Span::styled(
+                                    format!("{CHIEF_ICON} "),
+                                    Style::default().fg(self.agent).bg(self.chief_bg).add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(
+                                    part.to_owned(),
+                                    Style::default().fg(self.text).bg(self.chief_bg).add_modifier(Modifier::BOLD),
+                                ),
+                            ])
+                        })
+                        .collect()
+                } else {
+                    text.lines()
+                        .map(|part| prefixed("agent: ".to_owned(), self.agent, part.to_owned(), self.text))
+                        .collect()
+                }
             }
             AgentEvent::Prompt { sent_by, text } => {
                 if sent_by == "person" {
@@ -5722,19 +5744,30 @@ impl TuiApp {
                     continue;
                 }
             }
+            let chief = is_chief_stream(key);
             let person_prompt = matches!(&logged.event, AgentEvent::Prompt { sent_by, .. } if sent_by == "person");
-            if person_prompt {
-                lines.push((user_rule_line(width, self.palette.cyan), None, Some(index)));
+            let chief_message = chief && matches!(&logged.event, AgentEvent::Message { .. });
+            let highlight = if person_prompt {
+                Some((self.palette.cyan, self.palette.user_bg))
+            } else if chief_message {
+                Some((self.palette.agent, self.palette.chief_bg))
+            } else {
+                None
+            };
+            if let Some((rule_color, _)) = highlight {
+                lines.push((rule_line(width, rule_color), None, Some(index)));
             }
-            for line in self.palette.event_lines(&logged.event, is_chief_stream(key)) {
+            for line in self.palette.event_lines(&logged.event, chief) {
                 for wrapped in wrap_styled_line(&line, width) {
-                    let wrapped =
-                        if person_prompt { pad_line_to_width(wrapped, width, self.palette.user_bg) } else { wrapped };
+                    let wrapped = match highlight {
+                        Some((_, bg)) => pad_line_to_width(wrapped, width, bg),
+                        None => wrapped,
+                    };
                     lines.push((wrapped, image_path.clone(), Some(index)));
                 }
             }
-            if person_prompt {
-                lines.push((user_rule_line(width, self.palette.cyan), None, Some(index)));
+            if let Some((rule_color, _)) = highlight {
+                lines.push((rule_line(width, rule_color), None, Some(index)));
             }
             index = index.saturating_add(1);
         }
@@ -5865,7 +5898,7 @@ fn prefixed(prefix: String, prefix_color: Color, rest: String, rest_color: Color
     ])
 }
 
-fn user_rule_line(width: usize, color: Color) -> Line<'static> {
+fn rule_line(width: usize, color: Color) -> Line<'static> {
     Line::from(Span::styled("─".repeat(width.max(1)), Style::default().fg(color).add_modifier(Modifier::BOLD)))
 }
 
@@ -7410,7 +7443,24 @@ mod tests {
         assert_eq!(prefix_fg(message.first().expect("message line")), Some(COLOR_AGENT));
         assert_eq!(prefix_text(message.first().expect("message line")).as_deref(), Some("agent: "));
         let chief_message = Palette::truecolor().event_lines(&AgentEvent::Message { text: "hello".to_owned() }, true);
-        assert_eq!(prefix_text(chief_message.first().expect("chief message line")).as_deref(), Some("🤖 "));
+        let chief_line = chief_message.first().expect("chief message line");
+        assert_eq!(prefix_text(chief_line).as_deref(), Some("🤖 "));
+        assert!(
+            chief_line
+                .spans
+                .iter()
+                .all(|span| span.style.bg == Some(COLOR_CHIEF_BG) && span.style.add_modifier.contains(Modifier::BOLD)),
+            "the chief's message carries its own highlight background and bold weight"
+        );
+        assert_eq!(chief_line.spans.get(1).and_then(|span| span.style.fg), Some(COLOR_TEXT));
+        assert_eq!(
+            Palette::system()
+                .event_lines(&AgentEvent::Message { text: "hello".to_owned() }, true)
+                .first()
+                .and_then(|line| line.spans.first())
+                .and_then(|span| span.style.bg),
+            Some(Color::DarkGray)
+        );
         let prompt = Palette::truecolor()
             .event_lines(&AgentEvent::Prompt { sent_by: "person".to_owned(), text: "do it".to_owned() }, false);
         let prompt_line = prompt.first().expect("prompt line");
@@ -9138,6 +9188,59 @@ mod tests {
             app.picker.as_ref().map(|picker| picker.query.as_str()),
             Some("G"),
             "G still types into picker search"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn chief_message_is_framed_green_with_a_highlighted_block() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = TuiApp::new();
+        let chief = key("chief")?;
+        let dev = key("dev")?;
+        app.logs.insert(
+            chief.clone(),
+            vec![
+                LoggedEvent { seq: 1, event: AgentEvent::Message { text: "chief says hi".to_owned() } },
+                LoggedEvent {
+                    seq: 2,
+                    event: AgentEvent::Message { text: "long chief note that wraps cleanly over rows".to_owned() },
+                },
+            ],
+        );
+        app.logs
+            .insert(dev.clone(), vec![LoggedEvent { seq: 1, event: AgentEvent::Message { text: "plain".to_owned() } }]);
+        let lines = app.transcript_entries(&chief, 20);
+        let texts: Vec<String> =
+            lines.iter().map(|(line, _, _)| line.spans.iter().map(|span| span.content.as_ref()).collect()).collect();
+        let rule_indices: Vec<usize> = texts
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| !text.is_empty() && text.chars().all(|ch| ch == '─'))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(rule_indices.len(), 4, "each chief message has a rule above and below: {texts:?}");
+        for line in &lines {
+            let text: String = line.0.spans.iter().map(|span| span.content.as_ref()).collect();
+            if !text.is_empty() && text.chars().all(|ch| ch == '─') {
+                assert_eq!(line.0.spans.first().and_then(|span| span.style.fg), Some(app.palette.agent));
+            }
+        }
+        let first_start = rule_indices.first().copied().unwrap_or(0);
+        let first_end = rule_indices.get(1).copied().unwrap_or(usize::MAX);
+        for (line, _, _) in lines.get(first_start..=first_end).unwrap_or(&[]) {
+            let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+            if !text.is_empty() && text.chars().all(|ch| ch == '─') {
+                continue;
+            }
+            assert_eq!(text.chars().count(), 20, "each wrapped chief row fills the pane width: {text:?}");
+            assert!(line.spans.iter().all(|span| span.style.bg == Some(app.palette.chief_bg)));
+        }
+        let ordinary = app.transcript_entries(&dev, 20);
+        assert!(
+            !ordinary
+                .iter()
+                .any(|(line, _, _)| line.spans.iter().all(|span| span.style.bg == Some(app.palette.chief_bg))),
+            "ordinary stream messages do not get the chief highlight"
         );
         Ok(())
     }

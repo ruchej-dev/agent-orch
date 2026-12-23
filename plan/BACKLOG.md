@@ -20,6 +20,18 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
+- `[~]` **B34** Highlight the chief stream's messages in the transcript
+  Why: The chief's own messages to the owner use only a small robot icon and green prefix, so
+   they blend into the rest of the transcript.
+  Shape: Render the chief stream's messages as a highlighted block with green rules above and
+   below and a distinct background plus bright bold text across wrapped rows, keeping the robot
+   icon prefix; cover the truecolor and system palettes, wrapping, docs and CHANGELOG with
+   tests.
+  Done: The chief stream's messages stand out with visible green framing and a highlighted
+   background in both palettes across wrapped rows, and tests/docs/CHANGELOG cover the
+   behaviour.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
+
 ## Bugs
 
 ## Next

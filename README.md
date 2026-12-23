@@ -282,7 +282,9 @@ stream stream/core (stream/core) · ⠋ working · model opencode-go-2/deepseek-
 
 The chief stream shows a robot icon 🤖 to the left of its name in its row and at the left of its
 transcript title; its row is a single compact line with only the icon, name and status (no label
-or detail line), and messages from the chief use the robot icon instead of the `agent:` prefix.
+or detail line), and messages from the chief use the robot icon instead of the `agent:` prefix
+and stand out as a green-framed block with its own highlighted background and bright bold text
+across wrapped rows.
 The assistant stream is pinned directly above the chief with a brain icon 🧠 (also in its transcript
 title and prompt target) and stays selectable by normal navigation, but `Space` still toggles only
 between the chief and the last ordinary stream, never landing on the assistant. Working streams animate a braille spinner (⠋⠙⠹…) before `working` like pi's
@@ -469,8 +471,9 @@ bright color — `agent:` green (the chief's own messages use the 🤖 icon inst
 `🔧 <name>:` cyan, `🔧 <name> ok:` gold, `🔧 <name> error:` red, `permission <id>:` orange, `failed:`
 red, `exited` magenta, `started:` dim — with the rest of the line in light text. The person's own
 prompts stand out as a highlighted block framed by a cyan rule above and below, with a distinct
-background and bright bold text across every wrapped row; the permission inbox and model picker
-are color-coded too. Whenever a permission request is open in normal mode a centered `Permission Required` popup
+background and bright bold text across every wrapped row, and the chief's messages use the same
+treatment with green rules and their own background; the permission inbox and model picker are
+color-coded too. Whenever a permission request is open in normal mode a centered `Permission Required` popup
 appears over the console regardless of which pane has focus, and the request also stays visible
 as `! N perm` badges in the header, yellow banner and stream cards. The popup shows the stream and
 request id in its title and splits into two parts: a scrollable text pane with the wrapped
