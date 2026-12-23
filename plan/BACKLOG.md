@@ -20,21 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B35** Render Markdown formatting in agent transcript messages
-  Why: Agent replies arrive as Markdown, but the transcript shows raw lines with repeated
-   agent: prefixes, so tables, code blocks, lists and emphasis are hard to read.
-  Shape: Render agent Message events (ordinary and chief) as a small Markdown subset in the
-   transcript: headings, bold/italic, inline code and links, lists, blockquotes, horizontal
-   rules, fenced code blocks with a framed background, and pipe tables with aligned box borders
-   fitted to the pane width; keep the stream prefix on the first line, keep raw text for
-   yank/search, and cover parser edge cases, wrapping, tables, code blocks, palettes and docs
-   with tests.
-  Done: Agent replies show readable formatted headings, emphasis, inline code, lists, code
-   blocks and tables in the transcript, long lines wrap inside the pane, malformed markdown
-   never breaks rendering, raw messages still yank unchanged, and tests/README/man/CHANGELOG
-   cover it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 
 ## Next
@@ -69,6 +54,21 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor,crates/orch-core,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B35** Render Markdown formatting in agent transcript messages
+  Why: Agent replies arrive as Markdown, but the transcript shows raw lines with repeated
+   agent: prefixes, so tables, code blocks, lists and emphasis are hard to read.
+  Shape: Render agent Message events (ordinary and chief) as a small Markdown subset in the
+   transcript: headings, bold/italic, inline code and links, lists, blockquotes, horizontal
+   rules, fenced code blocks with a framed background, and pipe tables with aligned box borders
+   fitted to the pane width; keep the stream prefix on the first line, keep raw text for
+   yank/search, and cover parser edge cases, wrapping, tables, code blocks, palettes and docs
+   with tests.
+  Done: Agent replies show readable formatted headings, emphasis, inline code, lists, code
+   blocks and tables in the transcript, long lines wrap inside the pane, malformed markdown
+   never breaks rendering, raw messages still yank unchanged, and tests/README/man/CHANGELOG
+   cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `bdb9986`
+
 - `[x]` **B34** Highlight the chief stream's messages in the transcript
   Why: The chief's own messages to the owner use only a small robot icon and green prefix, so
    they blend into the rest of the transcript.
