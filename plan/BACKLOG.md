@@ -20,17 +20,6 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 
 ## Now
 
-- `[~]` **B36** Drop the redundant you: prefix from highlighted person messages
-  Why: The person's messages are already framed and highlighted, but every source line still
-   carries the redundant you: prefix.
-  Shape: Drop the you: prefix from the person's prompt lines in event_lines, keeping the framed
-   highlighted block and raw clipboard text unchanged; update the palette/prefix assertions,
-   driven snapshot, README, man and CHANGELOG.
-  Done: The person's own transcript messages appear as a framed highlighted block with no you:
-   prefix on any line, other senders keep their name prefix, raw yank stays unchanged, and
-   tests/docs/CHANGELOG cover it.
-  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md`
-
 ## Bugs
 
 ## Next
@@ -65,6 +54,17 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
   `files: crates/orch-supervisor,crates/orch-core,app/src/main.rs,README.md,man/man1/orch.1,CHANGELOG.md`
 
 ## Done
+- `[x]` **B36** Drop the redundant you: prefix from highlighted person messages
+  Why: The person's messages are already framed and highlighted, but every source line still
+   carries the redundant you: prefix.
+  Shape: Drop the you: prefix from the person's prompt lines in event_lines, keeping the framed
+   highlighted block and raw clipboard text unchanged; update the palette/prefix assertions,
+   driven snapshot, README, man and CHANGELOG.
+  Done: The person's own transcript messages appear as a framed highlighted block with no you:
+   prefix on any line, other senders keep their name prefix, raw yank stays unchanged, and
+   tests/docs/CHANGELOG cover it.
+  `files: app/src/tui.rs,README.md,man/man1/orch.1,CHANGELOG.md` — `23c5ab7`
+
 - `[x]` **B35** Render Markdown formatting in agent transcript messages
   Why: Agent replies arrive as Markdown, but the transcript shows raw lines with repeated
    agent: prefixes, so tables, code blocks, lists and emphasis are hard to read.
